@@ -53,12 +53,62 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (connected || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank()) {
+        if (connected || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank() ||
+            snapshot.nativeLive.attached || snapshot.nativeLive.notice.isNotBlank()) {
             SettingsSection("안경 자체 녹음") {
                 OpticalStateLine(snapshot.initialization.recorder.label,
                     if (snapshot.initialization.recorder == NativeRecorderState.IDLE) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+                val live = snapshot.nativeLive
+                val liveEnabled = connected && !live.busy && !snapshot.offlineImportBusy && !snapshot.busy
+                var startMode by remember { mutableStateOf<Int?>(null) }
+                if (!live.attached) {
+                    ToolOutlinedButton(onClick = { startMode = 1 }, enabled = liveEnabled &&
+                        snapshot.initialization.recorder == NativeRecorderState.IDLE, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경 자체 녹음 시작")
+                    }
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().recoverNativeLiveRecording() } },
+                        enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("이전 녹음 세션 복구") }
+                } else {
+                    Text("수신 데이터 ${java.text.NumberFormat.getIntegerInstance().format(live.receivedBytes)}바이트")
+                    if (live.storageFailed) Note("수신 저장 오류 · 안경에서 종료 후 목록으로 복구하세요.")
+                    if (live.completionSeen) Note("안경 완료 신호 수신 · 전체 길이 미확인")
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(5) } },
+                        enabled = liveEnabled && live.prepared, modifier = Modifier.fillMaxWidth()) { Text("녹음 상태 확인") }
+                    if (live.confirmed.occupied) {
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(4) } },
+                            enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("녹음 정지") }
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(
+                            if (live.confirmed == NativeRecorderState.PAUSED) 9 else 8) } },
+                            enabled = liveEnabled && (!live.storageFailed || live.confirmed == NativeRecorderState.RECORDING),
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (live.confirmed == NativeRecorderState.PAUSED) "녹음 재개" else "일시정지")
+                        }
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(10,
+                            if (live.mode == 2) 1 else 2) } }, enabled = liveEnabled && live.mode != null,
+                            modifier = Modifier.fillMaxWidth()) { Text(if (live.mode == 2) "주변음 포함 모드" else "음성 분리 모드") }
+                    }
+                    if (live.confirmed == NativeRecorderState.IDLE) {
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().releaseNativeLiveRecording() } },
+                            enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("수신 세션 종료 · 데이터 보존") }
+                    }
+                }
+                if (live.notice.isNotBlank()) Note(live.notice)
+                startMode?.let { mode ->
+                    AlertDialog(onDismissRequest = { startMode = null },
+                        title = { Text("안경 자체 녹음 시작") },
+                        text = { Column {
+                            Text("안경 마이크를 시작하고 수신 음성을 휴대폰에 암호화해 보존합니다. 완료된 기록은 오프라인 녹음 목록에서 전체 길이를 확인하여 가져옵니다. 주변 사람의 녹음 동의를 확인하세요.")
+                            TextButton(onClick = { startMode = if (mode == 1) 2 else 1 }) {
+                                Text(if (mode == 1) "주변음 포함 · 변경" else "음성 분리 · 변경")
+                            }
+                        } },
+                        confirmButton = { TextButton(onClick = { startMode = null
+                            model.attempt { model.service().startNativeLiveRecording(mode) }
+                        }) { Text("녹음 시작") } },
+                        dismissButton = { TextButton(onClick = { startMode = null }) { Text("취소") } })
+                }
                 ToolOutlinedButton(onClick = { model.attempt { model.service().refreshNativeOfflineRecordings() } },
-                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy, modifier = Modifier.fillMaxWidth()) {
+                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached, modifier = Modifier.fillMaxWidth()) {
                     Text("오프라인 녹음 목록 조회")
                 }
                 Note(snapshot.offlineRecordingNotice)
@@ -77,7 +127,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             ?: "크기 미확인")
                         if (NativeOfflineImport.supports(item)) {
                             ToolOutlinedButton(onClick = { selected = item },
-                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy,
+                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached,
                                 modifier = Modifier.fillMaxWidth()) { Text("기억 보관함으로 가져오기") }
                         } else Note("크기 미확인 또는 64MiB 제한 초과 · 가져오기 불가")
                     }

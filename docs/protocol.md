@@ -250,10 +250,11 @@ type 3 不另造逐包业务 ACK；type 6 也没有已恢复的额外完成 ACK�
 `offline_size` 外层字段与列表项 `offlineSize` 不同；后者被官方用于进度总量，真实固件非空列表的完整大小语义仍待确认。
 不以推测总量/进度 100%/可播放前缀冒充完整录音，不用静音填补丢包。
 重连先查状态和离线列表，不自动另开录音；保留 UUID、范围及 writer 以继续。
-Android 仅作状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
+Android 状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
 
 syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视为等价。
 Android 用户明确查询时，先用 type5/action1 确认 IDLE，再发送 type12/action1；items 必须实际存在，若 total_items 存在则与数组数量一致，重复 UUID 或无效条目不视为成功。录音活动或断开连接使列表失效。Android 显式选中单项后再次核对 IDLE 和 UUID/报告长度，使用已有 selected sync 的 action2/items/total_items=1/deleteOther=false 请求。仅收实际提交后的该 UUID type3/6，限定正且 240 对齐、最多 64 MiB 的加密分页恢复文件（Android Keystore 密钥、按设备/UUID/长度隔离、4 页缓存、页原子替换后提交覆盖范围）；重叠内容一致才去重，要求完整连续覆盖及 completed:true，逐包 20 ms、48k stereo PCM 总帧数和 EOS 校验，复用 ConversationAudio 降采样及 MeetingAudioStore 加密存储，成功才登记 ConversationRepository。导入时刻不冒充原始录音时刻；不自动转写、推理、删除或自动重放。中断后保留已验证的覆盖范围；用户重新明确选择同一 UUID/长度并复核状态与列表后，重新请求整项、比较重叠并去重；不承诺固件按 offset 续传。完成标志必须在当前请求后收到，提交记录后才清理该恢复文件。收包与加密页 I/O 在单 worker 排队，超限明确中止，不将缺包写成完整录音。该路径仍需真实固件验证 selected sync 是否返回未知录音，以及 offlineSize 是否表示全部数据；失败保留眼镜原件。
+Android 显式主机控制：先持久建立设备/UUID/SID 与加密 live writer，再查询 type5/action2 的 IDLE，发送 type1；停止、暂停、恢复、麦克风模式按上表使用相同 UUID，先确认匹配的占用状态，发送后重新查询，不能把写成功当作状态成功。断线保留覆盖及会话回执，只有用户明确恢复才重新打开 writer，不自动重发控制。live writer 以 64MiB 为上限而非最终长度；type6 不足以确认完整记录。确认 IDLE 后用户结束接收会话，再明确选择 offline 列表条目；同一设备/UUID 的 live 覆盖合并到已知长度存储，超界或重叠冲突拒绝，完成登记后清理。未验证固件是否提供完整 offlineSize 或完整尾部；无列表时不得宣称已完成。眼镜发起控制的业务 ACK、mark 仍未移植。
 导入未知录音必须先持久建立 protocol UUID → 新 local UUID 与 writer/cache，再复核设备 generation。
 导入整批发送 `{action:2,total_items:N,deleteOther:false}`，省略 items；N 包括合格旧续传和新导入。
 该响应没有 UUID 列表，不能承诺“只下载选择的未知项”；可能重传已知项，按 offset 去重。

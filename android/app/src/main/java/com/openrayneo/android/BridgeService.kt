@@ -67,6 +67,7 @@ internal class BridgeService : Service() {
     lateinit var requests: GlassesRequests; private set
     lateinit var deviceSettings: GlassesDeviceSettings; private set
     private lateinit var nativeOfflineImport: NativeOfflineImport
+    private lateinit var nativeLiveRecorder: NativeLiveRecorder
     lateinit var teleprompter: TeleprompterLibrary; private set
     lateinit var agentServer: LocalAgentServer; private set
     lateinit var recordSync: RecordSyncServer; private set
@@ -1677,7 +1678,7 @@ internal class BridgeService : Service() {
             state.intent == DisplayIntent.Idle && state.session == null && !conversations.state.running &&
             !conversations.state.stopping && !translator.active && !voiceTransport.nativeActive &&
             !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
-            !nativeOfflineImport.busy
+            !nativeOfflineImport.busy && !nativeLiveRecorder.busy
     private fun negotiateNativeNavigation() {
         val now = SystemClock.elapsedRealtime()
         if (nativeNavQuerySettled || nativeNavQueryAttempts >= 2 ||
@@ -2257,6 +2258,7 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy) { "현재 음성·기록 기능을 먼저 종료하세요" }
     }
     fun refreshNativeOfflineRecordings() {
+        check(!nativeLiveRecorder.busy) { "녹음 수신 세션을 먼저 종료하세요" }
         check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "안경 연결을 먼저 확인하세요" }
         check(!conversations.state.running && !conversations.state.stopping &&
             !voiceTransport.nativeActive && voiceTransport.source == null &&
@@ -2267,6 +2269,7 @@ internal class BridgeService : Service() {
     }
 
     fun importNativeOfflineRecording(item: NativeOfflineRecording) {
+        check(!nativeLiveRecorder.busy) { "녹음 수신 세션을 먼저 종료하세요" }
         check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             !conversations.state.running && !conversations.state.stopping &&
             !voiceTransport.nativeActive && voiceTransport.source == null &&
@@ -2280,8 +2283,33 @@ internal class BridgeService : Service() {
 
     fun cancelNativeOfflineImport() { nativeOfflineImport.cancel() }
 
+    private fun nativeLiveControlAllowed(): Boolean =
+        !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            !nativeOfflineImport.busy && !conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null &&
+            !migration.state.busy && !navigation.enabled && state.intent == DisplayIntent.Idle && state.session == null
+
+    fun startNativeLiveRecording(mode: Int) {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeLiveRecorder.start(device.lowercase(), mode, ::nativeLiveControlAllowed)
+    }
+
+    fun recoverNativeLiveRecording() {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeLiveRecorder.recover(device.lowercase(), ::nativeLiveControlAllowed)
+    }
+
+    fun controlNativeLiveRecording(type: Int, mode: Int = 1) {
+        nativeLiveRecorder.control(type, mode, ::nativeLiveControlAllowed)
+    }
+
+    fun releaseNativeLiveRecording() { nativeLiveRecorder.release(::nativeLiveControlAllowed) }
+
     private fun requireNativeRecorderFree() {
-        check(!nativeOfflineImport.busy) { "안경 녹음 가져오기를 먼저 종료하세요" }
+        check(!nativeOfflineImport.busy && !nativeLiveRecorder.busy) { "안경 녹음 수신·가져오기를 먼저 종료하세요" }
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         val recorder = deviceSettings.state.initialization.recorder
         // An unread recorder is not evidence that it is free. Keep the existing admission
@@ -2524,8 +2552,10 @@ internal class BridgeService : Service() {
                     !translator.active && !mediaCaptionState.busy && teleprompter.ownsDisplayActivity(frame)
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
-                if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting)
+                if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                     nativeOfflineImport.receive(frame)
+                    nativeLiveRecorder.receive(frame)
+                }
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
@@ -2590,7 +2620,10 @@ internal class BridgeService : Service() {
                     if (earlyNativeMenu != null) main.post { deliverEarlyNativeMenu() }
                 }
                 22 -> content.observe(type, body)
-                14 -> if (state.link.phase == LinkPhase.FULL && !state.disconnecting) deviceSettings.observeRecorder(type, body)
+                14 -> if (state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                    deviceSettings.observeRecorder(type, body)
+                    if (::nativeLiveRecorder.isInitialized) nativeLiveRecorder.observe(type, body)
+                }
             }
         }
         conversations = ConversationController(this, settings, ::notifyUI, ::conversationCapture, ::submitVoiceRequest,
@@ -2617,6 +2650,7 @@ internal class BridgeService : Service() {
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
         nativeOfflineImport = NativeOfflineImport(this, main, requests, conversations.repository,
             deviceSettings::publishOfflineImport, conversations::refreshRecords)
+        nativeLiveRecorder = NativeLiveRecorder(this, main, requests, deviceSettings::publishNativeLiveRecorder)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
             onLoss = { message -> conversations.captureInputLoss(message) }
@@ -2935,6 +2969,7 @@ internal class BridgeService : Service() {
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
                     nativeOfflineImport.linkLost()
+                    nativeLiveRecorder.linkLost()
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
@@ -7717,7 +7752,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

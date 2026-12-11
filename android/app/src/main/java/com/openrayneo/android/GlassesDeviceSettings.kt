@@ -16,7 +16,8 @@ internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), v
     val offlineRecordings: NativeOfflineRecordingList? = null,
     val offlineRecordingNotice: String = "목록 미조회",
     val offlineImportBusy: Boolean = false,
-    val offlineImportNotice: String = "")
+    val offlineImportNotice: String = "",
+    val nativeLive: NativeLiveRecorderView = NativeLiveRecorderView())
 
 /** Stock syncList is a read-only inventory, not a completed import manifest.
  * Never treat omitted items as empty; retain unknown lengths as unknown. */
@@ -237,6 +238,12 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             state.initialization.recorder == NativeRecorderState.IDLE }
     }
 
+    fun publishNativeLiveRecorder(view: NativeLiveRecorderView) {
+        if (closed) return
+        state = state.copy(nativeLive = view)
+        changed()
+    }
+
     fun publishOfflineImport(busy: Boolean, notice: String) {
         if (closed) return
         state = state.copy(offlineImportBusy = busy, offlineImportNotice = notice)
@@ -296,7 +303,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         // The importer may still be completing already-received local data or
         // cleaning a cancelled transfer. Keep its own state until its callback.
         state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
-            offlineImportNotice = state.offlineImportNotice)
+            offlineImportNotice = state.offlineImportNotice, nativeLive = state.nativeLive)
         reported.clear()
         recorderAttempts = 0; recorderReadbackScheduled = false; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
