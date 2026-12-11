@@ -166,7 +166,7 @@ internal object PickleBridgeProtocol {
             check(id == args.getString("id")) { "피클 응답 ID 불일치" }
             if (args.has("saved_reference")) {
                 val reference = checkNotNull(parseReference(args.getString("saved_reference")))
-                val task = row.opt("task") as? String
+                val task = sheetText(row.opt("task"))
                 check(task != null && reference.matchesTask(task)) {
                     "저장된 피클 업무의 원문 지문 불일치 · 결과를 표시하지 않습니다."
                 }
