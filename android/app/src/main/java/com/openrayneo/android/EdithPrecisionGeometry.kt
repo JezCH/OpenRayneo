@@ -95,11 +95,13 @@ internal object EdithPrecisionGeometry {
         }
     }
     private data class Coating(val x:Double,val y:Double,val dx:Double,val dy:Double,val front:Boolean,
-                               val reflection:EdgeReflection?=null) {
+                               val reflection:EdgeReflection?=null, val lightSurface:Boolean=false) {
         fun alpha(px:Double,py:Double):Double {
             val t=((px-x)*dx+(py-y)*dy).coerceIn(0.0,1.0)
-            val start=if(front).27 else .12
-            val shoulder=if(front).11 else .06
+            // On white surfaces, the original translucent rear planes nearly
+            // disappear. Strengthen only the material coating, not its geometry.
+            val start=if(front) (if(lightSurface).32 else .27) else (if(lightSurface).18 else .12)
+            val shoulder=if(front) (if(lightSurface).15 else .11) else (if(lightSurface).09 else .06)
             return when {
                 t<.16 -> start+(shoulder-start)*t/.16
                 t<.68 -> shoulder+(.025-shoulder)*(t-.16)/.52
@@ -186,12 +188,12 @@ internal object EdithPrecisionGeometry {
             val reflection=if(!compact&&(b.front||b.id=="rear-top")&&edgeLength>1e-6)
                 EdgeReflection(A.x,A.y,ex/edgeLength,ey/edgeLength,edgeLength,light,if(light)p.high else p.silver)
                 else null
-            val coating=Coating(M.x,M.y,dx/length,dy/length,b.front,reflection)
+            val coating=Coating(M.x,M.y,dx/length,dy/length,b.front,reflection,light)
             b.faces.forEach{ val x=pts[it[0]];val y=pts[it[1]];val z=pts[it[2]];tri(x,y,z,p.glass,coating=coating) }
-            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front).63 else .26));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.05,(if(light)p.edge else p.high).alpha(if(compact).65+.23*shine else if(light).38 else .77)) }
+            pts.indices.forEach { j -> val k=(j+1)%pts.size;quad(pts[j],pts[k],back[k],back[j],(if(j==b.edge)p.silver else p.shadow).alpha(if(j==b.edge).22+.27*shine else .085));strip(pts[j],pts[k],if(compact)5.5 else if(b.front).85 else .65,p.edge.alpha(if(b.front) { if(light).72 else .63 } else { if(light).38 else .26 }));if(j==b.edge&&(b.front||b.id=="rear-top"))strip(pts[j]+V(0.0,0.0,.15),pts[k]+V(0.0,0.0,.15),if(compact)6.0 else 1.05,(if(light)p.edge else p.high).alpha(if(compact).65+.23*shine else if(light).38 else .77)) }
         }
         ring(r(44.6,1.15,0,360,.84),0)
-        if(!compact){ring(r(48.8,.8,12,174,.40),0);for(i in 0..71){if(i !in 5..20&&i !in 39..49&&i !in 57..68)continue;val a=i*5*RAD;val endRadius=167+(if(i%6==0)5.0 else 2.1);strip(lift(167*cos(a),167*sin(a),-31.0),lift(endRadius*cos(a),endRadius*sin(a),-31.0),.72,p.edge.alpha(.26))}}
+        if(!compact){ring(r(48.8,.8,12,174,.40),0);for(i in 0..71){if(i !in 5..20&&i !in 39..49&&i !in 57..68)continue;val a=i*5*RAD;val endRadius=167+(if(i%6==0)5.0 else 2.1);strip(lift(167*cos(a),167*sin(a),-31.0),lift(endRadius*cos(a),endRadius*sin(a),-31.0),.72,p.edge.alpha(if(light).34 else .26))}}
         translucent.sortBy{it.depth};return solid+translucent
     }
     /** Straight ARGB result; internal blending uses premultiplied channels.
