@@ -24,13 +24,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
+internal class DraftRewriteFactMismatch : IllegalStateException("편집 결과의 보호 토큰이 변경되었습니다.")
+
 /** One review surface for both the EDITH composer and Android's explicit text selection.
  * Neither entry point runs the model or modifies text on opening. */
 @Composable
 internal fun DraftRewriteDialog(
     original: String,
     profile: AiModelSelection.Profile,
-    submit: ((Result<String>) -> Unit) -> (() -> Unit),
+    submit: (DraftRewritePreset, (Result<String>) -> Unit) -> (() -> Unit),
     onCopied: () -> Unit = {},
     replaceSelection: ((String) -> Unit)? = null,
     caller: String? = null,
@@ -39,6 +41,8 @@ internal fun DraftRewriteDialog(
     var cancel by remember { mutableStateOf<(() -> Unit)?>(null) }
     var active by remember { mutableStateOf(true) }
     var waiting by remember { mutableStateOf(false) }
+    var preset by remember { mutableStateOf(DraftRewritePreset.CLEAN) }
+    var presetMenu by remember { mutableStateOf(false) }
     var edited by remember { mutableStateOf<String?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -63,6 +67,23 @@ internal fun DraftRewriteDialog(
                 Text("선택 모델에 원문만 전송합니다. AI 이용량이 사용될 수 있습니다. 업무 실행·기억 첨부·안경 자동 출력은 하지 않습니다. 민감한 내용은 제외하세요.")
                 if (caller != null) Text("원래 앱: $caller" + if (replaceSelection == null) " · 복사만 가능" else " · 선택 영역 교체 가능",
                     style = MaterialTheme.typography.labelMedium)
+                Box {
+                    OutlinedButton(enabled = !waiting, onClick = { presetMenu = true }) {
+                        Text("편집 방식: " + preset.label)
+                    }
+                    DropdownMenu(expanded = presetMenu, onDismissRequest = { presetMenu = false }) {
+                        DraftRewritePreset.entries.forEach { option ->
+                            DropdownMenuItem(text = { Text(option.label) }, onClick = {
+                                if (!waiting && option != preset) {
+                                    preset = option
+                                    edited = null
+                                    error = null
+                                }
+                                presetMenu = false
+                            })
+                        }
+                    }
+                }
                 Text("원문", style = MaterialTheme.typography.labelLarge)
                 SelectionContainer { Text(original) }
                 if (waiting) Text("문장 편집 중…")
@@ -80,11 +101,15 @@ internal fun DraftRewriteDialog(
                 waiting = true
                 error = null
                 try {
-                    cancel = submit { response ->
+                    cancel = submit(preset) { response ->
                         if (active) {
                             waiting = false
                             cancel = null
-                            response.fold({ edited = it }, { error = "문장을 편집하지 못했습니다. 모델 연결 또는 이용량을 확인하세요. 원문은 유지됩니다." })
+                            response.fold({ edited = it }, { failure ->
+                                error = if (failure is DraftRewriteFactMismatch)
+                                    "수치·날짜·링크 표기가 달라져 적용하지 않았습니다. 원문은 유지됩니다."
+                                else "문장을 편집하지 못했습니다. 모델 연결 또는 이용량을 확인하세요. 원문은 유지됩니다."
+                            })
                         }
                     }
                 } catch (_: Exception) {
@@ -168,7 +193,7 @@ internal class DraftProcessTextActivity : ComponentActivity() {
                     if (selected != null && service != null) {
                         key(service, selected) {
                             DraftRewriteDialog(original, selected,
-                                submit = { completion -> service.rewriteDraft(original, selected, completion) },
+                                submit = { mode, completion -> service.rewriteDraft(original, selected, mode, completion) },
                                 caller = caller ?: "확인되지 않은 앱",
                                 replaceSelection = if (mayReplace) ({ text: String ->
                                     // Return to the verified Android activity-result recipient only.
