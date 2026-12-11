@@ -115,6 +115,7 @@ internal data class CompanionState(
     val notificationReadStatus: String = "알림 리스너 서비스 대기 중",
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
+    val speechEngineStarted: Boolean = false,
 ) {
     // Derived UI facts: no new persisted or independently mutable state.
     val hasFullLink get() = available && glasses.link.phase == LinkPhase.FULL && !glasses.disconnecting
@@ -1013,6 +1014,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 offlinePreparing = s.translator.offline.preparing,
                 offlineStatus = s.translator.offline.status,
                 speechPlaying = s.speechOutput.speaking,
+                speechEngineStarted = s.speechOutput.enginePlaybackStarted,
                 speechStatus = s.speechOutput.status,
                 mediaCaption = s.mediaCaptionState,
                 mediaAsrStatus = listOf(s.translator.status, s.translator.mediaTimingSummary()).filter { it.isNotBlank() }.joinToString("\n"),

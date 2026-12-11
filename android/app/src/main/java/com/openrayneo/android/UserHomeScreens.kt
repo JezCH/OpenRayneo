@@ -139,7 +139,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.phoneRunning || s.computerRunning -> "AI 응답 대기 중"
         s.migration.busy -> "기록 이전 중"
         s.mediaTranslation.preparing || s.offlinePreparing -> "번역 엔진 준비 중"
-        s.speechPlaying -> "음성 재생 중"
+        s.speechPlaying -> if (s.speechEngineStarted) "음성 재생 중" else "음성 출력 준비 중"
         s.nativeWakeAvailable -> "안경 기본 호출 처리 중"
         c.summarizing -> "기록 요약 중"
         recordingBlocked -> "다른 기능 사용 중"
@@ -165,7 +165,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.mediaTranslation.preparing || s.offlinePreparing)
             add(HomeActivityAction("번역 엔진 준비 중", "번역 준비 상태") { open("captions") })
         if (s.speechPlaying)
-            add(HomeActivityAction("음성 재생 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
+            add(HomeActivityAction(if (s.speechEngineStarted) "음성 재생 중" else "음성 출력 준비 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
         if (s.nativeWakeAvailable)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
@@ -198,7 +198,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val blocked = !idleCommand &&
                         (!s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing)
                     val requesting = !idleCommand && !blocked && (s.phoneRunning || s.computerRunning)
-                    val playing = !idleCommand && !blocked && s.speechPlaying
+                    val playing = !idleCommand && !blocked && s.speechPlaying && s.speechEngineStarted
                     val source = model.takeIf { !idleCommand && !blocked && s.audioLevels.active && coreVisible }
                     val tone = if (ai != null) statusTone(ai.phase) else when {
                         s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
@@ -212,7 +212,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val activeSlot = !idleCommand && !blocked && !s.aiHasWorkAttention &&
                         c.error == null && activityActions.size == 1 &&
                         availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
-                        (requesting || playing || s.audioLevels.active)
+                        (requesting || s.speechPlaying || s.audioLevels.active)
                     val slot = when {
                         idleSlot -> if (LocalConfiguration.current.screenHeightDp >= 800) 120.dp else 112.dp
                         activeSlot -> 96.dp
