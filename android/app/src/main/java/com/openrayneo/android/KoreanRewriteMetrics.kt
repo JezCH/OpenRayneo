@@ -32,7 +32,10 @@ internal object KoreanRewriteMetrics {
         val commaSegmentLength: Double, val lexicalDiversity: Double,
         val nominalizerDensity: Double, val endingDiversity: Double,
         val declarativeConcentration: Double, val daStreaks: Int,
-        val counts: Map<String, Int>, val active: List<String>)
+        val counts: Map<String, Int>, val active: List<String>,
+        val lexicalDensity: Double, val inanimateSubjectRate: Double,
+        val pronounDensity: Double, val deulOveruseRate: Double,
+        val nestedClauseCount: Int, val progressiveAspectRate: Double)
     private val quotes = Regex("""("[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9]))""")
     private val protectedSpans = Regex("(?:\u0060{3})[\\s\\S]*?(?:\u0060{3}|$)|\u0060[^\u0060\\n]+\u0060|https?://\\S+")
     private val sentenceSplit = Regex("""(?<=[.!?。])\s+|\n""")
@@ -55,6 +58,7 @@ internal object KoreanRewriteMetrics {
     private val antithesis = Regex("""(?:가|이)\s*아니라|이기\s*이전에|되기\s*이전에|이기보다""")
     private val ending = Regex("""([가-힣]{1,2})[.!?]\s*$""")
     private val progressive = Regex("""(?:되|지)고\s*있(?:다|으며|고|는)""")
+    private val progressiveAll = Regex("""고\s*있(?:다|었|는|을|던|는다|음|었음|으며|었으며|고|어|어서|으니|기|기에|는지|을지|겠다|겠음)""")
     private val pronoun = Regex("""(?:그녀(?:는|가|를|의|에게|와|도|만)?|그것(?:은|이|을|의|에|에게)?|그들(?:은|이|을|의|에게|과|도)?|그(?:는|가|를|의|에게|와|도|만)(?=\s|[.,!?]|$))""")
     private val sentenceHeading = Regex("""^[ \t]{0,3}#{2,6}[ \t]+(.+?)[ \t]*#*[ \t]*$""", RegexOption.MULTILINE)
     private val headingNumber = Regex("""^(?:\d+(?:\.\d+)*|[IVXⅠ-Ⅹ]+)[.)]?\s*""")
@@ -74,6 +78,13 @@ internal object KoreanRewriteMetrics {
     private val balance = listOf("양쪽 모두", "두 가지 모두", "장점도 있지만", "신중하게", "균형")
     private val haveMake = listOf("가지고 있다", "가지고있다", "가지고 있는", "가지고있는", "가지고 있었", "가지고있었", "가지고 있으", "가지고있으", "갖고 있다", "갖고있다", "갖고 있는", "갖고있는", "을 가지다", "를 가지다", "을 가졌", "를 가졌", "을 가진다", "를 가진다", "을 만들다", "를 만들다", "을 만들었", "를 만들었", "을 만들어 낸", "를 만들어 낸", "을 만들어낸", "를 만들어낸", "회의를 가지", "회의를 가졌", "한번 봄을 가지", "결정을 내리", "결정을 내렸")
     private val deul = listOf("데이터들", "정보들", "결과들", "연구들", "아이디어들", "방법들", "문제들", "의견들", "시스템들", "기술들", "사실들", "사례들", "이론들", "개념들", "현상들", "특징들", "요소들", "원인들", "영향들", "변화들", "기능들", "조건들", "기준들", "관점들", "원리들")
+
+    private val inanimateSubjects = setOf("연구", "데이터", "분석", "결과", "시스템", "기술", "사례", "현상", "이론", "정책", "보고서", "AI", "인공지능", "모델", "알고리즘", "변화", "위기", "혁신", "사회", "경제")
+    private val universalVerbs = listOf("보여준다", "보여줬다", "보여주는", "시사한다", "시사하는", "만든다", "만들어", "드러낸다", "드러냈다", "드러내는", "제시한다", "제시했다", "나타낸다", "나타냈다", "나타내는", "증명한다", "증명했다", "말해준다", "말해주는", "의미한다", "의미하는", "가져온다", "가져왔다", "가져오는")
+    private val contentStop = setOf("그리고", "그러나", "하지만", "또한", "또는", "혹은", "즉", "예를", "예컨대", "이는", "이것은", "그것은", "그러므로", "따라서")
+    private val contentEndings = listOf("한다", "된다", "이다", "했다", "였다", "었다", "답다", "스럽다", "롭다", "하다", "되다")
+    private val nested = Regex("""[가-힣]+(?:ㄴ|는|ㄹ|던|한|된|할|될|온|간)\s+[가-힣]""")
+    private val nestedHead = Regex("""(?<![가-힣])[가-힣]+(?:ㄴ|는|ㄹ|던|한|된|할|될|온|간)\s+[가-힣]""")
 
     private fun mask(text: String): String {
         fun blank(value: String) = value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
@@ -95,6 +106,32 @@ internal object KoreanRewriteMetrics {
         declarativeHeading.containsMatchIn(title) || (parts.size >= 2 &&
             daHeading.containsMatchIn(parts.last()) &&
             parts.last().trimEnd('.', '!', '…', '"', '”', '\'') !in daNouns)
+    }
+
+    private fun lexicalDensity(words: List<String>): Double = ratio(words.count { word ->
+        word.length >= 2 && word !in contentStop &&
+            (word.last() in "성적화도력감원" || contentEndings.any { word.endsWith(it) })
+    }, words.size)
+
+    private fun inanimateSubjectRate(sentences: List<String>): Double = ratio(sentences.count { sentence ->
+        val w = words(sentence)
+        val head = w.firstOrNull() ?: return@count false
+        val stem = if (head.length > 1 && head.last() in "은는이가도") head.dropLast(1) else head
+        (stem in inanimateSubjects || (stem.length >= 2 && stem.last() in "성적화도력감원")) &&
+            w.drop(1).any { token -> universalVerbs.any { it in token } }
+    }, sentences.size)
+
+    private fun nestedCount(sentence: String): Int {
+        // Upstream _count_nonoverlap: don't restart a greedy pattern at
+        // every syllable of a long unbroken Hangul word.
+        var pos = 0
+        var count = 0
+        while (pos < sentence.length) {
+            val match = nested.matchAt(sentence, pos) ?: nestedHead.find(sentence, pos) ?: break
+            count++
+            pos = match.range.last + 1
+        }
+        return count
     }
 
     fun measure(source: String): Snapshot {
@@ -172,7 +209,15 @@ internal object KoreanRewriteMetrics {
             if (segments.isEmpty()) 0.0 else segments.average(),
             ratio(allWords.toSet().size, allWords.size), ratio(nominalizers, allWords.size),
             ratio(ends.toSet().size, ends.size), ratio(declarative, sentences.size),
-            streaks, counts, active.toList())
+            streaks, counts, active.toList(), lexicalDensity(allWords),
+            inanimateSubjectRate(sentences),
+            paragraphs.mapNotNull { paragraph ->
+                val n = words(paragraph).size
+                if (n == 0) null else ratio(pronoun.count(paragraph), n)
+            }.let { if (it.isEmpty()) 0.0 else it.average() },
+            ratio(counts.getValue("inanimate_plural"), allWords.size),
+            sentences.count { nestedCount(it) >= 3 },
+            ratio(sentences.sumOf { progressiveAll.count(it) }, sentences.size))
     }
 
     fun hints(source: String): String {
@@ -184,7 +229,7 @@ internal object KoreanRewriteMetrics {
         for (id in snapshot.active) {
             val rule = KoreanRewriteTaxonomy.fastRule(id) ?: continue
             val line = "\n- " + id + " " + rule
-            if (added >= 6 || result.length + line.length > 1200) continue
+            if (added >= 6 || result.length + line.length + 20 > 1200) continue
             result.append(line)
             added++
         }

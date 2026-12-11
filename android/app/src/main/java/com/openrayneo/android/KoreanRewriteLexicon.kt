@@ -82,7 +82,8 @@ internal object KoreanRewriteLexicon {
             .map { it.rule.id }.toSet()
     }
 
-    fun hints(text: String, genre: Genre = Genre.GENERAL): String {
+    fun hints(text: String, genre: Genre = Genre.GENERAL, maxChars: Int = 2400): String {
+        if (maxChars < 250) return ""
         val hits = hits(text, genre)
         if (hits.isEmpty()) return ""
         val result = StringBuilder("\n[어휘 점검] 원문에서 발견한 후보만 검토하세요. 문맥에 맞을 때만 고치고, " +
@@ -95,10 +96,11 @@ internal object KoreanRewriteLexicon {
             val line = "\n- [" + tag + "] " + hit.rule.id + " (" + hit.count +
                 "회) 바꿀 때: " + g.change + " 유지: " + g.keep + " 방식: " + g.how
             // Bound additional prompt text; never cut a rule midway.
-            if (result.length + line.length > 2400) break
+            if (result.length + line.length + 80 > maxChars) continue
             result.append(line)
             added++
         }
+        if (added == 0) return ""
         if (added < hits.size) result.append("\n나머지 " + (hits.size - added) + "개 후보는 생략합니다.")
         result.append("\n[어휘 점검 끝]")
         return result.toString()

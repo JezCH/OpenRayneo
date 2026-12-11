@@ -75,8 +75,10 @@ internal object KoreanProseRewrite {
     }
 
 
-    fun lexicalHints(source: String): String =
-        KoreanRewriteMetrics.hints(source) + KoreanRewriteLexicon.hints(source)
+    fun lexicalHints(source: String): String {
+        val style = KoreanRewriteMetrics.hints(source)
+        return style + KoreanRewriteLexicon.hints(source, maxChars = 2400 - style.length)
+    }
 
     internal fun thresholds(source: String): Pair<Double, Double> {
         val compact = whitespace.replace(source, "")
