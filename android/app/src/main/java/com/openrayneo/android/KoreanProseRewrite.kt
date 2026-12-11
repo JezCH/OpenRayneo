@@ -34,6 +34,8 @@ internal object KoreanProseRewrite {
     const val INSTRUCTION = "한국어 원문의 문체만 보수적으로 다듬으세요. 번역투 이중 피동, 반복되는 대구와 결산 관용구, 불필요한 추상 표현만 문맥에 맞게 정리하세요. " +
         "한 번 쓰인 정상 표현과 의도적인 대구, 전문 용어, 원래 경어체와 문서 구조는 유지하세요. " +
         "인용문, 법률 조문, 코드, 수치·단위·날짜·고유명사·핵심 용어를 그대로 두고, 의무·추측·부정·조건의 강도를 바꾸지 마세요. " +
+        "편집 전에 각 문장의 주어·목적어·보어에서 핵심 내용 명사·개념어 원형을 내부적으로 기록하세요. 앵커를 동의어로 바꾸거나 없애지 말고, 누락된 문장은 원문으로 되돌리세요. " +
+        "인과·조건·시간 순서, 주체와 대상, 한정 범위, 사례와 톤의 방향을 원문과 직접 대조하고 없던 주장을 추가하지 마세요. " +
         "잘 쓰인 문장은 그대로 반환하고, 수정 여부가 애매하면 원문을 유지하세요. 진단·편집·자체 확인을 한 번에 하고 수정 본문만 반환하세요."
 
     enum class Verdict { ACCEPT, REVIEW, REJECT }
@@ -143,10 +145,15 @@ internal object KoreanProseRewrite {
         (hedge.containsMatchIn(before) && !hedge.containsMatchIn(after))
 
     internal fun modalityVerdict(source: String, edited: String): Verdict {
-        if (!deontic.containsMatchIn(source) && !hedge.containsMatchIn(source)) return Verdict.ACCEPT
+        val oldNegation = KoreanRewritePolarity.count(source)
+        val newNegation = KoreanRewritePolarity.count(edited)
+        if (!deontic.containsMatchIn(source) && !hedge.containsMatchIn(source) &&
+            oldNegation == 0 && newNegation == 0) return Verdict.ACCEPT
         val pairs = KoreanRewriteAlignment.align(source, edited) ?: return Verdict.REVIEW
-        var review = false
+        var review = oldNegation != newNegation
         for (pair in pairs) {
+            if (KoreanRewritePolarity.changed(pair.before?.text.orEmpty(), pair.after?.text.orEmpty()))
+                review = true
             val before = pair.before?.text ?: continue
             val after = pair.after?.text
             if (after == null) {
