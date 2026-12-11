@@ -59,12 +59,20 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine(snapshot.initialization.recorder.label,
                     if (snapshot.initialization.recorder == NativeRecorderState.IDLE) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
                 val live = snapshot.nativeLive
-                val liveEnabled = connected && !live.busy && !snapshot.offlineImportBusy && !snapshot.busy
+                val liveEnabled = connected && !live.busy && !live.armed && !snapshot.offlineImportBusy && !snapshot.busy
                 var startMode by remember { mutableStateOf<Int?>(null) }
-                if (!live.attached) {
+                var confirmArm by remember { mutableStateOf(false) }
+                if (live.armed) {
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeLiveArm() } },
+                        modifier = Modifier.fillMaxWidth()) { Text("안경 녹음 수신 대기 취소") }
+                } else if (!live.attached) {
                     ToolOutlinedButton(onClick = { startMode = 1 }, enabled = liveEnabled &&
                         snapshot.initialization.recorder == NativeRecorderState.IDLE, modifier = Modifier.fillMaxWidth()) {
                         Text("안경 자체 녹음 시작")
+                    }
+                    ToolOutlinedButton(onClick = { confirmArm = true }, enabled = liveEnabled &&
+                        snapshot.initialization.recorder == NativeRecorderState.IDLE, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경에서 직접 녹음 시작 대기")
                     }
                     ToolOutlinedButton(onClick = { model.attempt { model.service().recoverNativeLiveRecording() } },
                         enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("이전 녹음 세션 복구") }
@@ -98,6 +106,13 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 }
                 if (live.markerNotice.isNotBlank()) Note(live.markerNotice)
                 if (live.notice.isNotBlank()) Note(live.notice)
+                if (confirmArm) AlertDialog(onDismissRequest = { confirmArm = false },
+                    title = { Text("안경에서 직접 녹음 시작") },
+                    text = { Text("60초 동안 안경의 다음 녹음 시작 요청을 허용합니다. 안경에서 직접 시작하세요. 수신 음성은 휴대폰에 암호화 저장하며, 주변 사람의 녹음 동의를 확인하세요.") },
+                    confirmButton = { TextButton(onClick = { confirmArm = false
+                        model.attempt { model.service().armNativeLiveRecording() }
+                    }) { Text("수신 대기") } },
+                    dismissButton = { TextButton(onClick = { confirmArm = false }) { Text("취소") } })
                 startMode?.let { mode ->
                     AlertDialog(onDismissRequest = { startMode = null },
                         title = { Text("안경 자체 녹음 시작") },
@@ -113,7 +128,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                         dismissButton = { TextButton(onClick = { startMode = null }) { Text("취소") } })
                 }
                 ToolOutlinedButton(onClick = { model.attempt { model.service().refreshNativeOfflineRecordings() } },
-                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached, modifier = Modifier.fillMaxWidth()) {
+                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached && !live.armed, modifier = Modifier.fillMaxWidth()) {
                     Text("오프라인 녹음 목록 조회")
                 }
                 Note(snapshot.offlineRecordingNotice)
@@ -132,7 +147,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             ?: "크기 미확인")
                         if (NativeOfflineImport.supports(item)) {
                             ToolOutlinedButton(onClick = { selected = item },
-                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached,
+                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached && !live.armed,
                                 modifier = Modifier.fillMaxWidth()) { Text("기억 보관함으로 가져오기") }
                         } else Note("크기 미확인 또는 64MiB 제한 초과 · 가져오기 불가")
                     }

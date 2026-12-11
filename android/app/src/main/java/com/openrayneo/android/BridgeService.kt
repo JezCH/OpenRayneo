@@ -2296,6 +2296,18 @@ internal class BridgeService : Service() {
         nativeLiveRecorder.start(device.lowercase(), mode, ::nativeLiveControlAllowed)
     }
 
+    fun armNativeLiveRecording() {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress).lowercase()
+        val epoch = linkEpoch
+        nativeLiveRecorder.arm(device) {
+            epoch == linkEpoch && connection.resolvedClassicAddress?.lowercase() == device &&
+                nativeLiveControlAllowed()
+        }
+    }
+
+    fun cancelNativeLiveArm() { nativeLiveRecorder.cancelArm() }
+
     fun recoverNativeLiveRecording() {
         check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
@@ -2485,6 +2497,7 @@ internal class BridgeService : Service() {
                     mediaCaptionState.busy || prompterReserved || nativeStartProbe != null ||
                     migration.state.busy || navigation.enabled)) nativeOfflineImport.cancel()
             nativeOfflineImport.poll()
+            nativeLiveRecorder.poll()
             pollNavigationVoiceHandoff()
             pollNativeWakeOwnership()
             pollEndedNavigation()
@@ -2564,7 +2577,7 @@ internal class BridgeService : Service() {
                 requests.receive(frame, source)
                 if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                     nativeOfflineImport.receive(frame)
-                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed)
+                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed, ::nativeLiveControlAllowed)
                 }
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
@@ -2660,7 +2673,8 @@ internal class BridgeService : Service() {
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
         nativeOfflineImport = NativeOfflineImport(this, main, requests, conversations.repository,
             deviceSettings::publishOfflineImport, conversations::refreshRecords)
-        nativeLiveRecorder = NativeLiveRecorder(this, main, requests, deviceSettings::publishNativeLiveRecorder)
+        nativeLiveRecorder = NativeLiveRecorder(this, main, requests, conversations.repository::hasRecord,
+            deviceSettings::publishNativeLiveRecorder)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
             onLoss = { message -> conversations.captureInputLoss(message) }

@@ -15,7 +15,7 @@ import java.util.concurrent.Executors
  * length does not create a completed ConversationRecord. */
 internal class NativeLiveRecorder(
     context: Context, private val main: Handler, private val requests: GlassesRequests,
-    private val changed: (NativeLiveRecorderView) -> Unit
+    private val archiveContains: (String) -> Boolean, private val changed: (NativeLiveRecorderView) -> Unit
 ) {
     private val staging = File(context.noBackupFilesDir, "native-recording-staging").apply { mkdirs() }
     private val receipts = context.getSharedPreferences("native-live-recorder", Context.MODE_PRIVATE)
@@ -25,6 +25,8 @@ internal class NativeLiveRecorder(
         @Volatile var accepting = false
         @Volatile var closing = false
         @Volatile var failed = false
+        @Volatile var foreign = false
+        var peerBusy = false
         var pending = 0
         var pendingBytes = 0
         var coveredBytes = 0
@@ -41,6 +43,10 @@ internal class NativeLiveRecorder(
         fun checkpoint() { if (::coverage.isInitialized) coverage.flush() }
         fun close() { if (::coverage.isInitialized) try { coverage.flush() } finally { coverage.close() } }
     }
+    private class Arm(val device: String, val deadline: Long, val allowed: () -> Boolean) {
+        var ready = false
+    }
+    @Volatile private var armed: Arm? = null
     @Volatile private var session: Session? = null
     @Volatile private var closed = false
     @Volatile private var wireRevision = 0L
@@ -56,11 +62,12 @@ internal class NativeLiveRecorder(
         val seconds = (body.opt("time") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
         return Report(state, uuid, mode, seconds)
     }
-    val busy get() = session != null
+    val busy get() = session != null || armed != null
     private fun publish(s: Session?, message: String) {
         if (closed) return
-        changed(if (s == null) NativeLiveRecorderView(notice = message)
-            else NativeLiveRecorderView(true, s.prepared, s.controlBusy || s.closing,
+        changed(if (s == null) NativeLiveRecorderView(notice = message, armed = armed != null,
+                busy = armed?.ready == false)
+            else NativeLiveRecorderView(true, s.prepared, s.controlBusy || s.peerBusy || s.closing,
                 s.confirmed, s.reportedMode, s.coveredBytes.toLong(), s.failed, s.completionSeen, message,
                 markerCount = s.markerCount, markerBusy = s.markerPending > 0, markerNotice = s.markerNotice))
     }
@@ -70,7 +77,8 @@ internal class NativeLiveRecorder(
         val uuid = json.getString("uuid")
         val sid = json.getString("sid")
         val mode = json.getInt("mode")
-        require(uuid.matches(Regex("[a-f0-9]{32}")) && sid.matches(Regex("[0-9]{1,20}")) && mode in 1..2)
+        require(NativePeerRecorderControl.validUuid(uuid) &&
+            (sid.isEmpty() || NativePeerRecorderControl.validSid(sid)) && mode in 1..2)
         return Session(device, uuid, sid, mode)
     }
     fun start(device: String, mode: Int, allowed: () -> Boolean) {
@@ -84,7 +92,40 @@ internal class NativeLiveRecorder(
         val s = checkNotNull(stored(device)) { "복구할 EDITH 시작 녹음이 없습니다" }
         prepare(s, false, allowed)
     }
-    private fun prepare(s: Session, start: Boolean, allowed: () -> Boolean) {
+    /** Explicit one-shot permission to accept the next glasses-originated
+     * recording. Does not send a microphone start command. */
+    fun arm(device: String, allowed: () -> Boolean) {
+        check(!closed && !busy && allowed())
+        check(stored(device) == null) { "이전 녹음 상태를 먼저 복구·확인하세요" }
+        val inherited = requests.permission()
+        val a = Arm(device, SystemClock.elapsedRealtime() + 60_000L, { inherited() && allowed() })
+        armed = a
+        publish(null, "안경 녹음 대기 상태 확인 중")
+        val permitted = { !closed && armed === a && a.allowed() && SystemClock.elapsedRealtime() < a.deadline }
+        requests.withPermission(permitted) { requests.perform({ query() }) { result ->
+            if (armed === a && !closed) {
+                val report = result.getOrNull()
+                if (permitted() && report?.state == NativeRecorderState.IDLE && observed == report) {
+                    a.ready = true
+                    publish(null, "안경에서 녹음을 시작하세요 · 60초 이내")
+                } else cancelArm("안경 대기 상태 미확인 · 수신 대기 해제")
+            }
+        } }
+    }
+
+    fun cancelArm(notice: String = "안경 녹음 수신 대기 해제") {
+        if (armed == null) return
+        armed = null
+        publish(null, notice)
+    }
+    fun poll() {
+        val a = armed ?: return
+        if (!a.allowed() || SystemClock.elapsedRealtime() >= a.deadline)
+            cancelArm("안경 녹음 수신 대기 종료")
+    }
+
+    private fun prepare(s: Session, start: Boolean, allowed: () -> Boolean,
+                        peerStart: NativePeerRecorderControl.Request? = null) {
         session = s
         publish(s, "녹음 저장 세션 준비 중")
         worker.execute {
@@ -93,6 +134,11 @@ internal class NativeLiveRecorder(
                 val id = NativeOfflineImport.recordingId(s.device, s.uuid)
                 val identity = NativeOfflineImport.liveIdentity(id)
                 val directory = File(staging, identity)
+                // A peer can supply a reused UUID. New starts must never
+                // append to an old capture or resurrect a committed archive.
+                if (peerStart != null) check(!archiveContains(id) && !directory.exists()) {
+                    "이전 녹음과 동일한 식별자 · 새 녹음을 시작하지 않음"
+                }
                 val key = NativeOfflineImport.stagingKey(staging)
                 s.coverage = NativeRecordingCoverage(NativeOfflineImport.MAX_BYTES, directory, identity, key)
                 s.markers = s.coverage.loadMarkerPayload()?.let {
@@ -113,7 +159,10 @@ internal class NativeLiveRecorder(
                         // Recovered UUID is already durably owned. Accept its
                         // in-flight ranges while the fresh readback settles.
                         if (!start) s.accepting = true
-                        execute(s, if (start) 1 else 5, s.mode, allowed)
+                        if (peerStart != null) {
+                            s.controlBusy = false
+                            peerReply(s, peerStart, allowed)
+                        } else execute(s, if (start) 1 else 5, s.mode, allowed)
                     }
                 }
             }
@@ -191,7 +240,7 @@ internal class NativeLiveRecorder(
     }
     fun control(type: Int, mode: Int = 1, allowed: () -> Boolean) {
         val s = checkNotNull(session)
-        check(s.prepared && !s.controlBusy && !s.closing && allowed() && type in setOf(4, 5, 8, 9, 10))
+        check(s.prepared && !s.controlBusy && !s.peerBusy && !s.closing && allowed() && type in setOf(4, 5, 8, 9, 10))
         require(mode in 1..2)
         execute(s, type, mode, allowed)
     }
@@ -199,7 +248,7 @@ internal class NativeLiveRecorder(
      * retained; user explicitly queries the offline list for exact length. */
     fun release(allowed: () -> Boolean) {
         val s = checkNotNull(session)
-        check(s.prepared && !s.controlBusy && !s.closing && allowed())
+        check(s.prepared && !s.controlBusy && !s.peerBusy && !s.closing && allowed())
         s.controlBusy = true
         publish(s, "녹음 종료 상태 확인 중")
         val inherited = requests.permission()
@@ -224,8 +273,17 @@ internal class NativeLiveRecorder(
             wireRevision++
         }
         val s = session ?: return
-        if (s.closing || !s.prepared) return
-        if (report != null && !s.controlBusy) {
+        if (s.closing) return
+        if (report?.state?.occupied == true && report.uuid != s.uuid) {
+            // Even a read received during a host/peer operation must block
+            // a queued success response for a different recorder UUID.
+            s.foreign = true
+            s.accepting = false
+        } else if (report?.state?.occupied == true && report.uuid == s.uuid) {
+            s.foreign = false
+        }
+        if (!s.prepared) return
+        if (report != null && !s.controlBusy && !s.peerBusy) {
             if (report.state.occupied && report.uuid != s.uuid) {
                 s.confirmed = NativeRecorderState.UNKNOWN
                 s.accepting = false
@@ -240,7 +298,7 @@ internal class NativeLiveRecorder(
     /** Code 1 means durable local storage, never merely a wire write. */
     fun mark(allowed: () -> Boolean) {
         val s = checkNotNull(session)
-        check(s.prepared && s.accepting && !s.closing && !s.controlBusy && s.markerPending == 0 && allowed())
+        check(s.prepared && s.accepting && !s.closing && !s.controlBusy && !s.peerBusy && s.markerPending == 0 && allowed())
         check(observed?.let { it.uuid == s.uuid && it.state.occupied } == true) { "녹음 상태를 다시 확인하세요" }
         queueMarker(s, "phone", allowed)
     }
@@ -299,12 +357,93 @@ internal class NativeLiveRecorder(
         }
     }
 
-    fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean) {
-        val s = session ?: return
-        if (!s.accepting || s.closing || frame.protocol != 0x0e || frame.acknowledgement) return
+    /** Reply to an owned peer control after the writer is prepared.
+     * Stop/pause must remain possible even if storage has failed. The
+     * response is not a statement that the full audio is saved. */
+    private fun peerReply(s: Session, request: NativePeerRecorderControl.Request, allowed: () -> Boolean) {
+        if (s.peerBusy || s.closing) return
+        if (s.foreign || !s.prepared || !allowed() ||
+            (request.type in setOf(1, 9, 10) && s.failed)) {
+            publish(s, "안경 요청 응답 미전송 · 녹음 상태 확인 필요")
+            return
+        }
+        s.peerBusy = true
+        val inherited = requests.permission()
+        val permitted = {
+            inherited() && !closed && session === s && !s.closing && !s.foreign && allowed() &&
+                (request.type in setOf(4, 8) || !s.failed)
+        }
+        publish(s, "안경 녹음 요청 처리 중")
+        worker.execute {
+            val checkpoint = runCatching { s.checkpoint() }
+            if (checkpoint.isFailure) s.failed = true
+            main.post {
+                if (session === s && !s.closing && !closed) {
+                    if (!permitted()) {
+                        s.peerBusy = false
+                        publish(s, "안경 요청 응답 미전송 · 녹음 상태 확인 필요")
+                    } else requests.withPermission(permitted) { requests.perform({
+                        requests.requestWithDispatch(0x0e, request.type, JSONObject(request.response(s.uuid)),
+                            wait = false, onDispatched = { if (request.type == 1) s.accepting = true })
+                        query()
+                    }) { result ->
+                        if (session === s && !s.closing && !closed) {
+                            s.peerBusy = false
+                            val report = result.getOrNull()
+                            if (report == null || observed != report ||
+                                (report.state.occupied && report.uuid != s.uuid)) {
+                                s.confirmed = NativeRecorderState.UNKNOWN
+                                publish(s, "안경 요청 결과 미확인 · 상태 다시 조회")
+                            } else {
+                                s.confirmed = report.state
+                                s.reportedMode = report.mode
+                                if (report.state.occupied && report.uuid == s.uuid) s.accepting = true
+                                val expected = when (request.type) {
+                                    1, 9 -> NativeRecorderState.RECORDING
+                                    4 -> NativeRecorderState.IDLE
+                                    8 -> NativeRecorderState.PAUSED
+                                    else -> report.state
+                                }
+                                val confirmed = expected == report.state &&
+                                    (request.type != 10 || request.mode == report.mode)
+                                publish(s, if (confirmed) report.state.label
+                                    else "안경 요청 적용 미확인 · 현재 ${report.state.label}")
+                            }
+                        }
+                    } }
+                }
+            }
+        }
+    }
+
+    fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean, resumeAllowed: () -> Boolean) {
+        if (frame.protocol != 0x0e || frame.acknowledgement) return
         val m = frame.decodedMessage
-        if (m.version != 1 || m.type !in setOf(3, 6, 11)) return
+        if (m.version != 1 || m.type !in setOf(1, 3, 4, 6, 8, 9, 10, 11)) return
         val body = runCatching { JSONObject(m.json ?: "") }.getOrNull() ?: return
+        if (m.type in setOf(1, 4, 8, 9, 10)) {
+            val request = NativePeerRecorderControl.parse(m.type, body.opt("action"), body.opt("uuid"),
+                body.opt("sid"), body.opt("mode"), body.opt("code"), body.opt("type")) ?: return
+            val active = session
+            if (active == null) {
+                val a = armed ?: return
+                if (request.type != 1 || !a.ready || !a.allowed() ||
+                    SystemClock.elapsedRealtime() >= a.deadline || stored(a.device) != null) return
+                val uuid = checkNotNull(request.uuid)
+                val mode = checkNotNull(request.mode)
+                // One explicit arm admits one new UUID. Persist receipt
+                // and writer before any code1 response or audio admission.
+                armed = null
+                prepare(Session(a.device, uuid, request.sid.orEmpty(), mode), true, a.allowed, request)
+            } else if (active.accepting && !active.foreign &&
+                request.owns(active.uuid, active.confirmed.occupied) &&
+                (request.type != 1 || (request.sid.orEmpty() == active.sid && request.mode == active.mode))) {
+                peerReply(active, request, if (request.type in setOf(4, 8)) allowed else resumeAllowed)
+            }
+            return
+        }
+        val s = session ?: return
+        if (!s.accepting || s.closing || s.foreign) return
         if (m.type == 11) {
             val supplied = (body.opt("uuid") as? String)?.takeIf { it.isNotBlank() }
             if (body.opt("action") == 1 && (supplied == s.uuid ||
@@ -360,6 +499,7 @@ internal class NativeLiveRecorder(
     }
     fun linkLost() {
         observed = null; wireRevision++
+        cancelArm("연결 끊김 · 안경 녹음 수신 대기 해제")
         session?.let { finish(it, false, "연결 끊김 · 받은 데이터 보존, 녹음 상태 복구 필요") }
     }
     private fun finish(s: Session, retire: Boolean, notice: String) {
@@ -381,6 +521,7 @@ internal class NativeLiveRecorder(
     }
     fun close() {
         closed = true
+        armed = null
         session?.let { finish(it, false, "서비스 종료") }
         worker.shutdown()
     }
@@ -391,5 +532,6 @@ internal data class NativeLiveRecorderView(
     val confirmed: NativeRecorderState = NativeRecorderState.UNKNOWN, val mode: Int? = null,
     val receivedBytes: Long = 0, val storageFailed: Boolean = false,
     val completionSeen: Boolean = false, val notice: String = "",
-    val markerCount: Int = 0, val markerBusy: Boolean = false, val markerNotice: String = ""
+    val markerCount: Int = 0, val markerBusy: Boolean = false, val markerNotice: String = "",
+    val armed: Boolean = false
 )
