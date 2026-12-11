@@ -165,7 +165,7 @@ internal object GlassesCoordinator {
             GlassesEvent.PauseDisplay -> cleanupIntent(DisplayIntent.Idle)
             is GlassesEvent.ClosePassivePromptForCaption -> {
                 val page = state.session
-                if (page?.id == event.id && page.nativeHint == null &&
+                if (page != null && page.id == event.id && page.nativeHint == null &&
                     NavigationEntryPolicy.canReleasePassivePrompt(state, captureBusy = false)) {
                     cleanupIntent(DisplayIntent.Idle)
                     state = state.copy(session = page.copy(captionCloseRequiresPeer = true))

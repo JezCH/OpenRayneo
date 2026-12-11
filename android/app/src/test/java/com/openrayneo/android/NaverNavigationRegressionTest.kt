@@ -32,9 +32,9 @@ class NaverNavigationRegressionTest {
     }
 
     @Test fun explicitCaptionPromptCloseRequiresCurrentPageAndDoesNotAdmitUnconfirmedClose() {
-        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("answer", "text"))
+        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("standby", "OpenRayneo", "실시간 힌트 준비됨"))
         val ready = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
-            intent = DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.IDLE))
+            intent = DisplayIntent.PromptStandby)
         val stale = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePassivePromptForCaption(6L))
         assertEquals(ready, stale.state)
         assertFalse(stale.effects.any { it is GlassesEffect.ClosePage })
