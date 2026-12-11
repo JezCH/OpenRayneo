@@ -97,4 +97,46 @@ class AiModelSelectionTest {
         assertFalse(effective.has("source_language"))
     }
 
+
+    @Test fun lovelyConnectionImportOnlyCreatesReviewedConnectionDraft() {
+        val cfg = JSONObject().put(AiModelSelection.PROFILES, AiModelSelection.withProfile(JSONObject(), gpt))
+            .put(AiModelSelection.KEY, gpt.id)
+        val before = cfg.toString()
+        fun raw(url: String, protocol: String = "chat_completions") = JSONObject()
+            .put("apiProtocol", protocol).put("baseUrl", url).put("model", "model/A").put("apiKey", "example-secret")
+            .put("customHeadersJson", "{}").put("enabled", true).put("systemPrompt", "untrusted")
+            .put("enableMcpAndSkills", true).put("customSkillsJson", "[{}]").put("temperature", 0.7)
+        val draft = AiModelSelection.importLovelyConnection(raw("https://example.test/").toString())
+        assertEquals("https://example.test/v1", draft.address)
+        assertEquals("model/A", draft.model)
+        assertEquals(AiModelSelection.ApiProtocol.CHAT, draft.protocol)
+        assertEquals(6, draft.ignoredCount)
+        assertFalse(draft.toString().contains("example-secret"))
+        assertEquals(before, cfg.toString())
+        for ((url, expected) in listOf("https://example.test/v2/" to "https://example.test/v2",
+            "https://example.test/v1beta/openai" to "https://example.test/v1beta/openai",
+            "https://example.test/compatible-mode/v1" to "https://example.test/compatible-mode/v1",
+            "https://example.test/v1/chat/completions" to "https://example.test/v1",
+            "https://example.test/v1/responses" to "https://example.test/v1")) {
+            val response = AiModelSelection.importLovelyConnection(raw(url, "responses").toString())
+            assertEquals(expected, response.address)
+            assertEquals(expected + "/responses", custom.copy(url = response.address, key = response.key,
+                apiProtocol = response.protocol).requestUrl())
+        }
+        val local = raw("http://localhost:1234").put("apiKey","")
+        assertEquals("http://localhost:1234/v1", AiModelSelection.importLovelyConnection(local.toString()).address)
+        for (bad in listOf(raw("http://example.test"), raw("https://u@example.test/v1"),
+            raw("https://example.test/v1?q=secret"), raw("https://example.test/v1#secret"),
+            raw(""), raw("https://example.test","unknown"), raw("https://example.test").put("model","invalid model"),
+            raw("https://example.test").put("apiKey", ""),
+            raw("https://example.test").put("apiKey", "bad\nkey"),
+            raw("https://example.test").put("customHeadersJson", """{"Authorization":"another-secret"}"""))) {
+            val failure = runCatching { AiModelSelection.importLovelyConnection(bad.toString()) }.exceptionOrNull()
+            assertNotNull(failure)
+            assertFalse(failure!!.message.orEmpty().contains("example-secret"))
+            assertFalse(failure.message.orEmpty().contains("another-secret"))
+        }
+        assertTrue(runCatching { AiModelSelection.importLovelyConnection("""{"baseUrl":"a","baseUrl":"b"}""") }.isFailure)
+        assertTrue(runCatching { AiModelSelection.importLovelyConnection(" ".repeat(65537)) }.isFailure)
+    }
 }

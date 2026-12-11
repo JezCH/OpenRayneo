@@ -62,6 +62,63 @@ internal object AiModelSelection {
         profile.reasoningEffort in reasoningOptions(profile)
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
+    fun validModelId(id: String): Boolean = id.length in 1..256 && id == id.trim() &&
+        id.none { it.isWhitespace() || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() } &&
+        id == id.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
+
+    const val LOVELY_IMPORT_MAX_CHARS = 65_536
+    class LovelyConnectionDraft(val address: String, val model: String, val key: String,
+                                val protocol: ApiProtocol, val ignoredCount: Int) {
+        override fun toString() = "Imported API connection draft"
+    }
+
+    /** Explicit source format, not a general EDITH settings restore. No storage,
+     * network, default recipient, model selection or copied execution authority. */
+    fun importLovelyConnection(raw: String): LovelyConnectionDraft {
+        try {
+            val row = StrictCommandJson.objectValue(raw, LOVELY_IMPORT_MAX_CHARS)
+            fun requiredString(name: String): String =
+                (row.opt(name) as? String ?: error("missing field")).trim()
+            val protocol = when (requiredString("apiProtocol").lowercase(java.util.Locale.ROOT)) {
+                "chat_completions" -> ApiProtocol.CHAT
+                "responses" -> ApiProtocol.RESPONSES
+                else -> error("unsupported protocol")
+            }
+            val source = requiredString("baseUrl").trimEnd('/')
+            val model = requiredString("model")
+            val key = requiredString("apiKey")
+            require(source.length in 1..2048 && validModelId(model))
+            require(key.length <= 4096 && key.all { it.code in 33..126 })
+            require(!key.contains("$"+"{") && !key.contains("{{"))
+            // Validate the raw address before translating the source URL rule.
+            MobileModelEndpoint.resolve(source, key)
+            // Lovely resolves a host/base path without a version to /v1.
+            // Convert its full endpoints back to the common base so EDITH
+            // sends to the same recipient and path under either protocol.
+            val address = when {
+                source.endsWith("/chat/completions") -> source.removeSuffix("/chat/completions")
+                source.endsWith("/responses") -> source.removeSuffix("/responses")
+                source.matches(Regex(".*/v[0-9]+$")) || source.endsWith("/v1beta/openai") -> source
+                else -> "$source/v1"
+            }
+            require(address.length in 1..2048)
+            if (protocol == ApiProtocol.RESPONSES) MobileModelEndpoint.resolveResponses(address, key)
+            else MobileModelEndpoint.resolve(address, key)
+            // Refuse a configuration that requires additional authentication
+            // headers instead of silently sending a materially different request.
+            if (row.has("customHeadersJson")) {
+                val headers = row.opt("customHeadersJson") as? String ?: error("header type")
+                require(StrictCommandJson.objectValue(headers, 8192).length() == 0)
+            }
+            val used = setOf("apiProtocol", "baseUrl", "model", "apiKey")
+            val ignored = row.keys().asSequence().count { it !in used }
+            return LovelyConnectionDraft(address, model, key, protocol, ignored)
+        } catch (_: Exception) {
+            // Never echo the source JSON, credentials, URL or parser exception.
+            throw IllegalArgumentException("Lovely 연결 설정 오류 · API 형식, 주소, 모델, 키 및 추가 헤더를 확인하세요. 추가 인증 헤더는 지원하지 않습니다.")
+        }
+    }
+
     fun profiles(config: JSONObject): List<Profile> {
         val a = runCatching { JSONArray(config.optString(PROFILES, "[]")) }.getOrElse { JSONArray() }
         return (0 until minOf(a.length(), 32)).mapNotNull { i ->
