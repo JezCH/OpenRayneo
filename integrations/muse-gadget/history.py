@@ -120,7 +120,7 @@ def read_history_response(response, session_id, ids):
     return 200, dict(result, state='history_reply_observed', reply=text[:1200], reply_truncated=len(text) > 1200)
 
 
-async def query(session_id, ids, vm_id):
+async def query(session_id, ids, vm_id, report=False):
     # Official cli.py voice-call's non-registering transport, but read-only.
     # Read only the current account's existing SDK pairing. No sudo, re-pair,
     # refresh, credential export, default VM fallback, or permission changes.
@@ -146,6 +146,10 @@ async def query(session_id, ids, vm_id):
     connection = asyncio.create_task(session.run(stop))
     try:
         await session.wait_transport_ready(8)
+        if report:
+            from musegadget.noise import Header
+            from report import read_report
+            return await asyncio.wait_for(read_report(session, session_id, Header), 5)
         path = '/chat/history?' + urlencode({'limit': 1, 'session_id': session_id})
         response = await session.request('GET', path, timeout=5)
         return read_history_response(response, session_id, ids)
@@ -160,15 +164,20 @@ async def query(session_id, ids, vm_id):
 def main():
     # Called only by the bridge after verifying an authenticated receipt. stdin
     # avoids placing identifiers in process arguments. Parent enforces wall time.
+    report = False
     try:
         row = json.loads(sys.stdin.read(4096))
+        report = row.get('report') is True
         vm_id = os.environ.get('EDITH_MUSE_HISTORY_VM_ID', '')
         if (not vm_id or not valid_session(row['session_id']) or not isinstance(row['ids'], list)
                 or not 1 <= len(row['ids']) <= 2 or not all(valid_id(i) for i in row['ids'])):
             raise ValueError('invalid request')
-        status, payload = asyncio.run(query(row['session_id'], row['ids'], vm_id))
+        if report:
+            status, payload = asyncio.run(query(row['session_id'], row['ids'], vm_id, report=True))
+        else:
+            status, payload = asyncio.run(query(row['session_id'], row['ids'], vm_id))
     except Exception:
-        status, payload = 502, {'state': 'history_unavailable', 'effect_verified': False}
+        status, payload = 502, {'state': 'report_unavailable' if report else 'history_unavailable', 'effect_verified': False}
     print(json.dumps({'status': status, 'payload': payload}, ensure_ascii=False))
 
 
