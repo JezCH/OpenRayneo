@@ -26,6 +26,23 @@ internal object PickleBridgeProtocol {
         value.forEach { c -> hash.update((c.code ushr 8).toByte()); hash.update(c.code.toByte()) }
         return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(hash.digest())
     }
+    // A sheet stores an all-digit ID or task text as a number, and the deployment still matches the
+    // row by String(cell).trim(). The eight characters are therefore recoverable exactly while the
+    // number is an eight-digit integer; a seven-digit number lost a leading zero and is not guessed
+    // at. Anything else (a date cell, a decimal, an out-of-range number) stays unusable.
+    private fun sheetId(value: Any?): String? = when (value) {
+        is String -> value.trim().takeIf(taskId::matches)
+        is Number -> value.toDouble().let { number ->
+            if (number in 10_000_000.0..99_999_999.0 && number % 1.0 == 0.0) number.toLong().toString() else null
+        }
+        else -> null
+    }
+    private fun sheetText(value: Any?): String? = when (value) {
+        is String -> value
+        is Number -> value.toString()
+        else -> null
+    }
+
     data class TaskReference(val id: String, val endpointDigest: String, val taskDigest: String) {
         val encoded: String get() = "pkl1_${id}_${endpointDigest}_${taskDigest}"
         fun matchesEndpoint(endpoint: String): Boolean = matches(endpoint) &&
@@ -50,8 +67,8 @@ internal object PickleBridgeProtocol {
         val response = result.optJSONObject("remoteResponse") ?: return null
         if (response.has("isError") && response.opt("isError") != false) return null
         val data = response.optJSONObject("structuredContent") ?: return null
-        val id = data.opt("id") as? String ?: return null
-        if (!taskId.matches(id) || data.opt("task") != task) return null
+        val id = sheetId(data.opt("id")) ?: return null
+        if (sheetText(data.opt("task")) != task) return null
         val endpointDigest = digest("pickle-endpoint-v1", proposal.getString("endpoint"))
         return TaskReference(id, endpointDigest, digest("pickle-task-v1", "$id:$endpointDigest:$task"))
     }
@@ -144,8 +161,7 @@ internal object PickleBridgeProtocol {
                 .put("message", "작업을 찾지 못했습니다. 자동 재접수하지 않습니다."))
         }
         checkNotNull(row) { "피클 작업 응답 형식 오류 · 자동 재접수하지 않습니다." }
-        val id = row.opt("id") as? String ?: error("피클 작업 ID 미확인")
-        check(taskId.matches(id)) { "피클 작업 ID 형식 오류" }
+        val id = sheetId(row.opt("id")) ?: error("피클 작업 ID 미확인")
         if (name == "pickle_status") {
             check(id == args.getString("id")) { "피클 응답 ID 불일치" }
             if (args.has("saved_reference")) {
@@ -155,11 +171,11 @@ internal object PickleBridgeProtocol {
                     "저장된 피클 업무의 원문 지문 불일치 · 결과를 표시하지 않습니다."
                 }
             }
-            if (args.has("expected_task")) check(row.opt("task") == args.getString("expected_task")) {
+            if (args.has("expected_task")) check(sheetText(row.opt("task")) == args.getString("expected_task")) {
                 "피클 응답의 업무 원문 불일치 · 다른 업무일 수 있습니다. 결과를 표시하지 않습니다."
             }
         }
-        if (name == "pickle_submit") check(row.opt("task") == args.getString("task")) { "피클 접수 내용 불일치" }
+        if (name == "pickle_submit") check(sheetText(row.opt("task")) == args.getString("task")) { "피클 접수 내용 불일치" }
         val status = statusOf(row)
         val data = JSONObject().put("id", id).put("status", status)
             .put("message", if (name == "pickle_submit") "작업함 접수 응답 · 피클 실행 완료 아님"
@@ -168,7 +184,7 @@ internal object PickleBridgeProtocol {
                 else "작업함 상태 조회 · ID만 대조 · 실제 업무 효과 미확인")
         val truncated = JSONArray()
         for ((field, limit) in listOf("task" to 2000, "reply" to 2000, "result" to 4000)) {
-            val value = row.opt(field) as? String ?: continue
+            val value = sheetText(row.opt(field)) ?: continue
             val bounded = value.take(limit).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
             data.put(field, bounded)
             if (bounded.length < value.length) truncated.put(field)
@@ -192,23 +208,13 @@ internal object PickleBridgeProtocol {
         val all = (0 until rows.length()).map { checkNotNull(rows.optJSONObject(it)) { "피클 작업 행 형식 오류" } }
         // The upstream getTask compares String(cell).trim(), including coerced numeric cells.
         // Count such shadows conservatively, but never repair or return a malformed ID.
-        val ids = all.mapNotNull { row ->
-            val raw = row.opt("id")
-            val comparable = when (raw) {
-                is String -> raw.trim()
-                is Number -> raw.toDouble().let { n ->
-                    if (n in 10_000_000.0..99_999_999.0 && n % 1.0 == 0.0) n.toLong().toString() else ""
-                }
-                else -> ""
-            }
-            comparable.takeIf(taskId::matches)?.lowercase()
-        }.groupingBy { it }.eachCount()
-        val matches = all.filter { it.opt("task") == args.getString("task") }
+        val ids = all.mapNotNull { sheetId(it.opt("id"))?.lowercase() }.groupingBy { it }.eachCount()
+        val matches = all.filter { sheetText(it.opt("task")) == args.getString("task") }
         val candidates = JSONArray()
         val lines = mutableListOf<String>()
         var invalid = 0
         for (row in matches) {
-            val id = (row.opt("id") as? String)?.takeIf(taskId::matches)
+            val id = sheetId(row.opt("id"))
             if (id == null || ids[id.lowercase()] != 1) { invalid++; continue }
             val status = statusOf(row)
             val time = (row.opt("createdAt") as? String)?.takeIf(sheetTime::matches)
