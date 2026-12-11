@@ -18,7 +18,12 @@ internal object PcDelegation {
     data class WorkerContract(val workspace: String, val sandboxJson: String) {
         fun applyTo(params: JSONObject): JSONObject = params.put("cwd", workspace)
             .put("approvalPolicy", "on-request").put("approvalsReviewer", "user")
-            .put("sandboxPolicy", JSONObject(sandboxJson)).put("serviceTier", "default")
+            // Workspace-only delegation must not inherit implicit writable temporary roots.
+            // Preserve the reviewed server policy (including any stricter read restrictions),
+            // but narrow both temporary-directory exceptions on the actual turn request.
+            .put("sandboxPolicy", JSONObject(sandboxJson)
+                .put("excludeTmpdirEnvVar", true).put("excludeSlashTmp", true))
+            .put("serviceTier", "default")
     }
     fun workerContract(reply: JSONObject, configuredWorkspace: String): WorkerContract? {
         val workspace = reply.optString("cwd")

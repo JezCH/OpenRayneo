@@ -238,7 +238,14 @@ internal class FreeModelAdmission(
     val durable: Boolean get() = store !== DurableTextStore.None
 
     /** Resolves the provider a selected profile would talk to. Never mutates the profile. */
-    fun routeOf(profile: AiModelSelection.Profile): Route = route(profile.id, profile.url, profile.model)
+    fun routeOf(profile: AiModelSelection.Profile): Route {
+        val selected = route(profile.id, profile.url, profile.model)
+        if (profile.usesResponses && selected.kind == Kind.FREE)
+            return selected.copy(kind = Kind.BLOCKED, limit = null,
+                note = "이 무료 공급자의 Responses API 한도가 확인되지 않았습니다. 기존 Chat Completions를 선택하세요.",
+                scope = null)
+        return selected
+    }
 
     fun route(profileId: String, url: String, model: String): Route {
         // The subscription transport validates its own official endpoint and model separately.

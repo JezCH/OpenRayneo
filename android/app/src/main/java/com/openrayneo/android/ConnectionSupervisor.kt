@@ -105,6 +105,9 @@ internal class ConnectionSupervisor(
                     } else if (waiting) publish(LinkState(LinkPhase.DISCONNECTED, "안경 미연결 · 블루투스 꺼짐", state.lastFailure, true))
                 }
                 BluetoothAdapter.STATE_ON -> if (waiting && target != null && !automatic) {
+                    // Adapter restart invalidates the old scan registrations and
+                    // their silence premise, not the authenticated device identity.
+                    scanFallback.reset()
                     failures = 0; scheduleWatch(1_000)
                 }
             }
@@ -186,11 +189,14 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            fastReconnectPending || aclWakePending || aclWakeUsed || !adapterEnabled()) return
+            fastReconnectPending || aclWakePending || !adapterEnabled()) return
         if (!device.address.equals(expected.classicAddress, true) &&
             !device.address.equals(expected.bluetooth.address, true)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt < aclWakeMinGapMs) return
+        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt <
+            (if (aclWakeUsed) 300_000L else aclWakeMinGapMs)) return
+        // A later genuine ACL event is new reachability evidence, unlike scan silence.
+        // Re-admit it after cooldown, not by a recurring background connection loop.
         if (!confirmedBond(expected)) return
         aclWakeUsed = true
         aclWakePending = true
@@ -317,7 +323,9 @@ internal class ConnectionSupervisor(
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
                     clearWatchDeadline()
-                    reportPresenceWindow("match")
+                    // A real matching advertisement disproves the earlier
+                    // silence even if the following connection attempt fails.
+                    scanFallback.observe(reportPresenceWindow("match"))
                     watching = false; waiting = false; automatic = true
                     target = device // Preserve the latest observed BLE address for future recovery.
                     beginAutomaticAttempt()
@@ -333,6 +341,33 @@ internal class ConnectionSupervisor(
             watchDeadline = deadline
             main.postDelayed(deadline, watchWindowMs)
         }
+    }
+    /** Returning to the app can break Android's screen-off scan blind spot.
+     * No repeated background probe, no parallel scan/GATT, no new pairing. */
+    fun foregroundResumed() {
+        val expected = target ?: return
+        if (closed || !waiting || automatic || bleOnly || !adapterEnabled() ||
+            state.phase != LinkPhase.DISCONNECTED || !confirmedBond(expected)) return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (now - lastAutomaticAttemptAt < 300_000L) return
+        // A partial window is not additional silence, but actual observed
+        // advertisements invalidate the earlier silent-window premise.
+        if (watching) {
+            // Close the partial window *through* the evidence path: a foreground return
+            // ends this window early, so it is still not another silent window, but the
+            // rejections it already saw must reach the report instead of being dropped.
+            val currentWindow = reportPresenceWindow("foreground-partial")
+            if (currentWindow?.recoveryOutcome == "observed") {
+                scanFallback.observedDuringWatch()
+                return
+            }
+        }
+        if (!scanFallback.rearmOnForeground()) return
+        // The interrupted window was already closed and reported above; closing it again
+        // would repeat the same row instead of adding evidence.
+        transport.stopPresenceWatch()
+        linkEvidenceEvent("link-lifecycle", "event=foreground-passive-recovery")
+        scheduleWatch(0L)
     }
     fun permissionsChanged() {
         if (closed || !waiting || automatic || target == null) return

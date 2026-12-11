@@ -38,6 +38,7 @@ internal class SubscriptionResponseException(val reason: SubscriptionResponseFai
 /** Single transport contract for all app-owned remote text inference.
  * The immutable profile belongs to the caller's selected model. No fallback. */
 internal object SelectedModelTransport : LlmPort {
+    private enum class Wire { CHAT, SUBSCRIPTION, RESPONSES, RESPONSES_SSE }
     private const val MAX_RESPONSE_BYTES = 2L * 1024 * 1024
     // Default answer size on an endpoint that declares no output parameter. It is reserved and,
     // where the provider publishes one (CapabilityRegistry.outputCap), sent as that parameter, so
@@ -95,7 +96,7 @@ internal object SelectedModelTransport : LlmPort {
     fun bucketWait(profile: AiModelSelection.Profile, inputTokens: Int, answerTokens: Int): Long {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) return 0
         return runCatching {
-            admission.waitFor(admission.route(profile.id, profile.url, profile.model), inputTokens, answerTokens)
+            admission.waitFor(admission.routeOf(profile), inputTokens, answerTokens)
         }.getOrDefault(0L)
     }
 
@@ -106,7 +107,7 @@ internal object SelectedModelTransport : LlmPort {
      */
     fun payloadTokens(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Int? {
         if (profile.id == AiModelSelection.CHATGPT_PLAN) return null
-        val route = admission.route(profile.id, profile.url, profile.model)
+        val route = admission.routeOf(profile)
         if (route.kind != FreeModelAdmission.Kind.FREE) return null
         return admission.estimateTokens(body(profile, messages, answerTokens, route).toString())
     }
@@ -114,12 +115,23 @@ internal object SelectedModelTransport : LlmPort {
     /** The JSON body one call sends, before admission charges it. */
     private fun body(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int,
                      route: FreeModelAdmission.Route): JSONObject {
+        if (profile.usesResponses) {
+            require(route.kind == FreeModelAdmission.Kind.UNMANAGED) { "현재 공급자의 Responses API 사용 조건을 확인하세요." }
+            require(answerTokens >= 16) { "Responses 출력 한도를 확인하세요." }
+            return subscriptionBody(profile.model, messages).put("stream", profile.streamsResponses)
+                .put("max_output_tokens", answerTokens)
+        }
         val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
         val answerBudget = route.answerBudget(answerTokens)
         // Only a parameter the registry has verified for this provider is written, and with the
         // exact amount that is reserved. An unverified provider gets a body identical to before.
         if (route.kind == FreeModelAdmission.Kind.FREE && route.outputCapParam != null && answerBudget > 0)
             body.put(route.outputCapParam, answerBudget)
+        if (profile.reasoningEffort != AiModelSelection.ReasoningEffort.DEFAULT) {
+            require(AiModelSelection.reasoningValid(profile) && route.kind == FreeModelAdmission.Kind.FREE &&
+                route.outputCapParam == "max_completion_tokens" && answerBudget > 0) { "현재 모델의 추론 단계 또는 무료 출력 한도를 확인하세요." }
+            body.put("reasoning_effort", profile.reasoningEffort.wire).put("include_reasoning", false)
+        }
         return body
     }
 
@@ -132,15 +144,20 @@ internal object SelectedModelTransport : LlmPort {
      * it, so the reservation and the provider's own bound stay the same number.
      */
     fun request(profile: AiModelSelection.Profile, messages: JSONArray, answerTokens: Int): Request {
+        require(AiModelSelection.reasoningValid(profile)) { "현재 모델에서 지원하지 않는 추론 단계입니다." }
         if (profile.id == AiModelSelection.CHATGPT_PLAN) {
-            require(profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
+            require(!profile.usesResponses && profile.url == AiModelSelection.GPT_URL && profile.key.isEmpty())
             val body = subscriptionBody(profile.model, messages)
             return Request.Builder().url(AiModelSelection.GPT_URL + "/responses")
+                .tag(Wire::class.java, Wire.SUBSCRIPTION)
                 .header("Authorization", "Bearer " + ChatGptSubscription.accessFor(profile.model))
                 .header("Accept", "text/event-stream")
                 .post(body.toString().toRequestBody("application/json".toMediaType())).build()
         }
-        val route = admission.route(profile.id, profile.url, profile.model)
+        val route = admission.routeOf(profile)
+        val url = profile.requestUrl()
+        if (route.kind == FreeModelAdmission.Kind.BLOCKED)
+            throw ModelCallRefusal(ModelCallRefusal.of("blocked"), "blocked", route.note)
         val body = body(profile, messages, answerTokens, route)
         val reservation = when (val outcome = admission.admit(route, body.toString(), answerTokens)) {
             is FreeModelAdmission.Outcome.Refused ->
@@ -148,7 +165,16 @@ internal object SelectedModelTransport : LlmPort {
             is FreeModelAdmission.Outcome.Managed -> outcome.reservation
             FreeModelAdmission.Outcome.Unmanaged -> null
         }
-        val builder = Request.Builder().url(MobileModelEndpoint.resolve(profile.url, profile.key))
+        val builder = Request.Builder().url(url)
+            .tag(Wire::class.java, when {
+                profile.streamsResponses -> Wire.RESPONSES_SSE
+                profile.usesResponses -> Wire.RESPONSES
+                else -> Wire.CHAT
+            })
+            .apply {
+                if (profile.streamsResponses) header("Accept", "text/event-stream, application/json")
+                else if (profile.usesResponses) header("Accept", "application/json")
+            }
             .apply { if (profile.key.isNotBlank()) header("Authorization", "Bearer ${profile.key}") }
         if (reservation != null) builder.tag(FreeModelAdmission.Reservation::class.java, reservation)
         // The failure path needs the same bucket the reservation was charged to; a host-only
@@ -157,10 +183,32 @@ internal object SelectedModelTransport : LlmPort {
         return builder.post(body.toString().toRequestBody("application/json".toMediaType())).build()
     }
 
-    override fun read(response: Response): LlmPort.Answer {
-        if (response.request.url.toString() == AiModelSelection.GPT_URL + "/responses") {
+    override fun read(response: Response): LlmPort.Answer = readObserved(response, null)
+
+    /** Observation only: true means a non-empty text delta was parsed; false means
+     * the entire answer was validated. No partial text crosses this callback. */
+    fun read(response: Response, onOutput: (Boolean) -> Unit): LlmPort.Answer =
+        readObserved(response, onOutput)
+
+    /** A preview listener can only receive output_text deltas from an already-streaming response.
+     * The authoritative terminal parser and billing settlement are unchanged. */
+    fun readPreview(response: Response, onOutput: (Boolean) -> Unit, onPreview: (String) -> Unit): LlmPort.Answer =
+        readObserved(response, onOutput, onPreview)
+
+    private fun readObserved(response: Response, onOutput: ((Boolean) -> Unit)?,
+                             onPreview: ((String) -> Unit)? = null): LlmPort.Answer {
+        val answer = readWire(response, onOutput, onPreview)
+        onOutput?.invoke(false)
+        return answer
+    }
+
+    private fun readWire(response: Response, onOutput: ((Boolean) -> Unit)?,
+                         onPreview: ((String) -> Unit)?): LlmPort.Answer {
+        val wire = response.request.tag(Wire::class.java)
+        if (wire == Wire.SUBSCRIPTION) {
             check(response.isSuccessful) { "ChatGPT 구독 응답 실패 (HTTP ${response.code})" }
-            return readSubscription(checkNotNull(response.body).source())
+            return readResponseStream(checkNotNull(response.body).source(), subscription = true,
+                onDelta = { onOutput?.invoke(true) }, onPreview = onPreview)
         }
         val route = response.request.tag(FreeModelAdmission.Route::class.java)
             ?: admission.routeForHost(response.request.url.host)
@@ -181,15 +229,27 @@ internal object SelectedModelTransport : LlmPort {
                 reason ?: "http-${response.code}", failureMessage(response.code, reason))
         }
         val source = checkNotNull(response.body).source()
-        check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
-        val body = StrictCommandJson.objectValue(source.readUtf8(), MAX_RESPONSE_BYTES.toInt())
-        val usage = body.optJSONObject("usage")?.let { row ->
-            FreeModelAdmission.Usage(tokenCount(row.opt("prompt_tokens")), tokenCount(row.opt("completion_tokens")))
+        val responses = wire == Wire.RESPONSES || wire == Wire.RESPONSES_SSE
+        val eventStream = response.header("Content-Type")?.substringBefore(';')?.trim()
+            ?.equals("text/event-stream", ignoreCase = true) == true
+        if (responses && eventStream) {
+            check(wire == Wire.RESPONSES_SSE) { "선택한 JSON API 형식과 응답 형식이 다릅니다" }
+            val answer = readResponseStream(source, subscription = false, onDelta = { onOutput?.invoke(true) }, onPreview = onPreview)
+            admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), answer.usage)
+            admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
+            return answer
         }
+        // A streaming request may receive a complete JSON result from a compatible
+        // provider. Accept the one response; never issue another request to change format.
+        check(!source.request(MAX_RESPONSE_BYTES + 1)) { "AI 응답 길이 초과" }
+        val raw = if (responses) StrictCommandJson.decodeUtf8(source.readByteArray()) else source.readUtf8()
+        val body = StrictCommandJson.objectValue(raw, MAX_RESPONSE_BYTES.toInt())
+        val usage = usageOf(body, responses)
         admission.settle(response.request.tag(FreeModelAdmission.Reservation::class.java), usage)
         // A successful reply is where a provider says its bucket is spent before refusing: the
         // remaining counters and the reset it names are learned here, not only at the 429.
         admission.noteRateLimitHeaders(route, rateLimitHeaders(response))
+        if (responses) return ordinaryCompleted(body, usage)
         val choice = body.getJSONArray("choices").getJSONObject(0)
         val finish = choice.optString("finish_reason")
         check(finish == "stop") {
@@ -203,6 +263,18 @@ internal object SelectedModelTransport : LlmPort {
         val answer = (message.opt("content") as? String)?.trim()?.takeIf { it.isNotBlank() }
             ?: error("빈 AI 답변 또는 응답 형식 오류")
         return LlmPort.Answer(answer, reportedModel(body), usage)
+    }
+
+    private fun usageOf(body: JSONObject, responses: Boolean): FreeModelAdmission.Usage? =
+        body.optJSONObject("usage")?.let { row ->
+            FreeModelAdmission.Usage(tokenCount(row.opt(if (responses) "input_tokens" else "prompt_tokens")),
+                tokenCount(row.opt(if (responses) "output_tokens" else "completion_tokens")))
+        }
+
+    private fun ordinaryCompleted(body: JSONObject, usage: FreeModelAdmission.Usage? = usageOf(body, true)): LlmPort.Answer {
+        check(!body.has("error") || body.isNull("error")) { "AI 응답에서 오류가 보고되었습니다" }
+        check(body.opt("status") == "completed") { "Responses API 답변 미완료 · 선택 모델과 출력 한도를 확인하세요" }
+        return LlmPort.Answer(completedOutput(body, null, subscription = false), reportedModel(body), usage)
     }
 
     // Android JSONObject.optInt/getString coerce values differently from the
@@ -262,79 +334,133 @@ internal object SelectedModelTransport : LlmPort {
         return JSONObject().put("model", model).put("input", input).put("store", false).put("stream", true)
     }
 
-    /** Accept only a terminal completed event. A partial response must not be
-     * displayed as a finished answer or committed to attributed memory. */
-    fun readSubscription(source: okio.BufferedSource): LlmPort.Answer {
+    /** Keep the existing subscription entry point and failure categories. */
+    fun readSubscription(source: okio.BufferedSource): LlmPort.Answer =
+        readResponseStream(source, subscription = true)
+
+    /** Both Responses wire formats deliver only an authoritative terminal answer.
+     * Ordinary SSE never promotes a partial delta to a tool proposal or saved answer.
+     * Subscription retains its existing terminal-without-output compatibility. */
+    private fun readResponseStream(source: okio.BufferedSource, subscription: Boolean,
+                                   onDelta: (() -> Unit)? = null,
+                                   onPreview: ((String) -> Unit)? = null): LlmPort.Answer {
+        val prefix = onPreview?.let { HintStreamPolicy.Prefix() }
         var remaining = MAX_RESPONSE_BYTES
         val data = StringBuilder()
         val delta = StringBuilder()
+        var eventName: String? = null
+        fun fail(type: String, event: JSONObject): Nothing {
+            if (subscription) subscriptionFailure(type, event).abort()
+            error(when (type) {
+                "response.incomplete" -> "Responses API 답변 미완료 · 선택 모델과 출력 한도를 확인하세요"
+                "response.cancelled" -> "Responses API 응답이 취소되었습니다"
+                else -> "Responses API 응답 생성 실패"
+            })
+        }
         fun finishEvent(): LlmPort.Answer? {
+            val name = eventName
+            eventName = null
             if (data.isEmpty()) return null
             val event = StrictCommandJson.objectValue(data.toString(), MAX_RESPONSE_BYTES.toInt())
             data.setLength(0)
-            val type = event.opt("type") as? String ?: error("ChatGPT 구독 이벤트 형식 오류")
+            val type = event.opt("type") as? String ?: error("AI 응답 이벤트 형식 오류")
+            if (!subscription) check(name == null || name == "message" || name == type) { "AI 응답 이벤트 종류 불일치" }
             return when (type) {
                 "response.output_text.delta" -> {
-                    val text = event.opt("delta") as? String ?: error("ChatGPT 구독 응답 형식 오류")
-                    delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES); null
+                    val text = event.opt("delta") as? String ?: error("AI 응답 형식 오류")
+                    if (subscription) { delta.append(text); check(delta.length <= MAX_RESPONSE_BYTES) }
+                    if (text.isNotEmpty()) {
+                        onDelta?.invoke()
+                        if (name == null || name == "message" || name == type) {
+                            prefix?.append(text, event.opt("item_id") as? String,
+                                tokenCount(event.opt("output_index")), tokenCount(event.opt("content_index")),
+                                tokenCount(event.opt("sequence_number")))?.let { onPreview?.invoke(it) }
+                        } else prefix?.stop()
+                    }
+                    null
                 }
-                "response.failed", "response.incomplete", "response.cancelled", "error" ->
-                    subscriptionFailure(type, event).abort()
+                "response.failed", "response.incomplete", "response.cancelled", "error" -> fail(type, event)
+                "response.output_item.added", "response.output_item.done" -> {
+                    if (event.optJSONObject("item")?.opt("type") !in setOf("message", "reasoning"))
+                        prefix?.stop()
+                    if (!subscription) {
+                        val item = event.optJSONObject("item") ?: error("AI 출력 항목 형식 오류")
+                        check(item.opt("type") in setOf("message", "reasoning")) { "지원되지 않는 AI 출력" }
+                    }
+                    null
+                }
+                "response.function_call_arguments.delta", "response.function_call_arguments.done",
+                "response.refusal.delta", "response.refusal.done" -> {
+                    prefix?.stop()
+                    check(subscription) { "지원되지 않는 AI 출력 또는 요청 거부" }
+                    null
+                }
                 "response.completed" -> {
                     val response = event.getJSONObject("response")
-                    if (response.optString("status") != "completed") {
-                        val status = response.optString("status")
-                        when (status) {
-                            "failed", "incomplete", "cancelled" -> subscriptionFailure("response.$status", event).abort()
-                            else -> SubscriptionResponseFailure.INVALID_TERMINAL.abort()
-                        }
-                    }
-                    val texts = mutableListOf<String>()
-                    // When the terminal event supplies output, it is authoritative.
-                    // A stale partial delta cannot turn an explicitly empty, refused
-                    // or malformed terminal result into a successful answer.
-                    val answer = if (response.has("output")) {
-                        val output = response.optJSONArray("output") ?: error("ChatGPT 구독 최종 응답 형식 오류")
-                        for (i in 0 until output.length()) {
-                            val item = output.optJSONObject(i) ?: error("ChatGPT 구독 최종 응답 형식 오류")
-                            val itemType = item.opt("type") as? String ?: error("ChatGPT 구독 최종 응답 형식 오류")
-                            check(itemType in setOf("message", "reasoning")) { "지원되지 않는 ChatGPT 구독 출력" }
-                            if (itemType != "message") continue
-                            if (item.has("status") && item.opt("status") != "completed")
-                                SubscriptionResponseFailure.MESSAGE_INCOMPLETE.abort()
-                            check(!item.has("role") || item.opt("role") == "assistant") { "ChatGPT 구독 응답 역할 오류" }
-                            val parts = item.optJSONArray("content") ?: error("ChatGPT 구독 최종 응답 형식 오류")
-                            for (j in 0 until parts.length()) {
-                                val part = parts.optJSONObject(j) ?: error("ChatGPT 구독 최종 응답 형식 오류")
-                                when (part.opt("type")) {
-                                    "output_text" -> texts.add(part.opt("text") as? String
-                                        ?: error("ChatGPT 구독 최종 응답 형식 오류"))
-                                    "refusal" -> error("ChatGPT 구독 요청 거부 · 최종 답변 없음")
-                                    else -> error("지원되지 않는 ChatGPT 구독 응답 형식")
-                                }
+                    if (!subscription) ordinaryCompleted(response)
+                    else {
+                        if (response.optString("status") != "completed") {
+                            val status = response.optString("status")
+                            when (status) {
+                                "failed", "incomplete", "cancelled" -> fail("response.$status", event)
+                                else -> SubscriptionResponseFailure.INVALID_TERMINAL.abort()
                             }
                         }
-                        texts.joinToString("\n")
-                    } else delta.toString()
-                    val clean = answer.trim()
-                    if (clean.isBlank()) SubscriptionResponseFailure.EMPTY.abort()
-                    LlmPort.Answer(clean, reportedModel(response))
+                        LlmPort.Answer(completedOutput(response, delta.toString(), subscription = true), reportedModel(response))
+                    }
                 }
                 else -> null
             }
         }
         while (!source.exhausted()) {
-            check(remaining > 0) { "ChatGPT 구독 응답 길이 초과" }
-            val line = source.readUtf8LineStrict(remaining)
-            remaining -= line.toByteArray(Charsets.UTF_8).size + 1L
-            check(remaining >= 0) { "ChatGPT 구독 응답 길이 초과" }
-            if (line.isEmpty()) finishEvent()?.let { return it }
-            else if (line.startsWith("data:")) {
+            val line = StrictCommandJson.readWireLine(source, remaining)
+            remaining -= line.bytes
+            val text = line.text
+            if (text.isEmpty()) finishEvent()?.let { return it }
+            else if (text.startsWith("data:")) {
                 if (data.isNotEmpty()) data.append('\n')
-                data.append(line.substring(5).removePrefix(" "))
+                data.append(text.substring(5).removePrefix(" "))
+            } else if (text.startsWith("event:")) {
+                eventName = text.substring(6).removePrefix(" ")
             }
         }
-        SubscriptionResponseFailure.STREAM_ENDED.abort()
+        if (subscription) SubscriptionResponseFailure.STREAM_ENDED.abort()
+        error("Responses API 스트림이 완료되기 전에 종료되었습니다 · 연결을 확인하세요")
+    }
+
+    /** One terminal output contract, with the existing subscription-only delta fallback. */
+    private fun completedOutput(response: JSONObject, fallback: String?, subscription: Boolean): String {
+        val texts = mutableListOf<String>()
+        val answer = if (response.has("output")) {
+            val output = response.optJSONArray("output") ?: error("AI 최종 응답 형식 오류")
+            for (i in 0 until output.length()) {
+                val item = output.optJSONObject(i) ?: error("AI 최종 응답 형식 오류")
+                val itemType = item.opt("type") as? String ?: error("AI 최종 응답 형식 오류")
+                check(itemType in setOf("message", "reasoning")) { "지원되지 않는 AI 출력" }
+                if (itemType != "message") continue
+                if ((!subscription || item.has("status")) && item.opt("status") != "completed") {
+                    if (subscription) SubscriptionResponseFailure.MESSAGE_INCOMPLETE.abort()
+                    error("AI 최종 메시지가 완료되지 않았습니다")
+                }
+                check((subscription && !item.has("role")) || item.opt("role") == "assistant") { "AI 응답 역할 오류" }
+                val parts = item.optJSONArray("content") ?: error("AI 최종 응답 형식 오류")
+                for (j in 0 until parts.length()) {
+                    val part = parts.optJSONObject(j) ?: error("AI 최종 응답 형식 오류")
+                    when (part.opt("type")) {
+                        "output_text" -> texts.add(part.opt("text") as? String ?: error("AI 최종 응답 형식 오류"))
+                        "refusal" -> error("AI 요청 거부 · 최종 답변 없음")
+                        else -> error("지원되지 않는 AI 응답 형식")
+                    }
+                }
+            }
+            texts.joinToString("\n")
+        } else checkNotNull(fallback) { "Responses API 최종 출력 없음" }
+        val clean = answer.trim()
+        if (clean.isBlank()) {
+            if (subscription) SubscriptionResponseFailure.EMPTY.abort()
+            error("빈 AI 답변 또는 응답 형식 오류")
+        }
+        return clean
     }
 
     /** Retain only documented codes, not the provider's free-text error or response payload. */

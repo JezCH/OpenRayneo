@@ -165,7 +165,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                 var index = -1
                 do {
                     if (current != generation || state.error != null) return@postAtTime
-                    drain(decoder, current)
+                    // Before input, drain immediately available output only.
+                    // Waiting for output that needs this very packet adds latency.
+                    drain(decoder, current, outputWaitUs = 0L)
                     if (current != generation || state.error != null) return@postAtTime
                     index = decoder.dequeueInputBuffer(5_000)
                 } while (index < 0 && SystemClock.elapsedRealtime() < deadline)
@@ -187,9 +189,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         }
     }
 
-    private fun drain(decoder: MediaCodec, current: Int) {
+    private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L) {
         while (current == generation && state.error == null) {
-            val index = decoder.dequeueOutputBuffer(info, 1_000)
+            val index = decoder.dequeueOutputBuffer(info, outputWaitUs)
             if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat

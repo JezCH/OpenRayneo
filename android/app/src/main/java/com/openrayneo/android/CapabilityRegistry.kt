@@ -68,7 +68,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         /** Several listed models that spend one pool instead of a bucket each. */
         val quotaGroup: String? = null,
         /** Where this model's own free day begins; null keeps the provider's declaration. */
-        val dayWindow: DayWindow? = null
+        val dayWindow: DayWindow? = null,
+        val reasoning: Reasoning? = null
     ) {
         /** Free and usable right now: the only kind that may be sent a request. */
         val routable: Boolean
@@ -82,6 +83,9 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
      * provider; a caller that wants more is clamped, because an answer larger than its
      * reservation would spend a free bucket it was never checked against.
      */
+    /** Verified exact Chat endpoint and supported explicit effort values. */
+    data class Reasoning(val endpoint: String, val efforts: List<String>, val sourceUrl: String, val verifiedAt: String)
+
     data class OutputCap(
         val param: String,
         val maxAnswerTokens: Int,
@@ -281,9 +285,13 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "models": [
         {"id": "openai/gpt-oss-120b", "aliases": ["gpt-oss-120b"], "tier": "free", "status": "ACTIVE",
          "caps": {"tools": true, "stream": true, "json": true},
+         "reasoning": {"endpoint": "https://api.groq.com/openai/v1/chat/completions", "efforts": ["low", "medium", "high"],
+                       "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-11"},
          "sourceUrl": "https://console.groq.com/docs/rate-limits", "verifiedAt": "2026-12-02"},
         {"id": "openai/gpt-oss-20b", "aliases": ["gpt-oss-20b"], "tier": "free", "status": "ACTIVE",
          "caps": {"tools": true, "stream": true, "json": true},
+         "reasoning": {"endpoint": "https://api.groq.com/openai/v1/chat/completions", "efforts": ["low", "medium", "high"],
+                       "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-11"},
          "sourceUrl": "https://console.groq.com/docs/rate-limits", "verifiedAt": "2026-12-02"},
         {"id": "whisper-large-v3", "aliases": [], "tier": "free", "status": "ACTIVE",
          "limits": {"audioSecondsPerDay": 28800}, "caps": {"korean": true},
@@ -467,7 +475,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
                             verifiedAt,
                             sourceUrl,
                             quotaGroup(model.optString("quotaGroup")),
-                            model.optString("reset").takeIf { it.isNotBlank() }?.let { DayWindow.parse(it) })
+                            model.optString("reset").takeIf { it.isNotBlank() }?.let { DayWindow.parse(it) },
+                            reasoning(model.optJSONObject("reasoning"), hosts))
                     },
                     outputCap(row.optJSONObject("outputCap")),
                     scope,
@@ -609,6 +618,23 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
             val verifiedAt = row.optString("verifiedAt").trim()
             require(verifiedAt.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}"))) { "출력 상한 기준일 형식 오류: $verifiedAt" }
             return OutputCap(param, maxAnswerTokens, sourceUrl, verifiedAt)
+        }
+
+        private fun reasoning(row: JSONObject?, hosts: List<String>): Reasoning? {
+            if (row == null) return null
+            val endpoint = row.getString("endpoint")
+            val uri = java.net.URI(endpoint)
+            require(uri.scheme == "https" && uri.host in hosts && uri.port == -1 &&
+                uri.userInfo == null && uri.query == null && uri.fragment == null &&
+                uri.path.endsWith("/chat/completions")) { "추론 제어 주소 오류" }
+            val values = row.getJSONArray("efforts")
+            val efforts = (0 until values.length()).map { values.getString(it) }
+            require(efforts.isNotEmpty() && efforts.distinct().size == efforts.size &&
+                efforts.all { it in setOf("low", "medium", "high") }) { "추론 단계 오류" }
+            val source = row.getString("sourceUrl")
+            val verified = row.getString("verifiedAt")
+            require(source.startsWith("https://") && verified.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")))
+            return Reasoning(endpoint, efforts, source, verified)
         }
 
         private fun caps(row: JSONObject?): Caps = if (row == null) Caps() else Caps(

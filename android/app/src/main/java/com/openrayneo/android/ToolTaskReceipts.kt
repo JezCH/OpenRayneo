@@ -162,6 +162,36 @@ internal class ToolTaskReceipts(
         check(book.bindContentIntent(id, name, reference)) { "작업의 대상 참조를 저장하지 못했습니다. 변경을 전송하지 않습니다." }
     }
 
+    data class TrackedPickle(val reference: PickleBridgeProtocol.TaskReference, val createdAt: Long)
+
+    fun pickleTrackingReady(): Boolean = book.durable && !book.broken
+
+    // Bind the verified submit response to the exact local admitted request before settlement.
+    // The existing book keeps this reference across a crash between binding and completion.
+    fun bindPickleSubmission(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        if (!pickleTrackingReady()) return false
+        val current = book.receipt(id) ?: return false
+        if (current.executor != EXECUTOR ||
+            current.contextId !in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK) ||
+            current.execution != TaskReceiptBook.Execution.RUNNING ||
+            current.fingerprint != TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal))) return false
+        val reference = PickleBridgeProtocol.submittedReference(proposal, result) ?: return false
+        return book.bindResultRef(id, reference.encoded)
+    }
+
+    // Local phone UI only. No raw endpoint, task text, token or remote response is restored.
+    fun trackedPickleTasks(endpoint: String): List<TrackedPickle> {
+        if (!pickleTrackingReady() || !PickleBridgeProtocol.matches(endpoint)) return emptyList()
+        return book.receipts().asSequence().filter {
+            it.executor == EXECUTOR &&
+                it.contextId in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK) &&
+                it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
+        }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
+            val reference = PickleBridgeProtocol.parseReference(receipt.resultRef)
+            reference?.takeIf { it.matchesEndpoint(endpoint) }?.let { TrackedPickle(it, receipt.createdAt) }
+        }.distinctBy { it.reference.encoded }.toList()
+    }
+
     /** The tool answered; null means the completion and its evidence were committed. */
     fun completed(id: String, result: JSONObject?, contentResultRef: String? = null): String? {
         val current = book.receipt(id) ?: return "unknown-task"

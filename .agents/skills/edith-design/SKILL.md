@@ -1,0 +1,15 @@
+---
+name: edith-design
+description: Apply or review EDITH Android UI, UX, visual state, HUD presentation and accessibility changes using the existing Optical/POLAR design system. Load for user-visible changes, not unrelated backend work.
+---
+
+## EDITH design system and anti-slop acceptance
+
+- Use the existing Optical/POLAR Compose system, not a new visual theme: `CompanionTheme.kt` is the canonical day/night semantic palette, typography and interaction metrics; `OpticalComponents.kt` is the shared control, status, artwork and motion vocabulary. Reuse ToolButton, ToolOutlinedButton, OpticalSearchField, OpticalPanel, OpticalStateLine, OpticalAiStatus and existing dialog/selection components when their semantics match. Extend the shared component first when a genuinely new reusable state is needed. Do not import another design system or alter brand, font, logo, or palette without a separately justified decision.
+- No screen-local arbitrary colors, type sizes, radii, spacing or animation values when an existing semantic role/metric fits. Explicit artwork geometry, data visualization and measured responsive layout exceptions are allowed; keep them local and explain the reason. Preserve contrast, 48dp minimum targets, visible keyboard focus, font scaling, real action feedback and reduced-motion support. Use one clear task hierarchy, quiet information planes, restrained optical geometry; avoid generic gradients, decorative English eyebrows/italics, repeated rounded cards, gratuitous glow or fake telemetry. Existing meaningful optical material artwork is not prohibited.
+- Use only verified data and available licensed/local assets; no invented numbers, source/usage claims, placeholder image URLs, fake progress or readiness. Distinguish setup, unavailable, waiting, approval, actual response, action completion and physical HUD confirmation. Keep user-facing Korean concise, concrete and action-first. Never disguise independently routed sessions as a unified conversation.
+- Before scaling a design change, implement one representative real route and check actual rendered Android captures in existing verification infrastructure: normal, narrow/large font, relevant loading/empty/error/disconnected/approval states and light/dark; exercise actual controls, back/IME and focus where affected. Compare existing approved baselines, fix concrete clipping/overlap/affordance defects before propagation. Token counts are diagnostic only; semantic correctness and user task completion dominate. Reuse existing CI/capture scripts, do not introduce a new pipeline. If rendering/device evidence is unavailable, record the limitation and do not call visual or physical-device acceptance complete.
+
+## Visual evidence
+
+Use existing approved screenshots or recordings and the current rendered route as the reference; capture the changed route through the existing Android UI evidence workflow when applicable. Use actual visual differences to resolve layout or motion ambiguity, not more prose or invented mock telemetry. A screenshot of the phone or emulator is not evidence of physical glasses HUD output.

@@ -339,6 +339,13 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
         users++
         return model
     }
+    /** Optional live preview may borrow an already loaded model, never load or hash one on the PCM worker. Executor thread only. */
+    fun acquireIfLoaded(): T? {
+        val model = loaded ?: return null
+        idle?.cancel(false); idle = null
+        users++
+        return model
+    }
     /** Executor thread only. The last user leaving schedules the release. */
     fun releaseUser() {
         users = (users - 1).coerceAtLeast(0)
@@ -515,6 +522,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     var detectedSentence: ((String, String) -> Unit)? = null
     var detectedInterim: ((String, String) -> Unit)? = null
     private val adaptiveMediaInterim = config.optBoolean("mediaAdaptiveInterim")
+    // Live glass captions share the inference owner but must not block the
+    // PCM/VAD worker on every speculative SenseVoice decode. Recording and
+    // wake rounds keep their existing contracts.
+    private val liveAsyncInterim = config.optBoolean("liveCaptionAsyncInterim") &&
+        !adaptiveMediaInterim && interim != null
     private val mediaTwoPass = config.optBoolean("mediaTwoPass")
     private val rawPlayback = adaptiveMediaInterim && config.optBoolean("mediaRawPcm")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
@@ -542,7 +554,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val mediaTranslationDrafts = adaptiveMediaInterim && config.optBoolean("mediaTranslationDrafts")
     // SenseVoice remains the language authority and final correction. Use an existing
     // Korean streaming model for early hypotheses when the utterance is identified as Korean.
-    private val koreanPreview = adaptiveMediaInterim && allowed.isEmpty() && !mediaTwoPass
+    private val ambientKoreanPreview = config.optBoolean("ambientKoreanPreview") &&
+        liveAsyncInterim && allowed.isEmpty() && !mediaTwoPass
+    private val koreanPreview = (adaptiveMediaInterim || ambientKoreanPreview) && allowed.isEmpty() && !mediaTwoPass
     private val previewChoice = KoreanMediaModel.entries.firstOrNull { it.name == config.optString("mediaKoreanPreview") } ?: KoreanMediaModel.DEFAULT
     private var previewAttempted = false
     private var audioPosition = 0L
@@ -573,6 +587,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
+    override fun liveInputOverloaded() = !ended && !finishing && queued.get() >= MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         // Same contract as the cloud round: a backlog fails the round so the caller pauses and backfills later.
@@ -656,7 +671,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
-                    if (!adaptiveMediaInterim || detector.empty()) track(detector, chunk)
+                    if ((!adaptiveMediaInterim && !liveAsyncInterim) || detector.empty()) track(detector, chunk)
                     else {
                         // A streaming hypothesis already available at the boundary must reach
                         // the HUD before the expensive full-segment correction. Do not run a
@@ -682,7 +697,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 recent.forEach(::keep); liveDecodedAt = 0
                 // Long previous utterances must not delay the first partial of a new one.
                 // Keep the queue guard and recalculate the cadence from actual inference cost.
-                if (adaptiveMediaInterim) adaptiveStep = MEDIA_FIRST_STEP
+                if (adaptiveMediaInterim || ambientKoreanPreview) adaptiveStep = MEDIA_FIRST_STEP
+                else if (liveAsyncInterim) adaptiveStep = INTERIM_STEP
                 // Do not create a second recognizer stream or replay its lead-in when already behind.
                 if (streamingModel != null && queued.get() >= STREAMING_BACKLOG_LIMIT) streamingSuppressed = true
                 // Korean-only preview starts only after actual language identification.
@@ -709,8 +725,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             // Confirm language with SenseVoice, not guessed script or removed Nemotron tags.
             // Recheck occasionally for language changes; final always decodes the entire VAD segment.
             val useStreaming = streamingPass != null && confirmedLanguage in MEDIA_LANGUAGES && streamingText.isNotBlank()
-            val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP) else if (adaptiveMediaInterim) adaptiveStep else INTERIM_STEP
-            val queueLimit = if (adaptiveMediaInterim) MEDIA_QUEUE_LIMIT else INTERIM_STEP
+            val step = if (useStreaming) maxOf(adaptiveStep, LANGUAGE_RECHECK_STEP)
+                else if (adaptiveMediaInterim || liveAsyncInterim) adaptiveStep else INTERIM_STEP
+            val queueLimit = if (adaptiveMediaInterim || ambientKoreanPreview) MEDIA_QUEUE_LIMIT else INTERIM_STEP
             // A delayed language check must not leave the preview silent for another
             // full four-second interval. Fall back to a fresh full-window interim.
             val languageAgeLimit = KoreanPreviewLanguage.validFor(carriedLanguage, checking = true)
@@ -724,10 +741,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val due = if (checkLanguageOnly) liveSize - languageCheckedAt >= checkInterval
                 else liveSize - liveDecodedAt >= if (koreanPreview) adaptiveStep else step
             if (due && queued.get() < queueLimit) {
-                if (koreanPreview) {
-                    // All automatic playback interim inference runs on the model owner;
-                    // PCM/VAD can keep advancing. Only one optional job is outstanding.
-                    requestMediaInterim(checkLanguageOnly)
+                if (koreanPreview || liveAsyncInterim) {
+                    // Only one optional inference job is outstanding; PCM/VAD
+                    // advances independently on its existing worker.
+                    requestAsyncInterim(checkLanguageOnly)
                     remember(chunk)
                     return
                 }
@@ -773,7 +790,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     /** Only one optional decode can be in flight. A boundary invalidates it before
      * queued native work starts, and prevents a late result from replacing a new segment. */
-    private fun requestMediaInterim(languageOnly: Boolean) {
+    private fun requestAsyncInterim(languageOnly: Boolean) {
         if (interimInFlight || pendingFinal != null) return
         val model = checkNotNull(recognizer)
         val epoch = previewEpoch
@@ -797,7 +814,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             backgroundWork.addAndGet(elapsed)
             executor.execute {
                 interimInFlight = false
-                if (!ended && previewEpoch != epoch && !languageOnly) {
+                if (koreanPreview && !ended && previewEpoch != epoch && !languageOnly) {
                     // A real Korean hypothesis from the just-closed utterance is still
                     // displayable while its correction is pending. No newer utterance
                     // can publish a partial until that ordered final has been delivered.
@@ -810,7 +827,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     }
                 }
                 if (!ended && previewEpoch == epoch) attempt {
-                    if (languageOnly) {
+                    if (liveAsyncInterim && !koreanPreview) {
+                        // Preserve the existing one-second first hypothesis; back
+                        // off only when the actual inference cost requires it.
+                        // No preview-model load or change of language authority.
+                        val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                        adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
+                            .coerceIn(INTERIM_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                        result.getOrThrow()?.let { publishInterim(it, freshDecode = true) }
+                    } else if (languageOnly) {
                         if (streamingPass != null && confirmedLanguage == "ko") {
                             val recognized = result.getOrNull()
                             val detected = recognized?.second
@@ -886,8 +911,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         if (!previewAttempted && !carried) {
             previewAttempted = true
             for (candidate in LocalModels.koreanPreviewModels(previewChoice)) {
-                if (!candidate.installed(context)) continue
-                streamingModel = runCatching { candidate.acquire(context) }.getOrNull()
+                // Ambient speech must not wait for a cold preview load. Media keeps its existing
+                // explicit model selection and acquisition policy. All borrows stay on model owner.
+                streamingModel = if (ambientKoreanPreview) candidate.acquireIfLoaded()
+                    else {
+                        if (!candidate.installed(context)) continue
+                        runCatching { candidate.acquire(context) }.getOrNull()
+                    }
                 if (streamingModel != null) {
                     previewSource = candidate
                     previewStatus = when (candidate) {
@@ -916,7 +946,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
 
     private fun publishInterim(result: Pair<String, String>, freshDecode: Boolean) {
         // Korean is already output text; repeat evidence is only useful to foreign-language MT.
-        if (adaptiveMediaInterim && !interimGate.offer(result, mediaTranslationDrafts && result.second != "ko", freshDecode)) return
+        if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, mediaTranslationDrafts && result.second != "ko", freshDecode)) return
         val callback = detectedInterim
         if (callback != null) callback(result.first, result.second) else interim?.invoke(result.first)
     }
@@ -997,7 +1027,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 else -> boundary
             }
             val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
-            if (koreanPreview && !finishing) {
+            if ((koreanPreview || liveAsyncInterim) && !finishing) {
                 val model = checkNotNull(recognizer)
                 val task = FutureTask<Pair<String, String>?> {
                     val started = System.nanoTime()
@@ -1159,6 +1189,7 @@ internal class StreamASR(private val context: Context, private val source: Local
 
     override fun start() { executor.execute { if (!ended) attempt { prepare(); workMeter.prepared() } } }
     override fun canAcceptAudio() = !ended && !finishing && queued.get() < MAX_QUEUED
+    override fun liveInputOverloaded() = !ended && !finishing && queued.get() >= MAX_QUEUED
     override fun append(samples: FloatArray) {
         if (ended || finishing) return
         check(queued.get() + samples.size <= MAX_BACKLOG) { "기기 ASR 대기 오디오가 15초를 넘어 이번 라운드를 중지했습니다" }
@@ -1257,9 +1288,12 @@ internal class StreamASR(private val context: Context, private val source: Local
             if (!nativeSpeaking && nativeActivityPublished) { nativeActivityPublished = false; nativeActivity?.invoke(false) }
             return
         }
-        // No new decoded frame means no new result/endpoint for these transducers.
-        // Avoid JNI result conversion and repeated endpoint queries per playback PCM read.
-        if (mediaPlayback && nativeActivity == null && !decoded) return
+        // Sherpa-ONNX 2.0.1 transducer GetResult reads decoder state, and
+        // IsEndpoint reads processed frames / trailing blanks. Neither advances
+        // on PCM admission alone. Reuse the playback fast path for all ordinary
+        // streaming rounds. Explicit native activity also observes independent
+        // VAD changes and must still evaluate its boundary on every input.
+        if (nativeActivity == null && !decoded) return
         val result = model.getResult(current)
         val text = displayed(recognizedText(result))
         // A freshly decoded identical streaming hypothesis is valid agreement evidence once,

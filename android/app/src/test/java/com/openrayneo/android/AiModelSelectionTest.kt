@@ -6,6 +6,26 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class AiModelSelectionTest {
+    @Test fun responsesProtocolIsExplicitAndPreservedInSavedProfile() {
+        val id = "custom-12345678-1234-1234-1234-123456789abc"
+        val base = AiModelSelection.Profile(id, "local", "http://127.0.0.1:9/v1", "m", "")
+        val config = JSONObject().put(AiModelSelection.KEY, id)
+        config.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(config, base))
+        org.junit.Assert.assertEquals(AiModelSelection.ApiProtocol.CHAT, AiModelSelection.direct(config)?.apiProtocol)
+        config.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(config, base.copy(apiProtocol = AiModelSelection.ApiProtocol.RESPONSES)))
+        org.junit.Assert.assertEquals("http://127.0.0.1:9/v1/responses", AiModelSelection.direct(config)?.requestUrl())
+        config.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(config, base.copy(apiProtocol = AiModelSelection.ApiProtocol.RESPONSES_SSE)))
+        assertEquals(AiModelSelection.ApiProtocol.RESPONSES_SSE, AiModelSelection.direct(config)?.apiProtocol)
+        assertTrue(AiModelSelection.direct(config)?.usesResponses == true)
+        assertTrue(AiModelSelection.direct(config)?.streamsResponses == true)
+        assertEquals("http://127.0.0.1:9/v1/responses", AiModelSelection.direct(config)?.requestUrl())
+        val rows = org.json.JSONArray(config.getString(AiModelSelection.PROFILES))
+        rows.getJSONObject(0).put("apiProtocol", "unknown")
+        config.put(AiModelSelection.PROFILES, rows.toString())
+        org.junit.Assert.assertNull(AiModelSelection.direct(config))
+    }
+
+
     private val gpt = AiModelSelection.Profile(AiModelSelection.GPT, "GPT", AiModelSelection.GPT_URL, "gpt-test", "test-gpt-key")
     private val custom = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local", "http://127.0.0.1:12345/v1", "local-model", "")
 

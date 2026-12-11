@@ -60,9 +60,12 @@ internal data class CompanionState(
     val nativeStartTestCanRun: Boolean = false,
     val nativeRouteCanPrepare: Boolean = false,
     val nativeStartTestPending: Boolean = false,
+    /** A pending start that already owns the route, unlike the read-only capability wait. */
+    val nativeRoutePending: Boolean = false,
     val nativeCandidateProvider: String = "",
     val kakaoCandidateToken: String = "",
     val phoneNavigationCandidateToken: String = "",
+    val phoneNavigationCandidateTurn: Int? = null,
     val phoneNavigationPending: Boolean = false,
     val kakaoCandidates: List<KakaoWalkingRoute.Candidate> = emptyList(),
     val navigationStatus: String = "네이버지도에서 길 안내를 시작하세요",
@@ -684,7 +687,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     var basemapEnabled by mutableStateOf(OfflineBasemap.enabled(context)); private set
     var basemapBusy by mutableStateOf(false); private set
     fun selectBasemap(uri: android.net.Uri) = attempt {
-        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 선택하세요." }
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 선택하세요." }
         basemapBusy = true
         files.execute {
             val result = runCatching { OfflineBasemap.importPack(context, uri) }
@@ -697,7 +700,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
     }
     fun enableBasemap(value: Boolean) = attempt {
-        check(!basemapBusy && !state.nativeStartTestPending) { "길 안내 종료 후 지도를 변경하세요." }
+        check(!basemapBusy && !state.nativeRoutePending) { "길 안내 종료 후 지도를 변경하세요." }
         OfflineBasemap.setEnabled(context, value)
         basemapEnabled = OfflineBasemap.enabled(context)
     }
@@ -844,11 +847,21 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private val observer: () -> Unit = {
         if (opticalArtworkVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
+    // READY subtitle content changes only: keep other UI fields on the normal
+    // publication path, and do not rebuild an invisible phone screen.
+    private val captionContentObserver: () -> Unit = {
+        val s = bridge
+        if (uiVisible && s != null) {
+            if (state.available) state = state.copy(glasses = s.state)
+            else refresh()
+        }
+    }
     private val connection =
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
                 bridge!!.observers.add(observer)
+                bridge!!.captionContentObservers[observer] = captionContentObserver
                 bridge!!.setHostVisible(hostVisible)
                 refresh()
                 if (bluetoothAllowed) runCatching { bridge!!.connection.showBonded() }
@@ -967,9 +980,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 nativeStartTestCanRun = s.nativeStartTestCanRun,
                 nativeRouteCanPrepare = s.nativeRouteCanPrepare,
                 nativeStartTestPending = s.nativeStartTestPending,
+                nativeRoutePending = s.nativeRoutePending,
                 nativeCandidateProvider = s.nativeCandidateProvider,
                 kakaoCandidateToken = s.kakaoCandidateToken,
                 phoneNavigationCandidateToken = s.phoneNavigationCandidateToken,
+                phoneNavigationCandidateTurn = s.phoneNavigationCandidateTurn,
                 phoneNavigationPending = s.phoneNavigationPending,
                 kakaoCandidates = s.kakaoCandidates,
                 navigationStatus = s.navigation.status,
@@ -1242,6 +1257,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         cancelSubscription()
         subscriptionWorker.shutdown()
         updateCheck.close()
+        bridge?.captionContentObservers?.remove(observer)
         bridge?.observers?.remove(observer)
         if (bound) context.unbindService(connection)
         files.shutdown()
