@@ -1676,7 +1676,8 @@ internal class BridgeService : Service() {
         canQueryNativeNavigation() &&
             state.intent == DisplayIntent.Idle && state.session == null && !conversations.state.running &&
             !conversations.state.stopping && !translator.active && !voiceTransport.nativeActive &&
-            !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied
+            !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
+            !nativeOfflineImport.busy
     private fun negotiateNativeNavigation() {
         val now = SystemClock.elapsedRealtime()
         if (nativeNavQuerySettled || nativeNavQueryAttempts >= 2 ||
@@ -2933,7 +2934,7 @@ internal class BridgeService : Service() {
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
-                    nativeOfflineImport.cancel()
+                    nativeOfflineImport.linkLost()
                     requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {

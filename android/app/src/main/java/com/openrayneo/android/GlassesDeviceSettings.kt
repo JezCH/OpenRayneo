@@ -292,7 +292,12 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun disconnected() {
         connectionEpoch++
         offlineInventoryRevision++
-        revision++; state = DeviceSettingsState(); reported.clear()
+        revision++
+        // The importer may still be completing already-received local data or
+        // cleaning a cancelled transfer. Keep its own state until its callback.
+        state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
+            offlineImportNotice = state.offlineImportNotice)
+        reported.clear()
         recorderAttempts = 0; recorderReadbackScheduled = false; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
         changed()

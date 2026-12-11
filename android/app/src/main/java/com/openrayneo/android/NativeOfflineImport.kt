@@ -10,7 +10,6 @@ import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.nio.ByteOrder
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -47,6 +46,7 @@ internal class NativeOfflineImport(
         var writeConfirmed = false
         @Volatile var decoding = false
         @Volatile var cancelled = false
+        @Volatile var committing = false
         var lastProgress = SystemClock.elapsedRealtime()
         fun ready() = writeConfirmed && completed && fullCoverage && pendingEvents == 0
     }
@@ -163,9 +163,19 @@ internal class NativeOfflineImport(
             fail(job, "120초간 새 녹음 데이터 없음 · 원본 유지, 다시 조회 후 시도")
     }
     fun cancel() { active?.let { fail(it, "가져오기 중지 · 안경 원본 유지") } }
+    /** Once all bytes and the peer completion have been received, decoding is
+     * local work. A Bluetooth disconnect alone must not discard that input. */
+    fun linkLost() { active?.takeUnless { it.decoding }?.let { fail(it, "안경 연결 끊김 · 원본 유지") } }
     private fun fail(job: Transfer, notice: String) {
-        if (active !== job || job.cancelled) return
-        job.cancelled = true
+        if (active !== job) return
+        val accepted = synchronized(job) {
+            if (job.cancelled || job.committing) false
+            else { job.cancelled = true; true }
+        }
+        if (!accepted) {
+            if (job.committing && !closed) changed(true, "기억 보관함 저장 확정 중")
+            return
+        }
         changed(true, "가져오기 정리 중 · 안경 원본 유지")
         if (!job.decoding) queueCleanup(job, notice)
     }
@@ -207,7 +217,15 @@ internal class NativeOfflineImport(
                     source = ConversationSource.NATIVE, audioId = audioId, audioSamples = frames,
                     audioChannels = 2, channelPolicy = SpeakerChannelPolicy.FULL_SPEAKER,
                     transcriptIncomplete = true)
-                check(running())
+                // Cancellation and the irreversible metadata commit have one
+                // explicit boundary. A later cancel cannot claim to undo it.
+                synchronized(job) {
+                    check(running())
+                    job.committing = true
+                }
+                main.post {
+                    if (active === job && !closed) changed(true, "기억 보관함 저장 확정 중")
+                }
                 committed = repository.importCompleted(record)
                 notice = if (committed) "기억 보관함에 저장됨 · 전사 미실행 · 안경 원본 유지" else "이미 저장된 녹음 · 원본 유지"
             } catch (_: Exception) {
@@ -229,7 +247,7 @@ internal class NativeOfflineImport(
     fun close() {
         closed = true
         active?.let { job ->
-            job.cancelled = true
+            synchronized(job) { if (!job.committing) job.cancelled = true }
             if (!job.decoding) queueCleanup(job, "서비스 종료")
         }
         worker.shutdown()
