@@ -939,6 +939,18 @@ internal class ConversationController(private val context: Context, private val 
     fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
         repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
     } }
+    fun saveUserMemo(recordId: String, sourceRevision: Int, previous: RecordDerived?, text: String,
+                     completion: (Result<Unit>) -> Unit) {
+        check(!disposed) { "기록 서비스가 종료되었습니다." }
+        check(worker.post {
+            val result = runCatching {
+                check(!disposed && startupReady && !state.running && !state.stopping) { "현재 기록 마무리 후 다시 시도하세요." }
+                repository.saveUserMemo(recordId, sourceRevision, previous, text)
+                publish(state.copy(records = repository.records))
+            }
+            main.post { completion(result) }
+        }) { "기록 서비스가 종료되었습니다." }
+    }
     fun removeVoice(id: String) { postRecordEdit { repository.removeVoice(id); publish(state.copy(people = repository.people)) } }
     private fun day(time: Long) = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate().toString()
     private fun summaryConfigured(config: JSONObject) = AiModelSelection.endpoint(config) != null

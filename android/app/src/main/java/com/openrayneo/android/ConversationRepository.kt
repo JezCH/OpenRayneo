@@ -158,6 +158,30 @@ internal class ConversationRepository(context: Context) {
         write("session-" + saved.id, saved.json().toString())
         records = records.map { if (it.id == saved.id) saved else it }
     }
+    /** User-authored memo on a finished record; preserve the source and previous note revision. */
+    @Synchronized fun saveUserMemo(recordId: String, sourceRevision: Int, previous: RecordDerived?, text: String) {
+        val value = text.trim()
+        require(value.length in 1..2000 && value.none { it.isISOControl() && it != '\n' && it != '\t' } &&
+            value == value.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)) { "메모는 1~2000자이며 올바른 문자여야 합니다." }
+        check(commit(recordId) { current ->
+            check(current.revision == sourceRevision) { "원본 기록이 변경되었습니다. 다시 확인하세요." }
+            check(current.endedAt != null && !current.audioPending && !current.processingPending &&
+                current.mode != ConversationMode.ENROLL) { "기록 마무리 후 메모를 저장하세요." }
+            val item = if (previous == null) {
+                RecordDerived(recordId = current.id, sourceRevision = current.revision, kind = "note",
+                    text = value, agent = "phone-user")
+            } else {
+                check(previous.recordId == current.id && previous.kind == "note" && previous.agent == "phone-user" &&
+                    !previous.id.startsWith(FollowUpPolicy.PREFIX) &&
+                    current.derived.singleOrNull { it.id == previous.id } == previous && previous.revision < Int.MAX_VALUE) {
+                    "메모가 변경되었습니다. 다시 열어 확인하세요."
+                }
+                previous.copy(revision = previous.revision + 1, sourceRevision = current.revision, text = value,
+                    updatedAt = System.currentTimeMillis(), stale = false)
+            }
+            current.copy(derived = current.derived.filterNot { it.id == item.id } + item)
+        } != null) { "원본 기록이 없습니다." }
+    }
     @Synchronized fun applyDerived(item: RecordDerived): Boolean {
         require(!item.id.startsWith(FollowUpPolicy.PREFIX)) { "앱 후속 조치 정보는 외부에서 변경할 수 없습니다" }
         require(item.kind in setOf("analysis", "note", "tags")) { "kind 값은 다음 중 하나여야 함: analysis/note/tags" }
