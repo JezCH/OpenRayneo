@@ -7234,10 +7234,12 @@ internal class BridgeService : Service() {
                     "편집된 문장을 받지 못했습니다. 원문은 유지됩니다."
                 }
                 if (!DraftRewriteFacts.preserves(text, reply)) throw DraftRewriteFactMismatch()
+                val candidate = if (mode == DraftRewritePreset.HUMANIZE)
+                    KoreanProseRewrite.restoreModality(text, reply) else reply
                 if (mode == DraftRewritePreset.HUMANIZE &&
-                    KoreanProseRewrite.assess(text, reply) == KoreanProseRewrite.Verdict.REJECT)
+                    KoreanProseRewrite.assess(text, candidate) == KoreanProseRewrite.Verdict.REJECT)
                     throw KoreanProseRewriteRejected()
-                reply.trim()
+                candidate.trim()
             })
         }
         return { agent.harness.cancelRequest(id) }
