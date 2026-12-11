@@ -200,6 +200,8 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
         if (model.aiWorkOpenRequested) {
             if (hasWorkQueue) {
                 workQueueExpanded = true
+                // An explicit Home work entry should expose unresolved items, not only their count.
+                if (unresolvedTools > 0) receiptAttentionExpanded = true
                 withFrameNanos {}
                 if (list.layoutInfo.totalItemsCount > workQueueIndex) {
                     list.scrollToItem(workQueueIndex)
