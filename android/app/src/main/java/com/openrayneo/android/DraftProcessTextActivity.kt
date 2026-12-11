@@ -25,6 +25,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 
 internal class DraftRewriteFactMismatch : IllegalStateException("편집 결과의 보호 토큰이 변경되었습니다.")
+internal class KoreanProseRewriteRejected : IllegalStateException("문체 편집 보존 검사 실패")
 
 /** One review surface for both the EDITH composer and Android's explicit text selection.
  * Neither entry point runs the model or modifies text on opening. */
@@ -91,6 +92,9 @@ internal fun DraftRewriteDialog(
                 edited?.let {
                     HorizontalDivider()
                     Text("편집 결과 · 사실과 수치를 확인하세요", style = MaterialTheme.typography.labelLarge)
+                    if (preset == DraftRewritePreset.HUMANIZE && remember(original, it) {
+                            KoreanProseRewrite.assess(original, it) == KoreanProseRewrite.Verdict.REVIEW
+                        }) Text("변경 폭이 큽니다. 원문과 의미를 대조한 뒤 적용하세요.", color = MaterialTheme.colorScheme.error)
                     SelectionContainer { Text(it) }
                 }
             }
@@ -108,6 +112,8 @@ internal fun DraftRewriteDialog(
                             response.fold({ edited = it }, { failure ->
                                 error = if (failure is DraftRewriteFactMismatch)
                                     "수치·날짜·링크 표기가 달라져 적용하지 않았습니다. 원문은 유지됩니다."
+                                else if (failure is KoreanProseRewriteRejected)
+                                    "변경 폭이 크거나 인용·의무·추측 표현이 손실되어 적용하지 않았습니다. 원문은 유지됩니다."
                                 else "문장을 편집하지 못했습니다. 모델 연결 또는 이용량을 확인하세요. 원문은 유지됩니다."
                             })
                         }
