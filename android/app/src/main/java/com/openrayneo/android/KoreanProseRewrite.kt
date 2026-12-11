@@ -221,6 +221,7 @@ internal object KoreanProseRewrite {
         if (source.trim() == edited.trim()) return Verdict.ACCEPT
         if (!DraftRewriteFacts.preserves(source, edited)) return Verdict.REJECT
         if (!KoreanRewriteFootnotes.preserves(source, edited)) return Verdict.REJECT
+        if (!KoreanRewriteQuantity.preserves(source, edited)) return Verdict.REJECT
         val structure = KoreanRewriteStructure.assess(source, edited)
         if (structure == KoreanRewriteStructure.Verdict.REJECT) return Verdict.REJECT
         val originalQuotes = quoteCounts(source)
