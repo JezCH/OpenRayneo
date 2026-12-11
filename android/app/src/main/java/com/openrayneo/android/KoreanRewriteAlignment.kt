@@ -32,7 +32,7 @@ internal object KoreanRewriteAlignment {
     private val space = Regex("""\s+""")
     // A restoration is not a sanitizer: never replace a slice through protected
     // syntax or quotations. Keep the original safety verdict for such drafts.
-    private val complex = Regex("""["“”‘’「」『』]|[\u0060~]|\[|\]|<|>|https?://|(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s)""")
+    private val complex = Regex("""["'“”‘’「」『』]|[\u0060~]|\[|\]|<|>|https?://|www\.|(?m)^\s*(?:#{1,6}\s|[-*+]\s|\d+[.)]\s)""")
     data class Sentence(val text: String, val start: Int, val end: Int,
                         val bigrams: Map<Long, Int>, val size: Int)
     data class Pairing(val before: Sentence?, val after: Sentence?, val similarity: Double)
@@ -158,6 +158,11 @@ internal object KoreanRewriteAlignment {
         }
         // A partial repair is allowed only when every detected loss was safe;
         // otherwise return the unchanged model output for the normal gate.
+        // Unlike the upstream CLI, a phone draft cannot establish that an
+        // unrelated inserted or deleted sentence is legitimate. Do not promote
+        // such output to a repaired result, even when the local loss is clear.
+        if (pairs.any { it.before == null || it.after == null || it.similarity < 0.35 })
+            return Restoration(edited, 0, skipped + replacements.size)
         if (skipped > 0 || replacements.isEmpty()) return Restoration(edited, 0, skipped)
         val result = StringBuilder(edited)
         for ((after, value) in replacements.asReversed()) result.replace(after.start, after.end, value)
