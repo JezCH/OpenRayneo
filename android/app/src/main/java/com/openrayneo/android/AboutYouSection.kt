@@ -8,6 +8,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -158,6 +159,13 @@ internal fun ScopedRuleDialog(candidate: String, onDismiss: () -> Unit, onSaved:
     var instruction by remember { mutableStateOf("") }
     var error by remember { mutableStateOf("") }
     var removing by remember { mutableStateOf(false) }
+    var importing by remember { mutableStateOf(false) }
+    var importJson by remember { mutableStateOf("") }
+    var imported by remember { mutableStateOf<ScopedRuleImport.Preview?>(null) }
+    var importedName by remember { mutableStateOf("") }
+    fun clearImport() {
+        importing = false; importJson = ""; imported = null
+    }
     val current = original.firstOrNull { it.id == selected }
     val valid = ScopedRulePolicy.validDraft(trigger, instruction)
     if (removing && current != null) {
@@ -176,18 +184,58 @@ internal fun ScopedRuleDialog(candidate: String, onDismiss: () -> Unit, onSaved:
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("저장된 기준 ${original.size}/${ScopedRulePolicy.MAX_RULES}", style = MaterialTheme.typography.labelMedium)
                 OpticalRadioRow(selected = selected == null, label = "새 기준", onClick = {
-                    selected = null; trigger = ""; instruction = ""; error = ""
+                    selected = null; trigger = ""; instruction = ""; error = ""; importedName = ""; clearImport()
                 })
                 original.forEach { rule ->
                     OpticalRadioRow(selected = selected == rule.id, label = rule.trigger, onClick = {
-                        selected = rule.id; trigger = rule.trigger; instruction = rule.instruction; error = ""
+                        selected = rule.id; trigger = rule.trigger; instruction = rule.instruction; error = ""; importedName = ""; clearImport()
                     })
                 }
+                if (selected == null && trigger.isBlank() && instruction.isBlank() && original.size < ScopedRulePolicy.MAX_RULES) {
+                    ToolOutlinedButton(onClick = {
+                        if (importing) clearImport() else { importing = true; error = "" }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (importing) "가져오기 닫기" else "지침형 스킬 JSON 가져오기")
+                    }
+                    if (importing) {
+                        OutlinedTextField(importJson, {
+                            importJson = it.take(ScopedRuleImport.MAX_CHARS + 1); imported = null; error = ""
+                        }, Modifier.fillMaxWidth(), label = { Text("스킬 JSON") },
+                            visualTransformation = PasswordVisualTransformation(), minLines = 2, maxLines = 4)
+                        ToolOutlinedButton(onClick = {
+                            runCatching { ScopedRuleImport.parse(importJson) }.fold({
+                                imported = it; importJson = ""; error = ""
+                            }, { error = it.message ?: "스킬 설정 오류" })
+                        }, enabled = importJson.isNotBlank(), modifier = Modifier.fillMaxWidth()) { Text("가져올 지침 확인") }
+                        imported?.let { preview ->
+                            Text("가져올 수 있는 지침 ${preview.drafts.size}개 · 제외 ${preview.skipped}개",
+                                style = MaterialTheme.typography.labelMedium)
+                            preview.drafts.forEach { draft ->
+                                ToolOutlinedButton(onClick = {
+                                    if (selected == null && trigger.isBlank() && instruction.isBlank() &&
+                                        imported?.drafts?.contains(draft) == true) {
+                                        importedName = draft.name; instruction = draft.instruction
+                                        clearImport(); error = ""
+                                    }
+                                }, modifier = Modifier.fillMaxWidth()) {
+                                    Column {
+                                        Text(draft.name)
+                                        if (draft.description.isNotBlank()) Text(draft.description, style = MaterialTheme.typography.bodySmall)
+                                        Text(draft.instruction, style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                            }
+                            Note("비활성·외부 실행 설정은 제외됩니다. 하나를 선택한 뒤 적용 키워드를 직접 입력하세요.")
+                        }
+                    }
+                }
+                if (importedName.isNotBlank()) Note("가져온 지침: $importedName · 적용 키워드를 직접 지정하세요.")
                 OutlinedTextField(trigger, { trigger = it; error = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("적용 키워드 (예: 보고서)") }, singleLine = true)
-                if (candidate.isNotBlank()) ToolOutlinedButton(onClick = { instruction = candidate; error = "" }) { Text("현재 입력문 사용") }
+                    enabled = !importing, label = { Text("적용 키워드 (예: 보고서)") }, singleLine = true)
+                if (candidate.isNotBlank()) ToolOutlinedButton(onClick = { instruction = candidate; error = ""; importedName = "" },
+                    enabled = !importing) { Text("현재 입력문 사용") }
                 OutlinedTextField(instruction, { instruction = it; error = "" }, Modifier.fillMaxWidth(),
-                    label = { Text("처리 기준") }, minLines = 3, maxLines = 6,
+                    enabled = !importing, label = { Text("처리 기준") }, minLines = 3, maxLines = 6,
                     supportingText = { Text("${instruction.trim().length}/${ScopedRulePolicy.MAX_INSTRUCTION}") },
                     isError = instruction.trim().length > ScopedRulePolicy.MAX_INSTRUCTION)
                 Note("질문에 적용 키워드가 일치할 때만 참조합니다. 저장 후 외부 AI 전송에 별도 동의하세요. 업무 실행 권한은 변경되지 않습니다.")
@@ -195,7 +243,7 @@ internal fun ScopedRuleDialog(candidate: String, onDismiss: () -> Unit, onSaved:
                 if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
             }
         },
-        confirmButton = { OpticalDialogConfirm(enabled = valid && (current != null || original.size < ScopedRulePolicy.MAX_RULES)
+        confirmButton = { OpticalDialogConfirm(enabled = !importing && valid && (current != null || original.size < ScopedRulePolicy.MAX_RULES)
             && (current == null || current.trigger != trigger.trim() || current.instruction != instruction.trim()), onClick = {
             runCatching { store.editRule(original, selected, trigger, instruction) }.fold({ onSaved() }, {
                 error = "저장 실패 · 중복 키워드, 저장 한도 또는 최신 기준을 확인하세요"
