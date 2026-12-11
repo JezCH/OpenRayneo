@@ -7303,7 +7303,7 @@ internal class BridgeService : Service() {
     fun rewriteDraft(text: String, approvedProfile: AiModelSelection.Profile,
                      mode: DraftRewritePreset, completion: (Result<String>) -> Unit): () -> Unit {
         require(text.isNotBlank() && text.length <= 2000) { "문장 가공은 1~2000자로 입력하세요." }
-        require(mode != DraftRewritePreset.HUMANIZE || text.any { it in '가'..'힣' }) { "한국어 문장을 선택하세요." }
+        require(mode != DraftRewritePreset.HUMANIZE || KoreanProseRewrite.containsKorean(text)) { "한국어 문장을 선택하세요." }
         check(!destroyed && !migration.state.busy && !agent.running) { "현재 작업을 먼저 마치세요." }
         // A legacy external Agent controls its own tool behavior; do not send editing data there.
         check(draftRewriteProfile() == approvedProfile && aiReady()) {

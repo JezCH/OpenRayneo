@@ -29,6 +29,8 @@ SOFTWARE.
 */
 package com.openrayneo.android
 
+import java.text.Normalizer
+
 /** Only for an explicitly requested Korean prose edit, never captions, speech, tools or memory. */
 internal object KoreanProseRewrite {
     const val INSTRUCTION = "한국어 원문의 문체만 보수적으로 다듬으세요. 번역투 이중 피동, 반복되는 대구와 결산 관용구, 불필요한 추상 표현만 문맥에 맞게 정리하세요. " +
@@ -75,9 +77,20 @@ internal object KoreanProseRewrite {
     }
 
 
+    // Adapt the NFC/line-ending portion of upstream scripts/sanitize_text.py.
+    // Use a comparison copy only: never strip joiners, emoji tags, controls,
+    // significant spaces, or change the user's original text or code spans.
+    internal fun comparisonText(text: String): String =
+        Normalizer.normalize(text, Normalizer.Form.NFC)
+            .replace("\r\n", "\n").replace('\r', '\n')
+            .replace('\u2028', '\n').replace('\u2029', '\n')
+
+    internal fun containsKorean(text: String): Boolean = comparisonText(text).any { it in '가'..'힣' }
+
     fun lexicalHints(source: String): String {
-        val style = KoreanRewriteMetrics.hints(source)
-        return style + KoreanRewriteLexicon.hints(source, maxChars = 2400 - style.length)
+        val comparison = comparisonText(source)
+        val style = KoreanRewriteMetrics.hints(comparison)
+        return style + KoreanRewriteLexicon.hints(comparison, maxChars = 2400 - style.length)
     }
 
     internal fun thresholds(source: String): Pair<Double, Double> {
@@ -144,7 +157,9 @@ internal object KoreanProseRewrite {
         (deontic.containsMatchIn(before) && !deontic.containsMatchIn(after)) ||
         (hedge.containsMatchIn(before) && !hedge.containsMatchIn(after))
 
-    internal fun modalityVerdict(source: String, edited: String): Verdict {
+    internal fun modalityVerdict(rawSource: String, rawEdited: String): Verdict {
+        val source = comparisonText(rawSource)
+        val edited = comparisonText(rawEdited)
         val oldNegation = KoreanRewritePolarity.count(source)
         val newNegation = KoreanRewritePolarity.count(edited)
         if (!deontic.containsMatchIn(source) && !hedge.containsMatchIn(source) &&
@@ -179,6 +194,9 @@ internal object KoreanProseRewrite {
         if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000)
             return null
         val fallback = if (initial == Verdict.REVIEW) edited else null
+        // Restoration writes at exact raw offsets. Do not mix normalized
+        // comparison spans with the original text when their forms differ.
+        if (comparisonText(source) != source || comparisonText(edited) != edited) return fallback
         if (!DraftRewriteFacts.preserves(source, edited) ||
             !KoreanRewriteFootnotes.preserves(source, edited) ||
             !KoreanRewriteQuantity.preserves(source, edited)) return fallback
@@ -206,19 +224,21 @@ internal object KoreanProseRewrite {
         if (structure == KoreanRewriteStructure.Verdict.REJECT) return Verdict.REJECT
         val modality = modalityVerdict(source, edited)
         if (modality == Verdict.REJECT) return Verdict.REJECT
-        if (antithesis.countIn(source) >= 5 && antithesis.countIn(edited) == 0) return Verdict.REJECT
-        val (warn, abort) = thresholds(source)
-        val n = source.trim().codePointCount(0, source.trim().length)
-        val m = edited.trim().codePointCount(0, edited.trim().length)
+        val before = comparisonText(source)
+        val after = comparisonText(edited)
+        if (antithesis.countIn(before) >= 5 && antithesis.countIn(after) == 0) return Verdict.REJECT
+        val (warn, abort) = thresholds(before)
+        val n = before.trim().codePointCount(0, before.trim().length)
+        val m = after.trim().codePointCount(0, after.trim().length)
         // Reject impossible similarity before allocating match maps.
         if (1.0 - 2.0 * minOf(n, m) / (n + m) >= abort) return Verdict.REJECT
-        val change = changeRate(source, edited)
+        val change = changeRate(before, after)
         return when {
             change >= abort -> Verdict.REJECT
             change >= warn || modality == Verdict.REVIEW ||
                 structure == KoreanRewriteStructure.Verdict.REVIEW ||
-                addedConnectiveComma(source, edited) ||
-                KoreanRewriteLexicon.introducedPriorityIds(source, edited).isNotEmpty() -> Verdict.REVIEW
+                addedConnectiveComma(before, after) ||
+                KoreanRewriteLexicon.introducedPriorityIds(before, after).isNotEmpty() -> Verdict.REVIEW
             else -> Verdict.ACCEPT
         }
     }
