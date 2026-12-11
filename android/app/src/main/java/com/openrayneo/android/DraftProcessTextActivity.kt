@@ -37,6 +37,8 @@ internal fun DraftRewriteDialog(
     onCopied: () -> Unit = {},
     replaceSelection: ((String) -> Unit)? = null,
     caller: String? = null,
+    replacementLabel: String = "선택 문장 교체",
+    shortcutHint: String? = null,
     dismiss: () -> Unit,
 ) {
     var cancel by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -52,6 +54,19 @@ internal fun DraftRewriteDialog(
         cancel?.invoke()
         cancel = null
         dismiss()
+    }
+    fun copyResult(result: String) {
+        try {
+            val clip = ClipData.newPlainText("EDITH 편집 결과", result)
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+            context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
+            onCopied()
+            close()
+        } catch (_: Exception) {
+            error = "결과를 복사하지 못했습니다."
+        }
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -85,6 +100,7 @@ internal fun DraftRewriteDialog(
                         }
                     }
                 }
+                shortcutHint?.let { Text(it, style = MaterialTheme.typography.labelSmall) }
                 Text("원문", style = MaterialTheme.typography.labelLarge)
                 SelectionContainer { Text(original) }
                 if (waiting) Text("문장 편집 중…")
@@ -96,6 +112,9 @@ internal fun DraftRewriteDialog(
                             KoreanProseRewrite.assess(original, it) == KoreanProseRewrite.Verdict.REVIEW
                         }) Text("변경 폭이 크거나 의미 보존을 확인하기 어렵습니다. 원문과 대조한 뒤 적용하세요.", color = MaterialTheme.colorScheme.error)
                     SelectionContainer { Text(it) }
+                    if (replaceSelection != null) TextButton(onClick = { copyResult(it) }) {
+                        Text("결과 복사")
+                    }
                 }
             }
         },
@@ -125,23 +144,14 @@ internal fun DraftRewriteDialog(
             }) { Text("AI로 다듬기") }
             else TextButton(onClick = {
                 if (replaceSelection != null) {
-                    replaceSelection(result)
-                    close()
-                } else {
                     try {
-                        // Android's sensitive-clip hint suppresses clipboard previews.
-                        val clip = ClipData.newPlainText("EDITH 편집 결과", result)
-                        clip.description.extras = PersistableBundle().apply {
-                            putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-                        }
-                        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(clip)
-                        onCopied()
+                        replaceSelection(result)
                         close()
-                    } catch (_: Exception) {
-                        error = "결과를 복사하지 못했습니다."
+                    } catch (_: IllegalStateException) {
+                        error = "원래 입력이 변경되어 교체하지 않았습니다. 결과를 복사하거나 다시 편집하세요."
                     }
-                }
-            }) { Text(if (replaceSelection != null) "선택 문장 교체" else "결과 복사") }
+                } else copyResult(result)
+            }) { Text(if (replaceSelection != null) replacementLabel else "결과 복사") }
         },
         dismissButton = { TextButton(onClick = ::close) { Text(if (waiting) "취소" else "닫기") } })
 }
