@@ -57,6 +57,25 @@ class NaverNavigationRegressionTest {
         }
     }
 
+    @Test fun captionMayConsumeOnlyConfirmedEndedHintEvidence() {
+        val ended = GlassesState(link = LinkState(LinkPhase.FULL),
+            ownership = DisplayOwnership.YIELDED, nativeHintEnded = true)
+        assertTrue(ended.canSelectPhoneCaption(false))
+        assertFalse(ended.canSelectPhoneCaption(true))
+        assertFalse(ended.copy(nativeHintEnded = false).canSelectPhoneCaption(false))
+        assertFalse(ended.copy(error = "unconfirmed").canSelectPhoneCaption(false))
+        assertFalse(ended.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(ended.copy(disconnecting = true).canSelectPhoneCaption(false))
+        val external = GlassesCoordinator.reduce(ended, GlassesEvent.ExternalPage("new external page")).state
+        assertFalse(external.canSelectPhoneCaption(false))
+        val selected = GlassesCoordinator.reduce(ended,
+            GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone("ko-KR"), media = true))
+        assertEquals(DisplayOwnership.APP, selected.state.ownership)
+        assertFalse(selected.state.nativeHintEnded)
+        assertTrue(selected.state.mediaCaptionMode)
+        assertTrue(selected.effects.any { it is GlassesEffect.StartPage })
+    }
+
     @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
         val idle = GlassesState(link = LinkState(LinkPhase.FULL))
         val p = NavigationEntryPolicy
