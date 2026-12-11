@@ -35,7 +35,7 @@ internal class NativeOfflineImport(
         private const val MAX_PENDING_EVENTS = 512
         private const val STAGING_KEY = "openrayneo.native-recording-staging"
         private val keyLock = Any()
-        private fun stagingKey(root: File): SecretKey = synchronized(keyLock) {
+        internal fun stagingKey(root: File): SecretKey = synchronized(keyLock) {
             val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
             (store.getKey(STAGING_KEY, null) as? SecretKey)?.let { return@synchronized it }
             // A missing key must not be silently replaced if old encrypted
@@ -51,6 +51,9 @@ internal class NativeOfflineImport(
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
             }.generateKey()
         }
+        internal fun recordingId(device: String, uuid: String): String =
+            UUID.nameUUIDFromBytes(("rayneo-offline:" + device + ":" + uuid).toByteArray(Charsets.UTF_8)).toString()
+        internal fun liveIdentity(id: String) = "$"+"id-live"
         fun supports(item: NativeOfflineRecording) =
             item.uuid.matches(Regex("[A-Za-z0-9-]{1,80}")) &&
                 item.reportedBytes?.let { it in 240L..MAX_BYTES.toLong() && it % 240L == 0L } == true
@@ -91,7 +94,7 @@ internal class NativeOfflineImport(
     val busy get() = active != null
     fun start(item: NativeOfflineRecording, device: String, allowed: () -> Boolean) {
         check(!closed && !busy && allowed() && supports(item)) { "새 녹음 목록과 연결 상태를 확인하세요" }
-        val id = UUID.nameUUIDFromBytes(("rayneo-offline:" + device + ":" + item.uuid).toByteArray(Charsets.UTF_8)).toString()
+        val id = recordingId(device, item.uuid)
         check(!repository.hasRecord(id)) { "이미 저장된 안경 녹음입니다" }
         val job = Transfer(item, id, allowed)
         // Raw staging plus 16 kHz stereo PCM and bounded overhead.
@@ -104,7 +107,13 @@ internal class NativeOfflineImport(
         worker.execute {
             val prepared = runCatching {
                 val identity = job.id + "-" + job.size
-                job.coverage = NativeRecordingCoverage(job.size, File(staging, identity), identity, stagingKey(staging))
+                val key = stagingKey(staging)
+                job.coverage = NativeRecordingCoverage(job.size, File(staging, identity), identity, key)
+                val liveId = liveIdentity(job.id)
+                val liveDir = File(staging, liveId)
+                if (File(liveDir, "coverage.enc").isFile) {
+                    NativeRecordingCoverage(MAX_BYTES, liveDir, liveId, key).use { it.mergeInto(job.coverage) }
+                }
                 job.coverage.count
             }
             main.post {
@@ -302,6 +311,13 @@ internal class NativeOfflineImport(
                     runCatching { audio.abandonWrite() }
                     if (!runCatching { audio.discardUncommittedImport(audioId) }.getOrDefault(false))
                         notice = "가져오기 실패 · 미완성 휴대폰 저장 파일 정리 필요 · 안경 원본 유지"
+                }
+                if (committed) {
+                    val liveId = liveIdentity(job.id)
+                    val liveDir = File(staging, liveId)
+                    if (File(liveDir, "coverage.enc").isFile && runCatching {
+                        NativeRecordingCoverage(MAX_BYTES, liveDir, liveId, stagingKey(staging)).use { it.discardCommitted() }
+                    }.isFailure) notice += " · 실시간 수신 복구 파일 정리 필요"
                 }
                 if (runCatching { job.closeCoverage(checkpoint = !committed, committed = committed) }.isFailure)
                     notice += " · 수신 데이터 저장소 처리 실패"

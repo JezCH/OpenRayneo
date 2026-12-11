@@ -169,6 +169,25 @@ internal class NativeRecordingCoverage(
         return fresh > 0
     }
 
+    /** A live session has an upper bound, not a known final length. Copy
+     * only authenticated covered ranges into a separately sized inventory
+     * archive. A contradictory reported length is not silently truncated. */
+    fun mergeInto(target: NativeRecordingCoverage) {
+        check(!closed && covered.length() <= target.size) { "녹음 보고 길이보다 큰 수신 범위" }
+        var at = covered.nextSetBit(0)
+        while (at >= 0) {
+            val end = covered.nextClearBit(at)
+            while (at < end) {
+                val source = page(at / PAGE)
+                val n = minOf(end - at, PAGE - at % PAGE)
+                target.add(at, source.bytes.copyOfRange(at % PAGE, at % PAGE + n))
+                at += n
+            }
+            at = covered.nextSetBit(end)
+        }
+        target.flush()
+    }
+
     /** No packet is exposed to the decoder until the full range is present. */
     fun read(offset: Int, destination: ByteArray) {
         check(complete)
