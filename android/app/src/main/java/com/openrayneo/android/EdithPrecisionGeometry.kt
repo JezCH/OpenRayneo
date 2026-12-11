@@ -155,8 +155,15 @@ internal object EdithPrecisionGeometry {
                     else -> c2.mix(c3,(f-.70)/.30)
                 }
             }
-            val well=if(under)listOf(p.deep.alpha(a.alpha*.6),p.deep.alpha(a.alpha),
-                p.glass.alpha(.09),p.deep.alpha(.18))else emptyList()
+            val well=if(under) {
+                // On the white Home surface the same translucent recess loses depth.
+                // Increase only the day-side well contrast; preserve the aperture,
+                // geometry, metal highlights and night material recipe.
+                val recess = if(light) p.shadow.mix(p.deep,.35) else p.deep
+                val opacity = if(light) (a.alpha*1.25).coerceAtMost(1.0) else a.alpha
+                listOf(recess.alpha(opacity*.6),recess.alpha(opacity),
+                    p.glass.alpha(if(light).12 else .09),recess.alpha(if(light).23 else .18))
+            }else emptyList()
             var before=vertices(start)
             for(i in 1..n){val t=start+(end-start)*i/n;val prev=start+(end-start)*(i-1)/n;val next=vertices(t)
                 for(j in 0 until section.lastIndex){val spec=abs((before[j+1]-before[j]).cross(next[j+1]-before[j]).unit().dot(half)).pow(16);val bevel=j==1||j==3
