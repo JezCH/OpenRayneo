@@ -4699,7 +4699,8 @@ internal class BridgeService : Service() {
                     }) { result ->
                         answer(result.fold(
                             { if (briefing && allowed()) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (briefing) "안경 일정·할 일 조회 미완료. 다시 요청하세요."
+                            { if (briefing && allowed()) dailyBriefingStatus("안경 일정·할 일 조회 미완료")
+                              else if (briefing) "안경 일정·할 일 조회 미완료"
                               else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." }))
                     }
@@ -5989,7 +5990,8 @@ internal class BridgeService : Service() {
                 }) { result ->
                     if (allowed()) {
                         wakeResult = result.fold({ if (briefing) dailyBriefingStatus(it.optString("message")) else it.optString("message", "조회 또는 처리 결과 확인 필요") },
-                            { if (briefing) "안경 일정·할 일 조회 미완료. 다시 요청하세요."
+                            { if (briefing && allowed()) dailyBriefingStatus("안경 일정·할 일 조회 미완료")
+                              else if (briefing) "안경 일정·할 일 조회 미완료"
                               else if (scheduleRead != null) "안경 일정을 확인하지 못했습니다. 다시 요청하세요."
                               else "할 일 처리 결과를 확인하지 못했습니다. 목록을 다시 읽으세요." })
                         runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
@@ -6682,9 +6684,51 @@ internal class BridgeService : Service() {
         return contentSummary + "\n앱 승인 ${pending}건 · 실행 ${active}건 · 재확인 ${attention}건\n" + pc
     }
 
+    private fun submitPhoneBriefing(text: String) {
+        check(!agent.running && assistantQuestion == null) { "현재 AI 질문을 먼저 종료하세요." }
+        phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+        invalidateAnswer(AnswerSource.MOBILE_AGENT); voiceReply = null
+        val target = content.receiptTarget()
+        val unavailable = when {
+            target == null || !foregroundRunning -> "안경 미연결 · 일정·할 일 미조회"
+            content.state.busy || assistantToolBlock.isNotBlank() -> "안경 사용 중 · 일정·할 일 미조회"
+            else -> null
+        }
+        if (unavailable != null) {
+            agent.completeLocal(text, dailyBriefingStatus(unavailable), retainHistory = false)
+            return
+        }
+        val inheritedPermission = requests.permission()
+        val deadline = SystemClock.elapsedRealtime() + 30_000L
+        val owner = agent.beginLocalRead(text)
+        val allowed = { agent.ownsLocalRead(owner) && !destroyed && foregroundRunning &&
+            content.receiptTarget() == target && assistantToolBlock.isBlank() &&
+            SystemClock.elapsedRealtime() < deadline && runCatching { inheritedPermission() }.getOrDefault(false) }
+        fun finish(summary: String) {
+            if (agent.ownsLocalRead(owner) && !destroyed)
+                agent.finishLocalRead(owner, dailyBriefingStatus(summary))
+        }
+        try {
+            requests.withPermission(allowed) {
+                content.runWithResult({ content.localBriefing() }) { result ->
+                    finish(if (allowed() && result.isSuccess)
+                        result.getOrThrow().optString("message", "안경 일정·할 일 조회 미완료")
+                    else "안경 일정·할 일 조회 미완료 · 다시 요청하세요")
+                }
+            }
+        } catch (_: Exception) {
+            finish("안경 일정·할 일 조회 미완료 · 다시 요청하세요")
+        }
+    }
+
     fun submitAnswer(source: AnswerSource, text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = false, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null) {
         val workRead = NativeStatusQuestion.parseExplicit(text)
+        if (source == AnswerSource.MOBILE_AGENT && LocalScheduleRead.briefing(text)) {
+            check(references == null && memoryAllowed == null) { "브리핑은 기억 첨부 없이 직접 조회하세요." }
+            submitPhoneBriefing(text)
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT && NativeStatusQuestion.decisionBrief(text)) {
             check(references == null && memoryAllowed == null) { "승인 대기는 기억 첨부 없이 직접 조회하세요." }
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
@@ -6960,6 +7004,9 @@ internal class BridgeService : Service() {
         check(LocalMediaPolicy.parse(question) != LocalMediaPolicy.Action.SEARCH) {
             "음악 검색 재생은 기억 첨부 없이 업무 실행 모드 또는 미디어 화면에서 요청하세요."
         }
+        check(!LocalScheduleRead.briefing(question) && !NativeStatusQuestion.decisionBrief(question)) {
+            "브리핑과 승인 대기는 기억 첨부 없이 직접 조회하세요."
+        }
         val localKind = NativeStatusQuestion.parseExplicit(question)
         check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
             "공유 답변 재표시는 기억 첨부 없이 요청하세요."
@@ -6993,6 +7040,11 @@ internal class BridgeService : Service() {
         main.post { notifyUI() }
     }
     fun cancelAnswer(source: AnswerSource) {
+        if (source == AnswerSource.MOBILE_AGENT && agent.localReadRunning) {
+            // A local briefing cancellation must not cancel unrelated legacy Agent work.
+            agent.cancel()
+            return
+        }
         if (source == AnswerSource.MOBILE_AGENT) { phoneNavigationContext = null; cancelPhoneNavigationHandoff() }
         invalidateAnswer(source)
         when (source) {

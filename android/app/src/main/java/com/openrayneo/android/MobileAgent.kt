@@ -18,6 +18,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     companion object { const val CHAT_TIMEOUT_MS = 180_000L }
     private val main = Handler(Looper.getMainLooper())
     private var generation = 0
+    @Volatile private var localReadOwner: Int? = null
+    val localReadRunning: Boolean get() = localReadOwner != null
     private var requestId: String? = null
     // Keep the current displayed question's exact relay ID even when its
     // answer is canceled or fails; already approved tool work may outlive it.
@@ -141,6 +143,32 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         changed()
         finalAnswer(questionText, result)
     }
+    /** A cancellable, ephemeral local read shares the existing turn slot, not the model relay. */
+    fun beginLocalRead(questionText: String): Int {
+        check(!running) { "답변을 기다리거나 먼저 중지하세요" }
+        val owner = ++generation
+        requestId = null
+        displayedToolTurnId = null
+        sharedTurn = null
+        memoryAttachmentTrace = null
+        question = questionText
+        answer = ""
+        ephemeral = true
+        running = true
+        localReadOwner = owner
+        status = "휴대폰 직접 조회 중…"
+        changed()
+        return owner
+    }
+    fun ownsLocalRead(owner: Int): Boolean = localReadOwner == owner
+    fun finishLocalRead(owner: Int, result: String) {
+        if (!ownsLocalRead(owner)) return
+        localReadOwner = null
+        running = false
+        answer = result
+        status = "휴대폰 직접 실행 결과"
+        changed()
+    }
     // Service-owned async local work updates the same turn, never a new AI request.
     // Called before notifying UI observers; do not recurse through changed().
     fun ownsLocalAnswer(owner: Int?): Boolean =
@@ -148,8 +176,8 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     fun updateLocalAnswer(owner: Int?, result: String) {
         if (ownsLocalAnswer(owner)) answer = result
     }
-    fun cancel() { generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
+    fun cancel() { localReadOwner = null; generation++; requestId?.let(harness::cancelRequest); requestId = null; running = false; status = "중지됨. 이미 실행된 작업은 유지됨"; changed() }
     fun resetChatHistory() { chatHistory.clear(); sharedTurn = null; displayedToolTurnId = null }
     fun clear() { cancel(); resetChatHistory(); question = ""; answer = ""; memoryAttachmentTrace = null; changed() }
-    fun close() { generation++; harness.closeDirect(); resetChatHistory(); running = false; memoryAttachmentTrace = null }
+    fun close() { localReadOwner = null; generation++; harness.closeDirect(); resetChatHistory(); running = false; memoryAttachmentTrace = null }
 }
