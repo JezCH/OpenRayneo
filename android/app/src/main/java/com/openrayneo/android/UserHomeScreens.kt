@@ -240,10 +240,22 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                                     requesting -> OpticalStatusTone.WAITING
                                     else -> OpticalStatusTone.NEUTRAL
                                 }
-                                EdithPrecisionCore(Modifier.size(64.dp), coreTone, coreVisible,
-                                    compact = true, motionAllowed = !blocked,
-                                    requesting = requesting, audioModel = source,
-                                    audioSession = if (source == null) 0L else s.audioLevels.startedAt)
+                                // Let the full optical geometry actually respond to a live
+                                // session on a roomy screen. Keep stop/approval controls
+                                // primary and reserve the same slot during draft/IME changes.
+                                val activeSlot = !blocked && !s.aiHasWorkAttention &&
+                                    c.error == null && activityActions.size == 1 &&
+                                    maxWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
+                                    (requesting || s.audioLevels.active)
+                                val expressive = activeSlot && model.phoneDraft.isBlank() &&
+                                    WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                                val slot = if (activeSlot) 96.dp else 64.dp
+                                Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
+                                    EdithPrecisionCore(Modifier.size(if (expressive) slot else 64.dp),
+                                        coreTone, coreVisible, compact = !expressive,
+                                        motionAllowed = !blocked, requesting = requesting, audioModel = source,
+                                        audioSession = if (source == null) 0L else s.audioLevels.startedAt)
+                                }
                             }
                         }
                     }
