@@ -217,6 +217,7 @@ internal object KoreanProseRewrite {
             return Verdict.REJECT
         if (source.trim() == edited.trim()) return Verdict.ACCEPT
         if (!DraftRewriteFacts.preserves(source, edited)) return Verdict.REJECT
+        if (!KoreanRewriteFootnotes.preserves(source, edited)) return Verdict.REJECT
         val originalQuotes = quoteCounts(source)
         val newQuotes = quoteCounts(edited)
         if (originalQuotes.any { (quote, count) -> (newQuotes[quote] ?: 0) < count })
