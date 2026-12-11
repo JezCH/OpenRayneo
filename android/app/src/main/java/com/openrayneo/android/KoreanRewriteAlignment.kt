@@ -110,16 +110,6 @@ internal object KoreanRewriteAlignment {
     private fun tokens(text: String) = space.split(text).map { nonWord.replace(it, "") }
         .filter { it.isNotEmpty() }.toSet()
 
-    private fun splitPiece(before: Sentence, after: Sentence, piece: Sentence): Boolean {
-        if (tokens(piece.text).intersect(tokens(before.text)).count { it.length > 1 } >= 2) return true
-        if (piece.size == 0) return false
-        val shared = piece.bigrams.entries.sumOf { (key, count) ->
-            val lost = ((before.bigrams[key] ?: 0) - (after.bigrams[key] ?: 0)).coerceAtLeast(0)
-            minOf(count, lost)
-        }
-        return shared >= 2 && shared.toDouble() / piece.size >= 0.2
-    }
-
     private fun unique(text: String, value: String): Boolean {
         val first = text.indexOf(value)
         return first >= 0 && text.indexOf(value, first + 1) == -1
@@ -134,22 +124,23 @@ internal object KoreanRewriteAlignment {
         if (complex.containsMatchIn(source) || complex.containsMatchIn(edited))
             return Restoration(edited, 0, 0)
         val pairs = align(source, edited) ?: return Restoration(edited, 0, 0)
+        // Stronger than upstream's neighboring merge/split detection:
+        // all unresolved gaps and low-confidence pairs prohibit auto repair.
+        // This also prevents an unrelated new assertion from being accepted
+        // merely because a different sentence was restored.
+        if (pairs.any { it.before == null || it.after == null || it.similarity < 0.35 })
+            return Restoration(edited, 0, 1)
         val replacements = ArrayList<Pair<Sentence, String>>()
         var skipped = 0
-        for ((index, pair) in pairs.withIndex()) {
+        for (pair in pairs) {
             val before = pair.before ?: continue
             val after = pair.after ?: continue
             if (!loses(before.text, after.text)) continue
-            val neighbors = listOfNotNull(pairs.getOrNull(index - 1), pairs.getOrNull(index + 1))
-            val mergeGap = neighbors.any { it.before != null && it.after == null }
-            val splitGap = neighbors.any { it.before == null && it.after?.let { piece ->
-                splitPiece(before, after, piece)
-            } == true }
             val foreign = (tokens(after.text) - tokens(before.text)).count { it.length > 1 }
-            val merged = mergeGap || splitGap || (after.text.length >= before.text.length * 1.6 && foreign >= 3)
+            val merged = after.text.length >= before.text.length * 1.6 && foreign >= 3
             // Unique on both sides, reject exact substring ambiguity and preserve
             // all separators by replacing right-to-left at original offsets.
-            if (pair.similarity < 0.35 || merged ||
+            if (merged ||
                 !unique(source, before.text) || !unique(edited, after.text)) {
                 skipped++
                 continue
@@ -158,11 +149,6 @@ internal object KoreanRewriteAlignment {
         }
         // A partial repair is allowed only when every detected loss was safe;
         // otherwise return the unchanged model output for the normal gate.
-        // Unlike the upstream CLI, a phone draft cannot establish that an
-        // unrelated inserted or deleted sentence is legitimate. Do not promote
-        // such output to a repaired result, even when the local loss is clear.
-        if (pairs.any { it.before == null || it.after == null || it.similarity < 0.35 })
-            return Restoration(edited, 0, skipped + replacements.size)
         if (skipped > 0 || replacements.isEmpty()) return Restoration(edited, 0, skipped)
         val result = StringBuilder(edited)
         for ((after, value) in replacements.asReversed()) result.replace(after.start, after.end, value)
