@@ -7319,14 +7319,9 @@ internal class BridgeService : Service() {
                     "편집된 문장을 받지 못했습니다. 원문은 유지됩니다."
                 }
                 if (!DraftRewriteFacts.preserves(text, reply)) throw DraftRewriteFactMismatch()
-                val candidate = if (mode == DraftRewritePreset.HUMANIZE &&
-                    KoreanProseRewrite.assess(text, reply) == KoreanProseRewrite.Verdict.REJECT) {
-                    // Only attempt recovery after a failed gate. The restoration
-                    // method returns a changed candidate only after full ACCEPT.
-                    KoreanProseRewrite.restoreModality(text, reply).also {
-                        if (it == reply) throw KoreanProseRewriteRejected()
-                    }
-                } else reply
+                val candidate = if (mode == DraftRewritePreset.HUMANIZE)
+                    KoreanProseRewrite.finalizeCandidate(text, reply) ?: throw KoreanProseRewriteRejected()
+                else reply
                 candidate.trim()
             })
         }

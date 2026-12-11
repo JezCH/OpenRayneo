@@ -40,7 +40,9 @@ internal object KoreanRewriteLexicon {
         }
     }
     private data class Compiled(val rule: Rule, val regex: Regex, val exclusion: Regex?)
-    private data class Hit(val rule: Rule, val count: Int)
+    private data class Hit(val rule: Rule, val ranges: List<IntRange>) {
+        val count: Int get() = ranges.size
+    }
     private val quotePattern = Regex("""("[^"\n]{1,200}"|“[^”\n]{1,200}”|‘[^’\n]{1,200}’|「[^」\n]{1,200}」|『[^』\n]{1,200}』|(?<![A-Za-z0-9])'[^'\n]{1,200}'(?![A-Za-z0-9]))""")
     private val compiled by lazy {
         rules.mapNotNull { rule ->
@@ -58,28 +60,55 @@ internal object KoreanRewriteLexicon {
         val quotes = quotePattern.findAll(text).map { it.range }.toList()
         return compiled.mapNotNull { entry ->
             if ((entry.rule.skipMask and genre.mask) != 0) return@mapNotNull null
-            val count = entry.regex.findAll(text).count { match ->
+            val ranges = entry.regex.findAll(text).filter { match ->
                 if (match.value.isEmpty() || quotes.any {
                         match.range.first <= it.last && match.range.last >= it.first
-                    }) return@count false
+                    }) return@filter false
                 val start = (match.range.first - 12).coerceAtLeast(0)
                 val end = (match.range.last + 13).coerceAtMost(text.length)
                 entry.exclusion?.containsMatchIn(text.substring(start, end)) != true
-            }
-            if (count == 0) null else Hit(entry.rule, count)
+            }.map { it.range }.toList()
+            if (ranges.isEmpty()) null else Hit(entry.rule, ranges)
         }.sortedWith(compareByDescending<Hit> { it.rule.priority }.thenByDescending { it.count })
     }
 
     internal fun matchedIds(text: String, genre: Genre = Genre.GENERAL): List<String> =
         hits(text, genre).map { it.rule.id }
 
-    /** Upstream lexical_layer.restore first checks expressions absent from the
-     *  entire source. On the phone, surface candidates for review rather than
-     *  silently restoring sentences and risking a split/merge meaning change. */
+    /** Upstream restore=true corresponds exactly to priority in the pinned
+     *  197-entry dictionary. Detect across the full original document first. */
     internal fun introducedPriorityIds(source: String, edited: String, genre: Genre = Genre.GENERAL): Set<String> {
         val before = hits(source, genre).map { it.rule.id }.toSet()
         return hits(edited, genre).filter { it.rule.priority && it.rule.id !in before }
             .map { it.rule.id }.toSet()
+    }
+
+    /**
+     * Build one full-document repair predicate from lexical_layer.py restore.
+     * Match context is computed before sentence slicing so exclusion windows
+     * and quotation boundaries are not lost at the edges of a sentence.
+     */
+    internal fun repairPredicate(source: String, edited: String,
+                                 genre: Genre = Genre.GENERAL): ((String, String) -> Boolean)? {
+        val before = hits(source, genre).filter { it.rule.priority }
+        val after = hits(edited, genre).filter { it.rule.priority }
+        val originalIds = before.map { it.rule.id }.toSet()
+        val introduced = after.map { it.rule.id }.filterNot { it in originalIds }.toSet()
+        if (introduced.isEmpty()) return null
+        fun idsIn(document: String, sentence: String, hits: List<Hit>): Set<String> {
+            val start = document.indexOf(sentence)
+            if (start < 0 || document.indexOf(sentence, start + 1) >= 0) return emptySet()
+            val end = start + sentence.length
+            return hits.filter { hit ->
+                hit.ranges.any { it.first >= start && it.last < end }
+            }.map { it.rule.id }.toSet()
+        }
+        return { originalSentence, editedSentence ->
+            val oldIds = idsIn(source, originalSentence, before)
+            val newIds = idsIn(edited, editedSentence, after)
+            // Never resurrect a priority expression the model had removed.
+            newIds.any { it in introduced } && oldIds.all { it in newIds }
+        }
     }
 
     fun hints(text: String, genre: Genre = Genre.GENERAL, maxChars: Int = 2400): String {

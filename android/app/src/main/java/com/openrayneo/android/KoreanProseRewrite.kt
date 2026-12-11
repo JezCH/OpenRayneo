@@ -164,19 +164,31 @@ internal object KoreanProseRewrite {
         return if (review) Verdict.REVIEW else Verdict.ACCEPT
     }
 
-    /** Recover only certain local modality losses; all other safety failures
-     *  retain the existing reject/review behavior. No second model invocation. */
-    fun restoreModality(source: String, edited: String): String {
-        if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000 ||
-            modalityVerdict(source, edited) != Verdict.REJECT) return edited
+    /**
+     * Local finalization for explicit HUMANIZE, never another model call.
+     * Review-only lexical candidates can be recovered by the same bounded
+     * alignment as modality losses. Preserve the previous result on ambiguity.
+     */
+    fun finalizeCandidate(source: String, edited: String): String? {
+        val initial = assess(source, edited)
+        if (initial == Verdict.ACCEPT) return edited
+        if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000)
+            return null
+        val fallback = if (initial == Verdict.REVIEW) edited else null
         if (!DraftRewriteFacts.preserves(source, edited) ||
             !KoreanRewriteFootnotes.preserves(source, edited) ||
-            !KoreanRewriteQuantity.preserves(source, edited)) return edited
-        val restored = KoreanRewriteAlignment.restore(source, edited, ::losesModality)
-        if (restored.restored == 0) return edited
-        // Require complete acceptance, not a lower-severity warning, before
-        // returning a deterministically repaired candidate for user review.
-        return if (assess(source, restored.text) == Verdict.ACCEPT) restored.text else edited
+            !KoreanRewriteQuantity.preserves(source, edited)) return fallback
+        val modalityLoss = modalityVerdict(source, edited) == Verdict.REJECT
+        val lexicalRepair = KoreanRewriteLexicon.repairPredicate(source, edited)
+        if (!modalityLoss && lexicalRepair == null) return fallback
+        val restored = KoreanRewriteAlignment.restore(source, edited) { originalSentence, editedSentence ->
+            (modalityLoss && losesModality(originalSentence, editedSentence)) ||
+                lexicalRepair?.invoke(originalSentence, editedSentence) == true
+        }
+        if (restored.restored == 0) return fallback
+        // Full acceptance is required; an unresolved injection, changed
+        // structure, quantity, modality or excessive change cannot be hidden.
+        return if (assess(source, restored.text) == Verdict.ACCEPT) restored.text else fallback
     }
 
     fun assess(source: String, edited: String): Verdict {
