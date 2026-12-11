@@ -86,10 +86,11 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     var refreshAfterWrite by remember { mutableIntStateOf(0) }
+    var pendingReadback by remember { mutableStateOf<PhoneMediaSession.Readback?>(null) }
     fun refresh() {
         val previous = snapshot.selected
         snapshot = PhoneMediaSession.snapshot(context)
-        if (previous != snapshot.selected) { queue = null; queueNotice = "" }
+        if (previous != snapshot.selected) { queue = null; queueNotice = ""; pendingReadback = null }
         else if (snapshot.current?.actions?.and(PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM) != PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM)
             queue = null
     }
@@ -102,18 +103,27 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
         }
     }
     // One readback after a direct action, no polling or background control.
-    LaunchedEffect(refreshAfterWrite) {
-        if (refreshAfterWrite != 0) {
+    val refreshGeneration = refreshAfterWrite
+    LaunchedEffect(refreshGeneration) {
+        if (refreshGeneration != 0) {
             kotlinx.coroutines.delay(750)
+            // A newer command may arrive before Compose cancels this effect.
+            if (refreshGeneration != refreshAfterWrite) return@LaunchedEffect
             refresh()
+            pendingReadback?.let { receipt ->
+                PhoneMediaSession.observeReadback(receipt, snapshot)?.let { mediaNotice = it }
+            }
+            pendingReadback = null
         }
     }
     val item = snapshot.current
     fun send(action: LocalMediaPolicy.Action, searchTarget: String? = null) {
         val token = item?.token ?: return
+        pendingReadback = null
         model.attempt {
             val result = PhoneMediaSession.execute(context, action, expected = token, searchTarget = searchTarget)
             mediaNotice = result.message
+            pendingReadback = result.readback
             if (result.dispatched) { queue = null; queueNotice = "" }
             refresh()
             if (result.dispatched) refreshAfterWrite++
@@ -187,6 +197,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                                 if (entry.title.isNotBlank()) {
                                     ToolOutlinedButton(onClick = {
                                         queue = null
+                                        pendingReadback = null
                                         model.attempt {
                                             val result = PhoneMediaSession.selectQueueItem(context, reviewed, entry)
                                             queueNotice = result.message
@@ -219,6 +230,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                     val chosen = row.token == snapshot.selected
                     OpticalCheckRow(checked = chosen, onCheckedChange = {
                         model.attempt {
+                            pendingReadback = null
                             if (chosen) PhoneMediaSession.clear() else PhoneMediaSession.select(context, row.token)
                             mediaNotice = ""; refresh()
                         }
@@ -229,7 +241,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
                         }
                     }
                 }
-                if (snapshot.selected != null) ToolOutlinedButton(onClick = { PhoneMediaSession.clear(); mediaNotice = ""; refresh() },
+                if (snapshot.selected != null) ToolOutlinedButton(onClick = { pendingReadback = null; PhoneMediaSession.clear(); mediaNotice = ""; refresh() },
                     modifier = Modifier.fillMaxWidth()) { Text("음성 및 휴대폰 제어 연결 해제") }
             }
             OpticalPanel {
