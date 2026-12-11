@@ -4858,7 +4858,7 @@ internal class BridgeService : Service() {
         val continuityTicket = if (unmixed) chatContinuity.ticket(request.text) else null
         val auto = if (unmixed) ordinaryContextProvider(request.text, true) else null
         input.put("purpose", "explicit_question").put("question", request.text).put("nativeChat", true)
-            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (!unmixed || chatContinuity.state.enabled) emptyList() else nativeChatHistory).map { (q, a) ->
+            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (!unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
         if (directTools) {
@@ -4943,7 +4943,7 @@ internal class BridgeService : Service() {
                     }
                     if (ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), auto?.mayIncludeMemory == true)) {
                         chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
-                        if (!chatContinuity.state.enabled) {
+                        if (!chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
                             nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
                             while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
                         }
@@ -5009,7 +5009,7 @@ internal class BridgeService : Service() {
                 val reply = checkNotNull(decision.answer)
                 if (ChatContinuity.reusable(unmixed, false, auto?.mayIncludeMemory == true)) {
                     chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
-                    if (!chatContinuity.state.enabled) {
+                    if (!chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
                         nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
                         while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
                     }
@@ -7172,7 +7172,7 @@ internal class BridgeService : Service() {
     // Explicit replay selects the actual retained turn, never a later answer
     // or an equal-looking turn recreated after consent was cleared.
     fun sharedAnswer(turn: ChatContinuity.Turn): ChatContinuity.Turn {
-        check(!destroyed && chatContinuity.state.enabled &&
+        check(!destroyed && chatContinuity.error.isEmpty() && chatContinuity.state.enabled &&
             chatContinuity.state.turns.any { it === turn }) { "공유 대화가 변경되었습니다. 답변을 다시 선택하세요." }
         return turn
     }
