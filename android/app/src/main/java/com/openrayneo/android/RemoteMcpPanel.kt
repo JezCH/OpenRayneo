@@ -17,11 +17,18 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val agent = model.service().agentServer
     val workspace = agent.remoteMcp
     val state = workspace.state
-    var address by remember { mutableStateOf("") }
-    var token by remember { mutableStateOf("") }
+    var address by remember(state.id) { mutableStateOf("") }
+    var token by remember(state.id) { mutableStateOf("") }
+    var importing by remember(state.id) { mutableStateOf(false) }
+    var importJson by remember(state.id) { mutableStateOf("") }
+    var imported by remember(state.id) { mutableStateOf(emptyList<RemoteMcpClient.ImportedServer>()) }
+    var importMenu by remember(state.id) { mutableStateOf(false) }
+    var webhookImport by remember(state.id) { mutableStateOf(false) }
+    var webhookJson by remember(state.id) { mutableStateOf("") }
     var toolName by remember(state.id) { mutableStateOf("") }
     var arguments by remember(state.id, toolName) { mutableStateOf("{}") }
-    var menu by remember { mutableStateOf(false) }
+    var menu by remember(state.id) { mutableStateOf(false) }
+    var savedMenu by remember(state.id, toolName) { mutableStateOf(false) }
     // Observe the shared queue too; the receipt and review remain owned by the service.
     val reviews = model.state.agentReviews
     val receipts = model.state.agentReceipts
@@ -29,10 +36,14 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val taskRunning = task?.optString("state") == "running"
     val approval = task?.optString("phase") == SelectedWorkAuthority.AWAITING_APPROVAL
     val selected = state.tools.firstOrNull { it.name == toolName }
+    val pickle = !state.webhook && PickleBridgeProtocol.matches(if (state.id.isEmpty()) address else state.endpoint)
+    val trackedPickle = remember(state, receipts, pickle) {
+        if (pickle && state.id.isNotEmpty()) agent.trackedPickleTasks() else emptyList()
+    }
 
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         OpticalHeroPanel {
-            Text("외부 MCP 도구", style = MaterialTheme.typography.titleLarge,
+            Text(if (pickle) "피클 작업함" else "외부 도구 · MCP / 웹훅", style = MaterialTheme.typography.titleLarge,
                 modifier = Modifier.semantics { heading() })
             OpticalStateLine(state.status,
                 if (state.busy) OpticalStatusTone.WAITING else OpticalStatusTone.NEUTRAL)
@@ -41,15 +52,111 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
         }
         OpticalPanel {
+            val connections = workspace.connections
+            Text("등록된 외부 연결 ${connections.size}/${RemoteMcpWorkspace.MAX_CONNECTIONS}", style = MaterialTheme.typography.titleMedium)
+            val profile = AiModelSelection.direct(model.config)
+            OpticalSwitchRow(checked = workspace.multiCatalog,
+                enabled = !taskRunning && connections.none { it.state.busy } && (connections.count { !it.state.webhook } >= 2 || workspace.multiCatalog),
+                onCheckedChange = { value -> model.attempt { agent.setRemoteMcpMultiCatalog(state.id, value) } }) {
+                Text("여러 서버 도구를 선택 AI에 허용")
+            }
+            Note("켜거나 끄면 이전 허용이 해제됩니다. 켠 상태에서 서버별 도구를 다시 허용하세요. 명시적인 MCP 요청에 허용된 도구 규격만 보내며, 전체 최대 4개입니다.")
+            connections.forEach { connection ->
+                val current = connection.key == workspace.selectedKey
+                val granted = workspace.approvedToolsFor(connection.key, profile)
+                ToolOutlinedButton(onClick = {
+                    model.attempt { agent.selectRemoteMcp(state.id, connection.key, connection.state.id) }
+                }, enabled = !current && !state.busy && !connection.state.busy && !taskRunning,
+                    modifier = Modifier.fillMaxWidth()) {
+                    Column {
+                        Text("${if (connection.state.webhook) "웹훅" else "서버"} ${connection.number} · ${connection.state.endpoint}")
+                        Text(if (current) "현재 선택" else "연결 유지 · 선택 가능", style = MaterialTheme.typography.bodySmall)
+                        if (granted.isNotEmpty()) Text("AI 허용: ${granted.sorted().joinToString(", ")}",
+                            style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+            if (state.id.isNotEmpty() && connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS) {
+                ToolOutlinedButton(onClick = { model.attempt { agent.selectRemoteMcp(state.id, null) } },
+                    enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("외부 연결 추가") }
+            }
+            Note(if (workspace.multiCatalog) "서버를 전환해도 개별 허용은 유지됩니다. AI 요청에는 허용한 서버 번호와 도구만 전달됩니다."
+                else "서버를 전환하면 이전 AI 허용과 제안을 해제합니다. AI는 현재 선택한 서버만 사용합니다.")
         if (state.id.isEmpty()) {
-            OutlinedTextField(address, { address = it.take(2048) }, label = { Text("MCP 서버 전체 주소") },
+            ToolOutlinedButton(onClick = {
+                importing = !importing; importJson = ""; imported = emptyList(); importMenu = false
+                webhookImport = false; webhookJson = ""
+            }, enabled = !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                Text(if (importing) "설정 가져오기 닫기" else "MCP JSON 설정 가져오기")
+            }
+            if (importing) {
+                OutlinedTextField(importJson, {
+                    importJson = it.take(RemoteMcpClient.MAX_IMPORT_CHARS + 1); imported = emptyList(); importMenu = false
+                }, label = { Text("MCP 서버 설정 JSON") }, visualTransformation = PasswordVisualTransformation(),
+                    minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
+                Note("배열 또는 mcpServers 형식 · HTTPS/로컬 HTTP 및 Bearer 인증만 지원. 설정은 저장하거나 자동 연결하지 않습니다. 주소에 비밀값을 넣지 마세요.")
+                ToolButton(onClick = {
+                    model.attempt {
+                        imported = RemoteMcpClient.importServers(importJson)
+                        importJson = ""
+                        importMenu = true
+                    }
+                }, enabled = importJson.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("설정 확인") }
+                if (imported.isNotEmpty()) Box {
+                    ToolOutlinedButton(onClick = { importMenu = true }, modifier = Modifier.fillMaxWidth()) {
+                        Text("서버 ${imported.size}개 중 선택")
+                    }
+                    DropdownMenu(expanded = importMenu, onDismissRequest = { importMenu = false }) {
+                        imported.forEach { server -> DropdownMenuItem(text = {
+                            Column {
+                                Text(server.name)
+                                Text(server.url, style = MaterialTheme.typography.bodySmall)
+                            }
+                        }, onClick = {
+                            if (workspace.state.id.isEmpty() && imported.any { it === server }) {
+                                address = server.url; token = server.token
+                                imported = emptyList(); importJson = ""; importMenu = false; importing = false
+                            }
+                        }) }
+                    }
+                }
+            }
+            ToolOutlinedButton(onClick = {
+                webhookImport = !webhookImport; webhookJson = ""
+                importing = false; importJson = ""; imported = emptyList(); importMenu = false
+            }, enabled = !taskRunning && connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS,
+                modifier = Modifier.fillMaxWidth()) {
+                Text(if (webhookImport) "웹훅 설정 닫기" else "POST 웹훅 등록")
+            }
+            if (webhookImport) {
+                OutlinedTextField(webhookJson, { webhookJson = it.take(RemoteMcpClient.MAX_IMPORT_CHARS + 1) },
+                    label = { Text("웹훅 스킬 JSON (1개)") }, visualTransformation = PasswordVisualTransformation(),
+                    minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
+                Note("등록만으로 전송하지 않습니다. 주소에 비밀값을 넣지 마세요. 실행할 때 인자와 주소를 확인하고 승인해야 합니다.")
+                ToolButton(onClick = {
+                    model.attempt {
+                        agent.registerRemoteWebhook(RemoteMcpClient.importWebhook(webhookJson))
+                        webhookJson = ""; webhookImport = false; token = ""
+                    }
+                }, enabled = webhookJson.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("검토용 등록") }
+            }
+            OutlinedTextField(address, {
+                val next = it.take(2048)
+                if (next != address) token = ""
+                address = next
+            }, label = { Text("MCP 또는 피클 브리지 주소") },
                 placeholder = { Text("https://server.example/mcp") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-            OutlinedTextField(token, { token = it.take(4096) }, label = { Text("Bearer 토큰 (필요할 때)") },
+            OutlinedTextField(token, { token = it.take(4096) }, label = { Text(if (pickle) "피클 브리지 토큰" else "Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-            Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 토큰은 연결 중에만 보관합니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 주소를 수정하면 토큰을 지우며 설정은 저장하지 않습니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            if (pickle) Note("별도 피클 브리지 작업함의 Apps Script /exec 주소와 토큰이 필요합니다. 접수·상태 조회·ID 복구를 지원하며 자동 조회하지 않습니다. 요청·답변은 Google Sheets에 남고, 접수 ID와 주소·원문 지문은 기존 휴대폰 영수증에 보관됩니다.")
             ToolButton(onClick = {
-                model.attempt { workspace.connect(address, token); token = "" }
-            }, enabled = address.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
+                model.attempt {
+                    workspace.connect(address, token)
+                    token = ""; importJson = ""; imported = emptyList(); importing = false; importMenu = false
+                }
+            }, enabled = address.isNotBlank() && !taskRunning && !importing && !webhookImport && (!pickle || token.isNotBlank()) &&
+                connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
             if (state.tools.isNotEmpty()) {
                 Box {
@@ -65,25 +172,57 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
+                if (pickle && tool.name == "pickle_status") {
+                    if (trackedPickle.isNotEmpty()) {
+                        Box {
+                            ToolOutlinedButton(onClick = { savedMenu = true }, enabled = !state.busy && !taskRunning,
+                                modifier = Modifier.fillMaxWidth()) {
+                                Text("저장된 피클 업무 선택 (${trackedPickle.size}개)")
+                            }
+                            DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
+                                trackedPickle.forEach { item ->
+                                    DropdownMenuItem(text = {
+                                        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                                            java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))
+                                        Text("${item.reference.id} · $time")
+                                    }, onClick = {
+                                        arguments = item.reference.statusArguments().toString()
+                                        savedMenu = false
+                                    })
+                                }
+                            }
+                        }
+                    } else Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
+                    Note("선택한 업무는 다시 승인한 뒤 조회합니다. 저장 기간과 용량은 기존 작업 영수증을 따릅니다.")
+                }
+                if (pickle && tool.name == "pickle_submit") Note("접수 ID를 기존 영수증에 보관합니다. 오류 또는 시간 초과 시 작업함을 먼저 확인하세요. 자동 재접수하지 않습니다.")
+                if (pickle && tool.name == "pickle_recover") Note("승인하면 최근 10개 행의 원문이 휴대폰에 수신됩니다. 일치하는 후보만 표시하며 자동 선택하지 않습니다.")
                 UiDetails("입력 규격", tool.schema)
-                val profile = AiModelSelection.direct(model.config)
                 val allowedTools = workspace.aiToolsFor(profile)
                 val enabledForAi = tool.name in allowedTools
                 OpticalSwitchRow(checked = enabledForAi, enabled = !state.busy && !taskRunning && (profile != null || enabledForAi),
-                    onCheckedChange = { value -> model.attempt { workspace.setAiTool(tool.name, value, profile) } }) {
-                    Text("선택 AI에 이 도구 허용")
+                    onCheckedChange = { value -> model.attempt { workspace.setAiTool(state.id, tool.name, value, profile) } }) {
+                    Text(if (state.webhook) "선택 AI에 이 웹훅 제안 허용" else "선택 AI에 이 도구 허용")
                 }
                 Note("대상 AI: ${profile?.let { it.label + " · " + it.model } ?: "모델 설정 필요"}")
-                Note("허용한 도구 ${allowedTools.size}/4개 · 현재 연결 및 선택 AI에만 유효. 명시 요청 \"외부 MCP로 …\" 시 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
-                OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text("전송할 JSON 인자") },
+                Note(if (state.webhook) "POST 웹훅 · \"웹훅으로 …\" 명시 요청에만 이름·설명·입력 규격을 선택 AI에 보냅니다. 다른 서버를 선택하면 이 허용은 해제됩니다. 매번 실행 승인 필요."
+                    else "현재 서버 ${allowedTools.size}개 · 전체 ${workspace.approvedCount(profile)}/4개. 명시 요청 \"외부 MCP로 …\"에만 도구 이름·설명·입력 규격을 선택 AI에 보냅니다. 매번 실행 승인 필요. 응답은 모델에 자동 전송하지 않습니다.")
+                OutlinedTextField(arguments, { arguments = it.take(8192) }, label = { Text(if (pickle) "입력 인자 (일부는 휴대폰에서 대조)" else "전송할 JSON 인자") },
                     enabled = !state.busy && !taskRunning, minLines = 2, maxLines = 5, modifier = Modifier.fillMaxWidth())
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
-                    model.attempt { agent.submitRemoteMcp(tool.name, RemoteMcpClient.objectJson(arguments)) }
+                    model.attempt { agent.submitRemoteMcp(state.id, tool.name, RemoteMcpClient.objectJson(arguments)) }
                 }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("업무 승인 요청") }
             }
-            ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp() } }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (taskRunning) "연결 및 남은 작업 중지" else "외부 MCP 연결 종료")
+            if (!state.webhook) {
+            ToolOutlinedButton(onClick = { model.attempt { agent.refreshRemoteMcp(state.id) } },
+                enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                Text("도구 목록 새로고침")
+            }
+            Note("새로고침하면 기존 AI 도구 허용과 입력이 초기화됩니다. 도구를 다시 선택하고 허용하세요.")
+            }
+            ToolOutlinedButton(onClick = { model.attempt { agent.disconnectRemoteMcp(state.id) } }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (taskRunning) "연결 및 남은 작업 중지" else if (state.webhook) "웹훅 등록 해제" else "선택 서버 연결 종료")
             }
         }
         }
@@ -106,6 +245,11 @@ internal fun RemoteMcpPanel(model: AppModel) {
             } else {
                 val result = row.optJSONObject("result")
                 val remote = result?.optJSONObject("remoteResponse")
+                val targetEndpoint = row.optString("targetEndpoint")
+                if (targetEndpoint.isNotBlank()) {
+                    SelectionContainer { Text("실행 대상: $targetEndpoint · ${row.optString("targetTool")}",
+                        style = MaterialTheme.typography.bodySmall) }
+                }
                 val label = when {
                     row.optString("phase") == "outcome_unknown" -> "실행 결과 미확인 · 자동 재호출하지 않음"
                     row.optString("phase") == "not_executed" -> "미실행"
