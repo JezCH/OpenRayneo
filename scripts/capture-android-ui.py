@@ -150,24 +150,29 @@ def check_home(root, size, scale, out, case):
         assert any(label.startswith("AI · ") for label in labels(root)), "idle command instrument missing actual AI status"
     initial_ok = scale != 1.0 or (set(targets[:4]) <= seen and editable_node(root) is not None)
     trace = [{"initial": initial, "labels": sorted(labels(root))[:60]}]
+    completed = False
     try:
+        # Exercise the actual draft from the first viewport, before scrolling through shortcuts.
+        # A partially revealed label after reverse scrolling is not proof of a tappable field.
+        assert initial_ok, f"first four shortcuts not visible: {initial}"
+        if case == "dark-393dp":
+            _, root = seek_label(root, "질문 초안", size, direction=-1)
+            root = type_field(root, size, "질문 초안", "EdithHomeDraft")
+            root = action(root, "AI에서 이어서", size, direction=-1)
+            _, root = seek_label(root, "EdithHomeDraft", size)
+            assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                       if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
+            save_check(out, case + "-home-draft-in-ai", tree()[0])
+            enter_tab("홈")
+            _, root = tree()
+            _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
+            assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
+                       if n.get("class", "").endswith("EditText")), "draft lost on return home"
+            save_check(out, case + "-home-draft-return", tree()[0])
         for step in range(18):
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
-                if case == "dark-393dp":
-                    _, root = seek_label(root, "질문 초안", size, direction=-1)
-                    root = type_field(root, size, "질문 초안", "EdithHomeDraft")
-                    root = action(root, "AI에서 이어서", size, direction=-1)
-                    _, root = seek_label(root, "EdithHomeDraft", size)
-                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
-                               if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
-                    save_check(out, case + "-home-draft-in-ai", tree()[0])
-                    enter_tab("홈")
-                    _, root = tree()
-                    _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
-                    assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
-                               if n.get("class", "").endswith("EditText")), "draft lost on return home"
-                    save_check(out, case + "-home-draft-return", tree()[0])
+                completed = True
                 return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
             gesture = scroll_content(root, size, 1 if step < 12 else -1)
             raw, root = tree()
@@ -180,7 +185,7 @@ def check_home(root, size, scale, out, case):
     finally:
         (out / f"{case}-home-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
         print("HOME_SCROLL_TRACE " + case + " " + json.dumps(trace, ensure_ascii=False))
-        if len(seen) != len(targets) or not initial_ok:
+        if not completed:
             # A secondary capture failure must not replace the first assertion.
             try:
                 raw, _ = tree()

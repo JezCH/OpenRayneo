@@ -113,8 +113,13 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                         SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
                         SettingsRange("고개 드는 각도", angle, 0, 90, 0, editable, unit = "°") { angle = it }
-                        SettingsChoice("다이얼 화면 끄기 애니메이션", crown, listOf(0 to "꺼짐", 1 to "자이로스코프", 2 to "콕 찌르기", 3 to "구슬"), editable, reported = currentCrown) { crown = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
+                        val firmware = snapshot.initialization.firmwareVersion
+                        SettingsChoice("화면이 꺼졌을 때 다이얼 돌리기", crown,
+                            CrownWakePolicy.choices(currentCrown, firmware), editable, reported = currentCrown) { crown = it }
+                        UiDetails("다이얼 동작 지원 범위", "가상 펫과 광부 게임은 순정 1.0.7.15의 내장 프로그램을 기준으로 제공합니다. 실제 실행은 안경에서 확인해야 합니다. 다른 버전의 신규 선택과 최근 대화 다시 보기는 지원 확인 전까지 보류합니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } },
+                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware),
+                            modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                     }
                 }
             }
