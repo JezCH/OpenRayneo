@@ -82,6 +82,8 @@ internal class NativeOfflineImport(
         @Volatile var cancelled = false
         @Volatile var committing = false
         var lastProgress = SystemClock.elapsedRealtime()
+        var coveredBytes = 0
+        var lastUi = 0L
         fun ready() = writeConfirmed && completed && fullCoverage && pendingEvents == 0
     }
     @Volatile private var active: Transfer? = null
@@ -109,8 +111,9 @@ internal class NativeOfflineImport(
                 if (active === job && !job.cancelled && !closed) {
                     if (prepared.isFailure) fail(job, "녹음 복구 저장소 준비 실패 · 안경 원본 유지")
                     else {
-                        job.fullCoverage = prepared.getOrThrow() == job.size
-                        request(job, prepared.getOrThrow())
+                        job.coveredBytes = prepared.getOrThrow()
+                        job.fullCoverage = job.coveredBytes == job.size
+                        request(job, job.coveredBytes)
                     }
                 }
             }
@@ -144,11 +147,19 @@ internal class NativeOfflineImport(
                 else {
                     job.writeConfirmed = true
                     job.lastProgress = SystemClock.elapsedRealtime()
-                    changed(true, "안경 녹음 수신 중")
+                    publishReceiving(job, force = true)
                     finishIfReady(job)
                 }
             }
         } }
+    }
+    private fun publishReceiving(job: Transfer, force: Boolean = false) {
+        val now = SystemClock.elapsedRealtime()
+        if (!job.writeConfirmed || (!force && now - job.lastUi < 1000L)) return
+        job.lastUi = now
+        val percentage = job.coveredBytes.toLong() * 100L / job.size
+        changed(true, if (job.fullCoverage) "전체 범위 확보 · 안경 완료 신호 확인 중"
+            else "안경 녹음 수신 중 · 검증된 범위 $percentage%")
     }
     fun receive(frame: ProtocolCodec.Frame) {
         val job = active ?: return
@@ -190,7 +201,7 @@ internal class NativeOfflineImport(
                     added || attemptProgress
                 } else false
             }
-            val full = !job.cancelled && !closed && result.isSuccess && job.coverage.complete
+            val verifiedBytes = if (result.isSuccess && !job.cancelled && !closed) job.coverage.count else 0
             main.post {
                 job.pendingEvents--
                 job.pendingBytes -= bytes
@@ -200,7 +211,9 @@ internal class NativeOfflineImport(
                         if (result.getOrDefault(false) || (message.type == 6 && !job.completed))
                             job.lastProgress = SystemClock.elapsedRealtime()
                         if (message.type == 6) job.completed = true
-                        job.fullCoverage = full
+                        job.coveredBytes = verifiedBytes
+                        job.fullCoverage = verifiedBytes == job.size
+                        publishReceiving(job)
                         finishIfReady(job)
                     }
                 }
@@ -239,8 +252,9 @@ internal class NativeOfflineImport(
             main.post {
                 if (active === job) {
                     active = null
-                    if (!closed) changed(false, if (cleaned) "$notice · 받은 데이터 보존, 같은 항목 재선택"
-                        else "녹음 복구 저장 실패 · 이전 저장분 및 안경 원본 유지")
+                    if (!closed) changed(false, if (cleaned) {
+                        if (job.coveredBytes > 0) "$notice · 받은 데이터 보존, 같은 항목 재선택" else notice
+                    } else "녹음 복구 저장 실패 · 기존 파일과 안경 원본 유지")
                 }
             }
         }

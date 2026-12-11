@@ -53,12 +53,12 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        if (connected) {
+        if (connected || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank()) {
             SettingsSection("안경 자체 녹음") {
                 OpticalStateLine(snapshot.initialization.recorder.label,
                     if (snapshot.initialization.recorder == NativeRecorderState.IDLE) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
                 ToolOutlinedButton(onClick = { model.attempt { model.service().refreshNativeOfflineRecordings() } },
-                    enabled = !snapshot.busy && !snapshot.offlineImportBusy, modifier = Modifier.fillMaxWidth()) {
+                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy, modifier = Modifier.fillMaxWidth()) {
                     Text("오프라인 녹음 목록 조회")
                 }
                 Note(snapshot.offlineRecordingNotice)
@@ -77,7 +77,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                             ?: "크기 미확인")
                         if (NativeOfflineImport.supports(item)) {
                             ToolOutlinedButton(onClick = { selected = item },
-                                enabled = !snapshot.busy && !snapshot.offlineImportBusy,
+                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy,
                                 modifier = Modifier.fillMaxWidth()) { Text("기억 보관함으로 가져오기") }
                         } else Note("크기 미확인 또는 64MiB 제한 초과 · 가져오기 불가")
                     }
@@ -85,7 +85,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 selected?.let { item ->
                     AlertDialog(onDismissRequest = { selected = null },
                         title = { Text("안경 녹음 가져오기") },
-                        text = { Text("선택한 녹음을 휴대폰에 암호화해 저장합니다. 안경 원본은 유지하며 전사·AI 전송은 실행하지 않습니다. 녹음 시각은 미확인입니다.") },
+                        text = { Text("선택한 녹음을 휴대폰에 암호화해 저장합니다. 중단해도 받은 데이터는 보존되며 같은 항목을 다시 선택하면 재사용합니다. 안경 원본은 유지하며 전사·AI 전송은 실행하지 않습니다. 녹음 시각은 미확인입니다.") },
                         confirmButton = { TextButton(onClick = {
                             selected = null
                             model.attempt { model.service().importNativeOfflineRecording(item) }
