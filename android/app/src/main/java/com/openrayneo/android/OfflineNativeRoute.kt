@@ -334,7 +334,8 @@ internal class OfflineNativeRoute(
             fun image(view: NativeRasterFrame.View): ByteArray? = runCatching {
                 renderer.render(view, fix.point,
                     if (view == NativeRasterFrame.View.MINI) fix.travelBearingDegrees else null,
-                    NativeCourseRaster.negotiatedBytes(limits, view))
+                    NativeCourseRaster.negotiatedBytes(limits, view),
+                    if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview)
             }.onFailure {
                 diagnostic("raster-render-failure view=${view.name} reason=${it.javaClass.simpleName}")
             }.getOrNull()

@@ -30,8 +30,13 @@ internal data class NativeNavigationCapabilities(
     internal data class RasterLimits(val fragmentBytes: Int, val mini: ViewLimits, val overview: ViewLimits)
     
     companion object {
-        // Retain only the positively reported intersection with the recovered
-        // 1.0.6.11 raster contract; missing or incompatible fields are not defaults.
+        // Keep the recovered 184x90 profile and the 154x154 mini profile
+        // positively reported by the user's v3058 device (2026-12-11).
+        // Unknown dimensions, codecs and fragment contracts remain blocked.
+        fun supportsMiniSize(width: Int, height: Int): Boolean =
+            (width == 184 && height == 90) || (width == 154 && height == 154)
+
+        // Retain only positively reported compatible limits; missing fields are not defaults.
         private fun rasterLimits(body: JSONObject): RasterLimits? {
             val maps = body.optJSONArray("supported_map_profiles") ?: return null
             if (maps.length() !in 1..32 || (0 until maps.length()).any { maps.opt(it) !is String } ||
@@ -48,7 +53,10 @@ internal data class NativeNavigationCapabilities(
                 if (bytes !in 1..max || parts !in 1..count) return null
                 return ViewLimits(w, h, minOf(bytes, parts * fragment), parts)
             }
-            return RasterLimits(fragment, view("mini", 184, 90, 65536, 16) ?: return null,
+            val miniWidth = body.opt("mini_map_width") as? Int ?: return null
+            val miniHeight = body.opt("mini_map_height") as? Int ?: return null
+            if (!supportsMiniSize(miniWidth, miniHeight)) return null
+            return RasterLimits(fragment, view("mini", miniWidth, miniHeight, 65536, 16) ?: return null,
                 view("overview", 540, 220, 262144, 64) ?: return null)
         }
 
