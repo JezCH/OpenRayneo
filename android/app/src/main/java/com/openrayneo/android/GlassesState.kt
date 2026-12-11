@@ -141,7 +141,7 @@ internal sealed interface GlassesEvent {
     data object NativeNavigationPeerClosed : GlassesEvent
     data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
-    data class ClosePassivePromptForCaption(val id: Long) : GlassesEvent
+    data class ClosePromptForCaption(val id: Long) : GlassesEvent
     /** Explicit document selection, not a generic display cleanup. */
     data object PreparePrompter : GlassesEvent
     data object OpenStandby : GlassesEvent

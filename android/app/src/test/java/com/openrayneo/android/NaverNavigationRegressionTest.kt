@@ -35,10 +35,10 @@ class NaverNavigationRegressionTest {
         val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("standby", "OpenRayneo", "실시간 힌트 준비됨"))
         val ready = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
             intent = DisplayIntent.PromptStandby)
-        val stale = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePassivePromptForCaption(6L))
+        val stale = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePromptForCaption(6L))
         assertEquals(ready, stale.state)
         assertFalse(stale.effects.any { it is GlassesEffect.ClosePage })
-        val close = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePassivePromptForCaption(7L))
+        val close = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePromptForCaption(7L))
         assertEquals(PagePhase.CLOSING, close.state.session?.phase)
         assertTrue(close.state.session?.captionCloseRequiresPeer == true)
         assertTrue(close.effects.any { it is GlassesEffect.ClosePage })
@@ -55,6 +55,31 @@ class NaverNavigationRegressionTest {
             assertFalse(result.state.canSelectPhoneCaption(false))
             assertFalse(result.effects.any { it is GlassesEffect.StartPage })
         }
+    }
+
+    @Test fun ownedHintCanBeClosedForCaptionButUnrelatedRecordCannotBeStopped() {
+        val page = PageSession(9L, PageMode.PROMPT, PagePhase.READY,
+            PageContent("standby", "", ""), nativeHint = NativeHintStart("hint", "ko-KR", "", "ahead"))
+        val active = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.PromptStandby)
+        val identity = Any()
+        val snapshot = NavigationEntryPolicy.Snapshot(identity, "current-link", 3, true, false)
+        val release = NavigationEntryPolicy.captionPromptRelease(active, snapshot, true)
+        assertEquals(9L, release?.pageId)
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active, snapshot, false))
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(reconnectPending = true), true))
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active.copy(ownership = DisplayOwnership.YIELDED), snapshot, true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(recordGeneration = 4), true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(linkScope = "later"), true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(serviceIdentity = Any()), true))
+        val closing = GlassesCoordinator.reduce(active, GlassesEvent.ClosePromptForCaption(9L))
+        assertEquals(PagePhase.CLOSING, closing.state.session?.phase)
+        assertTrue(closing.state.session?.captionCloseRequiresPeer == true)
+        assertFalse(closing.state.canSelectPhoneCaption(false))
+        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        assertTrue(closed.state.canSelectPhoneCaption(false))
+        // The separate BridgeService capture gate still blocks until record drain.
+        assertFalse(closed.effects.any { it is GlassesEffect.StartPage })
     }
 
     @Test fun captionMayConsumeOnlyConfirmedEndedHintEvidence() {
