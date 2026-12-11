@@ -22,20 +22,44 @@ internal object AiModelSelection {
                 ?: error("지원하지 않는 API 형식")
         }
     }
+    enum class ReasoningEffort(val wire: String, val label: String) {
+        DEFAULT("", "공급자 기본값"), LOW("low", "낮음"), MEDIUM("medium", "중간"), HIGH("high", "높음");
+        companion object {
+            fun parse(value: Any?): ReasoningEffort = entries.singleOrNull { it.wire == value }
+                ?: error("지원하지 않는 추론 단계")
+        }
+    }
     data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String,
-                       val apiProtocol: ApiProtocol = ApiProtocol.CHAT) {
+                       val apiProtocol: ApiProtocol = ApiProtocol.CHAT,
+                       val reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT) {
         val usesResponses get() = apiProtocol != ApiProtocol.CHAT
         val streamsResponses get() = apiProtocol == ApiProtocol.RESPONSES_SSE
         fun requestUrl(): String = if (usesResponses) {
             require(id == GPT || id.startsWith("custom-")) { "일반 API 프로필에서만 Responses를 선택하세요." }
             MobileModelEndpoint.resolveResponses(url, key)
         } else MobileModelEndpoint.resolve(url, key)
-        val configured get() = if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() && ChatGptSubscription.hasModel(model)
-            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() }.getOrDefault(false)
+        val configured get() = if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() &&
+                reasoningEffort == ReasoningEffort.DEFAULT && ChatGptSubscription.hasModel(model)
+            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() && reasoningValid(this) }.getOrDefault(false)
         override fun toString() = "Profile($id, $label, $model)"
         fun json() = JSONObject().put("id", id).put("label", label).put("url", url).put("model", model).put("key", key)
             .put("apiProtocol", apiProtocol.wire)
+            .apply { if (reasoningEffort != ReasoningEffort.DEFAULT) put("reasoningEffort", reasoningEffort.wire) }
     }
+    /** Resolve only a verified exact endpoint and canonical model; never infer from model-name text. */
+    fun reasoningOptions(profile: Profile): List<ReasoningEffort> {
+        if (profile.apiProtocol != ApiProtocol.CHAT || !profile.id.startsWith("custom-")) return emptyList()
+        val endpoint = runCatching { MobileModelEndpoint.resolve(profile.url, "validation-only") }.getOrNull()
+            ?: return emptyList()
+        val host = java.net.URI(endpoint).host ?: return emptyList()
+        val provider = CapabilityRegistry.bundled.provider(host)?.takeIf { it.routable } ?: return emptyList()
+        val model = provider.models.singleOrNull { it.id == profile.model && it.routable } ?: return emptyList()
+        val contract = model.reasoning?.takeIf { it.endpoint == endpoint } ?: return emptyList()
+        if (provider.outputCap?.param != "max_completion_tokens") return emptyList()
+        return listOf(ReasoningEffort.DEFAULT) + contract.efforts.map { ReasoningEffort.parse(it) }
+    }
+    fun reasoningValid(profile: Profile): Boolean = profile.reasoningEffort == ReasoningEffort.DEFAULT ||
+        profile.reasoningEffort in reasoningOptions(profile)
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
     fun profiles(config: JSONObject): List<Profile> {
@@ -51,7 +75,9 @@ internal object AiModelSelection {
                 require(label.isNotBlank() && url.length <= 2048)
                 val protocol = if (row.has("apiProtocol")) ApiProtocol.parse(row.opt("apiProtocol")) else ApiProtocol.CHAT
                 require(id != CHATGPT_PLAN || protocol == ApiProtocol.CHAT)
-                Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol)
+                val effort = if (row.has("reasoningEffort")) ReasoningEffort.parse(row.opt("reasoningEffort"))
+                    else ReasoningEffort.DEFAULT
+                Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol, effort)
             }.getOrNull()
         }.distinctBy { it.id }
     }

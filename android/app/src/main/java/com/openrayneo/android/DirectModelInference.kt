@@ -54,6 +54,7 @@ internal class DirectModelInference(
                /** Other connections the user saved; only a free, configured one may take over. */
                alternates: List<AiModelSelection.Profile> = emptyList(),
                timing: RelayDiagnosticExport.ModelTiming? = null,
+               preview: ((String) -> Unit)? = null,
                complete: (Result<Answer>) -> Unit) {
         val work = Work(timing)
         check(active.putIfAbsent(id, work) == null)
@@ -161,8 +162,14 @@ internal class DirectModelInference(
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()
                 if (tools) return@runCatching answered(runTask(id, profile, route, allowedAlternates, instruction, text, messages, plan, work, valid, toolExecutor,
                     allowAlternate, ::memoryCurrent, ::trackMemory, checkNotNull(turnContext)) { toolResultNotice = it })
+                val livePreview = preview?.takeIf {
+                    input?.optString("source") == "REALTIME" && input.optBoolean("realtimeHint") &&
+                        input.optBoolean("streamHint") && !input.optBoolean("replyCoach") &&
+                        !input.optBoolean("backfill") && context == null && !data.has("references")
+                }
                 val routed = callWithRouting(profile, route, allowedAlternates, data, userContent, fitted, messages, work,
-                    { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate)
+                    { !work.cancelled && valid() && memoryCurrent() }, allowFailover = allowAlternate,
+                    preview = livePreview)
                 answered(Answer(if (explicit) terminus(routed.answer.text, text, emptyList()) else routed.answer.text,
                     routed.answer.reportedModel, route = routed.decision.summary + " " + routed.fitted.summary),
                     routed.fitted.notice)
@@ -193,7 +200,7 @@ internal class DirectModelInference(
                                 alternates: List<AiModelSelection.Profile>, data: JSONObject,
                                 userContent: (JSONObject) -> String, fitted: PromptContextBudget.Fitted,
                                 messages: JSONArray, work: Work, allowed: () -> Boolean,
-                                allowFailover: Boolean): Routed {
+                                allowFailover: Boolean, preview: ((String) -> Unit)? = null): Routed {
         var decision = ModelRouter.decide(profile, route.taskClass, route.lane, alternates,
             SelectedModelTransport.estimate(messages))
         var refusal: ModelCallRefusal? = null
@@ -218,7 +225,8 @@ internal class DirectModelInference(
             }
             if (candidate.id != profile.id) messages.getJSONObject(1).put("content", userContent(spec.data))
             try {
-                return Routed(callOnce(candidate, messages, work, allowed), candidate, decision, spec)
+                return Routed(callOnce(candidate, messages, work, allowed,
+                    preview = preview?.takeIf { candidate == profile }), candidate, decision, spec)
             } catch (refusalFromCandidate: ModelCallRefusal) {
                 refusal = refusalFromCandidate
                 val moved = if (allowFailover && allowed()) ModelRouter.next(decision, refusalFromCandidate) else null
@@ -229,7 +237,7 @@ internal class DirectModelInference(
     }
 
     private fun callOnce(profile: AiModelSelection.Profile, messages: JSONArray, work: Work,
-                         allowed: () -> Boolean): LlmPort.Answer {
+                         allowed: () -> Boolean, preview: ((String) -> Unit)? = null): LlmPort.Answer {
         check(allowed()) { "모델 요청이 취소되었거나 기억 참조 범위가 변경되었습니다" }
         val request = SelectedModelTransport.request(profile, messages)
         val call = http.newCall(request)
@@ -241,7 +249,11 @@ internal class DirectModelInference(
             try {
                 val answer = call.execute().use { response ->
                     work.timing?.headers(attempt)
-                    SelectedModelTransport.read(response) { delta -> work.timing?.output(attempt, delta) }
+                    if (preview == null) SelectedModelTransport.read(response) { delta -> work.timing?.output(attempt, delta) }
+                    else SelectedModelTransport.readPreview(response, { delta -> work.timing?.output(attempt, delta) }) { text ->
+                        // A preview cannot settle the turn or authorize another round.
+                        if (allowed()) preview(text)
+                    }
                 }
                 success = true
                 return answer
