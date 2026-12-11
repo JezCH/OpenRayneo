@@ -2834,7 +2834,7 @@ internal class BridgeService : Service() {
                     // Authenticated BLE can report settings before FULL. Never
                     // reuse a microphone flag from an aborted pre-FULL link or
                     // an earlier BLE-only diagnostic when opening a new link.
-                    requests.disconnected()
+                    requests.disconnected(connection.authenticatedBleGeneration.takeIf { !state.disconnecting })
                     deviceSettings.disconnected()
                 }
                 if (previous.link.phase == LinkPhase.CONNECTING &&
@@ -2893,7 +2893,9 @@ internal class BridgeService : Service() {
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
-                    requests.disconnected(); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
+                    requests.disconnected(connection.authenticatedBleGeneration.takeIf {
+                        state.link.phase == LinkPhase.CONNECTING && !state.disconnecting
+                    }); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
                 }
                 if (previous.link.phase != LinkPhase.FULL && state.link.phase == LinkPhase.FULL) {
                     // Clear once on the new connection, not after an authenticated
@@ -2902,6 +2904,9 @@ internal class BridgeService : Service() {
                         nativeSubtitleRequests.clear()
                         nativeHintRequests.clear()
                     }
+                    // The pre-FULL BLE Launcher probe has no separate wire request ID.
+                    // Import its still-possible late response before admitting any normal reads.
+                    requests.prepareAuthenticatedLink(connection.authenticatedBleGeneration, connection.handoffInitialLauncherProbe())
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
                     // A configured real phone navigation capability must be
