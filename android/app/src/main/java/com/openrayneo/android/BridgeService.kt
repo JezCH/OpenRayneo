@@ -7226,7 +7226,7 @@ internal class BridgeService : Service() {
         }
         agent.harness.requireInteractiveQuestionAvailable()
         val id = agent.harness.submit(text,
-            mode.prompt(),
+            mode.prompt(text),
             kind = "hint", input = JSONObject().put("purpose", "draft_rewrite"),
             hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS, diagnosticTextAllowed = false) { result ->
             if (!destroyed) completion(result.mapCatching { reply ->

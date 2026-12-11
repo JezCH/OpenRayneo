@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Adapted from epoko77-ai/im-not-ai at 06e8c3d63007343b04bc2640420b551dce3d27c0:
 // quick-rules.md (A-8, C-8, D-1/D-2, E-7, G-1/G-2), metrics_v2.py,
-// verify_change_rate.py and verify_gates.py (P2/P5).
+// verify_change_rate.py and verify_gates.py (P2/P5), lexical_layer.py, lexicon.json.
 /*
 MIT License
 
@@ -44,14 +44,41 @@ internal object KoreanProseRewrite {
     private val hedge = Regex("""수\s*있|것으로\s*(?:보인다|보입니다|전망|판단|추정|알려)|가능성[이도은을에]|[을ㄹ]\s*수도|수도\s*있|[로으]\s*보인다|[로으]\s*보입니다|판단된다|판단됩니다|여겨진다|여겨집니다|해석된다|추정된다|기대된다|우려된다|듯하|듯\s*싶|것\s*같(?:다|아요|습니다)|전망(?:이다|된다|한다|했다|입니다|이며|하고)|예상(?:된다|이다|한다|했다|됩니다)|단정하기|여지(?:도|가)?\s*있|배제할\s*수\s*없""")
     private val antithesis = Regex("""(?:가|이)\s*아니라|이기\s*이전에|되기\s*이전에|이기보다""")
     // Stricter than upstream's attribution heuristic for short user-selected drafts.
-    private val quotes = Regex(""""[^"\r\n]+"|“[^”\r\n]+”""")
+    private val quotes = Regex(""""[^"]+"|“[^”]+”|「[^」]+」|『[^』]+』""")
     private val whitespace = Regex("""\s+""")
+
+
+    // Only the four inspected high-priority entries, not the full 197-entry lexicon.
+    // Match hints are advisory; no unconditional search/replace.
+    private data class LexicalRule(val id: String, val pattern: Regex, val exclude: Regex?, val hint: String)
+    private val lexicalRules = listOf(
+        LexicalRule("WEB-018", Regex("""(?:로|으로)\s?읽(?:힌다|힙니다|혀|히는|힐|혔|히며|히고|히기)"""), Regex("""책|소설|글자|문자|바코드|QR|센서|카드|스캐너|발음|음독|훈독|한자"""), "해석된다·보인다를 '~로 읽힌다'로 쓸 때. 유지: 실제 읽기(글자·카드·센서), 비평에서 한 번 쓴 해석."),
+        LexicalRule("WEB-024", Regex("""까닭"""), null, "설명·업무 글에서 '이유' 대신 '까닭'을 쓸 때. 유지: 문학적 산문, 인용, 옛글."),
+        LexicalRule("ISS-001", Regex("""다음\s?걸음"""), Regex("""발걸음|내딛|걸었|걸어가|한\s?걸음"""), "'다음 단계'라는 뜻으로 '다음 걸음'을 쓸 때(영어 next step 직역). 유지: 실제로 걷는 걸음을 말할 때."),
+        LexicalRule("ISS-003", Regex("""(?:범위|요구\s?사항|스펙|사양|일정|버전|결정|설계|계획)(?:을|를)?\s?잠[그가갔근글급]"""), null, "범위·일정·결정을 '잠그다'로 쓸 때(lock in 직역). 유지: 파일·계정·화면을 실제로 잠그는 경우."),
+    )
+
+    fun lexicalHints(source: String): String {
+        val outside = quotes.replace(source) { " ".repeat(it.value.length) }
+        val hits = lexicalRules.filter { rule ->
+            rule.pattern.findAll(outside).any { m ->
+                val window = outside.substring((m.range.first - 12).coerceAtLeast(0),
+                    (m.range.last + 13).coerceAtMost(outside.length))
+                rule.exclude?.containsMatchIn(window) != true
+            }
+        }
+        if (hits.isEmpty()) return ""
+        return "\n[어휘 점검] 아래 항목은 원문에서 확인된 후보입니다. 문맥에 맞을 때만 고치고 기계적으로 치환하지 마세요. " +
+            hits.joinToString(" / ") { it.id + ": " + it.hint }
+    }
 
     internal fun thresholds(source: String): Pair<Double, Double> {
         val compact = whitespace.replace(source, "")
         val n = compact.codePointCount(0, compact.length)
-        val t = ((n - 150) / 250.0).coerceIn(0.0, 1.0)
-        return (0.55 - 0.25 * t) to (0.75 - 0.25 * t)
+        if (n <= 150) return 0.55 to 0.75
+        if (n >= 400) return 0.30 to 0.50
+        val t = (n - 150) / 250.0
+        return (0.55 + (0.30 - 0.55) * t) to (0.75 + (0.50 - 0.75) * t)
     }
 
     /** SequenceMatcher-style longest contiguous matching blocks (autojunk disabled).
@@ -59,7 +86,7 @@ internal object KoreanProseRewrite {
     internal fun changeRate(source: String, edited: String): Double {
         val a = source.trim().codePoints().toArray()
         val b = edited.trim().codePoints().toArray()
-        if (a.isEmpty() && b.isEmpty()) return 0.0
+        if (a.contentEquals(b)) return 0.0
         val work = ArrayDeque<IntArray>()
         work.add(intArrayOf(0, a.size, 0, b.size))
         val positions = b.indices.groupBy { b[it] }
@@ -69,22 +96,29 @@ internal object KoreanProseRewrite {
             var bestI = alo
             var bestJ = blo
             var best = 0
-            var prev = emptyMap<Int, Int>()
+            // Descending target indices preserve the previous row in place.
+            // Row stamps replace per-character map allocation on repetitive prose.
+            val run = IntArray(bhi - blo + 1)
+            val stamp = IntArray(run.size) { -2 }
             for (i in alo until ahi) {
-                val next = HashMap<Int, Int>()
-                for (j in positions[a[i]].orEmpty()) {
-                    if (j < blo) continue
-                    if (j >= bhi) break
-                    val k = (prev[j - 1] ?: 0) + 1
-                    next[j] = k
-                    // Strict improvement preserves earliest source/target tie order.
-                    if (k > best) {
-                        bestI = i - k + 1
-                        bestJ = j - k + 1
-                        best = k
+                val matches = positions[a[i]] ?: continue
+                for (index in matches.indices.reversed()) {
+                    val j = matches[index]
+                    if (j >= bhi) continue
+                    if (j < blo) break
+                    val offset = j - blo
+                    val length = if (stamp[offset] == i - 1) run[offset] + 1 else 1
+                    run[offset + 1] = length
+                    stamp[offset + 1] = i
+                    val startI = i - length + 1
+                    val startJ = j - length + 1
+                    if (length > best || (length == best &&
+                            (startI < bestI || (startI == bestI && startJ < bestJ)))) {
+                        bestI = startI
+                        bestJ = startJ
+                        best = length
                     }
                 }
-                prev = next
             }
             if (best == 0) continue
             matched += best
@@ -101,6 +135,7 @@ internal object KoreanProseRewrite {
     fun assess(source: String, edited: String): Verdict {
         if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000)
             return Verdict.REJECT
+        if (source.trim() == edited.trim()) return Verdict.ACCEPT
         if (!DraftRewriteFacts.preserves(source, edited)) return Verdict.REJECT
         val originalQuotes = quoteCounts(source)
         val newQuotes = quoteCounts(edited)
