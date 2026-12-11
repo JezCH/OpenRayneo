@@ -63,21 +63,33 @@ def submit(message, socket_path=SDK_SOCKET):
         data = json.loads(response.split(b'\n', 1)[0], object_pairs_hook=unique_object)
         if not isinstance(data, dict):
             raise ValueError('invalid SDK result')
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return (502 if attempted else 503), dict(receipt, state='unknown' if attempted else 'not_submitted')
     if data.get('ok') is not True:
         if data.get('sent') != 'unknown' and data.get('error') == 'not connected to the Muse':
             return 503, dict(receipt, state='not_submitted')
         return 502, dict(receipt, state='unknown')
+    # Upstream MuseTurn._acknowledged_message_ids accepts result-wrapped ACKs
+    # and reply_to_message_id. Its owned-chat contract also requires the exact
+    # session_id and is_thread=true; do not attribute a reply to another chat.
     ack = data.get('response')
-    message_id = ack.get('message_id') if isinstance(ack, dict) else None
-    if not isinstance(message_id, str) or not message_id.strip() or len(message_id) > 256:
+    ack = ack.get('result', ack) if isinstance(ack, dict) else None
+    if (not isinstance(ack, dict) or ack.get('session_id') != session_id
+            or ack.get('is_thread') is not True):
         return 502, dict(receipt, state='unknown')
-    receipt['message_id'] = message_id
+    ids = {}
+    for key in ('message_id', 'reply_to_message_id'):
+        value = ack.get(key)
+        if (isinstance(value, str) and value.strip() and len(value) <= 256
+                and all(ord(c) >= 32 and not 127 <= ord(c) <= 159 and not 0xD800 <= ord(c) <= 0xDFFF for c in value)):
+            ids[key] = value
+    if not ids:
+        return 502, dict(receipt, state='unknown')
+    receipt.update(ids)
     reply = data.get('reply')
     if isinstance(reply, str) and reply.strip():
         # A final chat reply is not evidence that its requested external work completed.
-        partial = data.get('partial') is True
+        partial = data.get('partial', False) is not False
         return (202 if partial else 200), dict(receipt, state='partial_reply' if partial else 'reply_received',
                                                reply=reply[:1500], reply_truncated=len(reply) > 1500)
     return 202, dict(receipt, state='accepted_no_reply')
@@ -120,7 +132,7 @@ def handler_for(token, socket_path=SDK_SOCKET):
                 if len(raw) != length:
                     raise ValueError('incomplete body')
                 message = parse_request(raw)
-            except (OSError, ValueError):
+            except (OSError, ValueError, RecursionError):
                 return self.respond(400, {'state': 'not_submitted'})
             status, payload = submit(message, socket_path)
             self.respond(status, payload)
