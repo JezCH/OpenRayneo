@@ -44,6 +44,8 @@ jobs:
               # docs/runbook.md and root assets are bundled by scripts/build-app.sh.
               return path in {
                   b"README.md", b"AGENTS.md",
+                  # Protocol reference is not packaged; runbook.md is bundled.
+                  b"docs/protocol.md",
                   b".agents/skills/wearable-outcome/SKILL.md",
                   b"scripts/capture-android-ui.py",
                   b".github/workflows/android-apk.yml",
