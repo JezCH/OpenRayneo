@@ -14,6 +14,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 from history import issue_ticket, verify_ticket
+from report import report_key, report_message, report_path
 
 MAX_REQUEST = 8192
 # The official Linux SDK buffers a reply up to 1 MiB (linux/README.md: "Buffered
@@ -43,10 +44,12 @@ def parse_request(raw):
     return message
 
 
-def submit(message, socket_path=SDK_SOCKET):
+def submit(message, socket_path=SDK_SOCKET, report=False):
     # One new side chat per approved operation: never consume another chat's reply.
     session_id = str(uuid.uuid4())
     receipt = {'session_id': session_id, 'effect_verified': False}
+    if report:
+        message = report_message(message, session_id)
     request = json.dumps({'message': message, 'session_id': session_id,
                           'wait': 12}, ensure_ascii=False).encode('utf-8') + b'\n'
     attempted = False
@@ -103,16 +106,17 @@ def submit(message, socket_path=SDK_SOCKET):
     return 202, dict(receipt, state='accepted_no_reply')
 
 
-def readback(session_id, ids, vm_id):
+def readback(session_id, ids, vm_id, report=False):
     # The already authorized local SDK account may run this read-only child.
     # No privilege elevation or second registering control session. Its wall
     # clock budget leaves margin for EDITH's existing 20-second HTTP read limit.
+    unavailable = 'report_unavailable' if report else 'history_unavailable'
     try:
         env = dict(os.environ, EDITH_MUSE_HISTORY_VM_ID=vm_id)
         env.pop('EDITH_MUSE_BRIDGE_TOKEN', None)
         env.pop('EDITH_MUSE_HISTORY_SIGNING_KEY', None)
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('history.py'))],
-                                input=json.dumps({'session_id': session_id, 'ids': ids}),
+                                input=json.dumps({'session_id': session_id, 'ids': ids, 'report': report}),
                                 text=True, encoding='utf-8', stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=17, check=True,
                                 env=env)
@@ -121,16 +125,20 @@ def readback(session_id, ids, vm_id):
             raise ValueError('invalid result')
         return row['status'], row['payload']
     except (OSError, ValueError, KeyError, subprocess.SubprocessError):
-        return 502, {'state': 'history_unavailable', 'effect_verified': False}
+        return 502, {'state': unavailable, 'effect_verified': False}
 
 
-def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signing_key=None):
+def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signing_key=None,
+                reports_enabled=False):
     # The HTTP bearer is known to the phone. It must NEVER sign readback receipts.
     if history_vm_id or history_signing_key:
         if (not history_vm_id or not history_signing_key or history_signing_key == token
                 or not 32 <= len(history_signing_key) <= 256 or not history_signing_key.isascii()
                 or not all(33 <= ord(c) <= 126 for c in history_signing_key)):
             raise ValueError('History requires an exact VM and a separate host-only signing key')
+    if reports_enabled and not (history_vm_id and history_signing_key):
+        raise ValueError('Report mode requires the existing history configuration')
+    report_signing_key = report_key(history_signing_key) if reports_enabled else None
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(5)
@@ -149,11 +157,15 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
             self.wfile.write(raw)
 
         def do_POST(self):
-            if self.path not in ('/muse/delegate', '/muse/history'):
+            if self.path not in ('/muse/delegate', '/muse/history', '/muse/delegate-report', '/muse/report'):
                 return self.respond(404, {'state': 'not_submitted'})
             supplied = self.headers.get_all('Authorization') or []
             if len(supplied) != 1 or not hmac.compare_digest(supplied[0].encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
                 return self.respond(401, {'state': 'not_submitted'})
+            is_report = self.path in ('/muse/delegate-report', '/muse/report')
+            is_read = self.path in ('/muse/history', '/muse/report')
+            if is_report and not reports_enabled:
+                return self.respond(503, {'state': 'report_disabled', 'effect_verified': False})
             try:
                 lengths = self.headers.get_all('Content-Length') or []
                 if (len(lengths) != 1 or not lengths[0].isascii() or not lengths[0].isdecimal()
@@ -166,25 +178,36 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError('incomplete body')
-                if self.path == '/muse/history':
+                if is_read:
                     if not history_vm_id:
                         return self.respond(503, {'state': 'history_disabled', 'effect_verified': False})
                     data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
                     if not isinstance(data, dict) or set(data) != {'ticket'}:
                         raise ValueError('receipt required')
-                    session_id, ids = verify_ticket(data['ticket'], history_signing_key, history_vm_id)
+                    key = report_signing_key if is_report else history_signing_key
+                    session_id, ids = verify_ticket(data['ticket'], key, history_vm_id)
                 else:
                     message = parse_request(raw)
             except (OSError, ValueError, RecursionError):
                 return self.respond(400, {'state': 'not_submitted'})
-            if self.path == '/muse/history':
-                status, payload = readback(session_id, ids, history_vm_id)
+            if is_read:
+                if is_report:
+                    status, payload = readback(session_id, ids, history_vm_id, report=True)
+                else:
+                    status, payload = readback(session_id, ids, history_vm_id)
             else:
-                status, payload = submit(message, socket_path)
+                if is_report:
+                    status, payload = submit(message, socket_path, report=True)
+                else:
+                    status, payload = submit(message, socket_path)
                 ticket = issue_ticket(payload, history_signing_key, history_vm_id)
                 if ticket:
                     # First in the JSON preview; long reply text may be truncated by EDITH.
                     payload = {'history_ticket': ticket, **payload}
+                if is_report:
+                    ticket = issue_ticket(payload, report_signing_key, history_vm_id)
+                    if ticket:
+                        payload = {'report_ticket': ticket, 'report_path': report_path(payload['session_id']), **payload}
             self.respond(status, payload)
     return Handler
 
@@ -196,7 +219,8 @@ def main():
     # Never expose plaintext HTTP on a LAN. Existing approved TLS proxy is optional.
     with HTTPServer(('127.0.0.1', 8789), handler_for(
             token, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
-            history_signing_key=os.environ.get('EDITH_MUSE_HISTORY_SIGNING_KEY'))) as server:
+            history_signing_key=os.environ.get('EDITH_MUSE_HISTORY_SIGNING_KEY'),
+            reports_enabled=os.environ.get('EDITH_MUSE_REPORTS') == '1')) as server:
         server.serve_forever()
 
 
