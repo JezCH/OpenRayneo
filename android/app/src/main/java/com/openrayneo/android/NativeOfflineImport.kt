@@ -53,7 +53,7 @@ internal class NativeOfflineImport(
         }
         internal fun recordingId(device: String, uuid: String): String =
             UUID.nameUUIDFromBytes(("rayneo-offline:" + device + ":" + uuid).toByteArray(Charsets.UTF_8)).toString()
-        internal fun liveIdentity(id: String) = "$"+"id-live"
+        internal fun liveIdentity(id: String) = id + "-live"
         fun supports(item: NativeOfflineRecording) =
             item.uuid.matches(Regex("[A-Za-z0-9-]{1,80}")) &&
                 item.reportedBytes?.let { it in 240L..MAX_BYTES.toLong() && it % 240L == 0L } == true

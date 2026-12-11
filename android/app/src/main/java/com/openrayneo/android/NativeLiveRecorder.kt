@@ -97,6 +97,9 @@ internal class NativeLiveRecorder(
                     else {
                         s.prepared = true
                         s.coveredBytes = result.getOrThrow()
+                        // Recovered UUID is already durably owned. Accept its
+                        // in-flight ranges while the fresh readback settles.
+                        if (!start) s.accepting = true
                         execute(s, if (start) 1 else 5, s.mode, allowed)
                     }
                 }
@@ -110,8 +113,9 @@ internal class NativeLiveRecorder(
         s.controlBusy = true
         publish(s, "안경 녹음 상태 확인 중")
         val guard = object { @Volatile var revision: Long? = null; @Volatile var submitted = false }
+        val inherited = requests.permission()
         val permitted = {
-            !closed && session === s && !s.closing && allowed() &&
+            inherited() && !closed && session === s && !s.closing && allowed() &&
                 (guard.submitted || guard.revision == null || guard.revision == wireRevision)
         }
         requests.withPermission(permitted) { requests.perform({
@@ -185,7 +189,8 @@ internal class NativeLiveRecorder(
         check(s.prepared && !s.controlBusy && !s.closing && allowed())
         s.controlBusy = true
         publish(s, "녹음 종료 상태 확인 중")
-        val permitted = { !closed && session === s && !s.closing && allowed() }
+        val inherited = requests.permission()
+        val permitted = { inherited() && !closed && session === s && !s.closing && allowed() }
         requests.withPermission(permitted) { requests.perform({ query() }) { result ->
             if (session === s && !s.closing && !closed) {
                 val report = result.getOrNull()
@@ -200,7 +205,10 @@ internal class NativeLiveRecorder(
         if (report != null) {
             observed = report
             wireRevision++
-        } else if (NativeRecorderState.controlHint(type, body.opt("action")) || type == 10) wireRevision++
+        } else if (NativeRecorderState.controlHint(type, body.opt("action")) || type == 10) {
+            observed = null
+            wireRevision++
+        }
         val s = session ?: return
         if (s.closing || !s.prepared) return
         if (report != null && !s.controlBusy) {
@@ -262,6 +270,10 @@ internal class NativeLiveRecorder(
                 }
             }
         }
+    }
+    fun activityHint() {
+        observed = null
+        wireRevision++
     }
     fun linkLost() {
         observed = null; wireRevision++

@@ -2302,11 +2302,16 @@ internal class BridgeService : Service() {
         nativeLiveRecorder.recover(device.lowercase(), ::nativeLiveControlAllowed)
     }
 
+    // A conflicting phone feature must not prevent stopping the known recorder.
+    private fun nativeLiveStopAllowed() = !destroyed && state.link.phase == LinkPhase.FULL &&
+        !state.disconnecting && !nativeOfflineImport.busy
+
     fun controlNativeLiveRecording(type: Int, mode: Int = 1) {
-        nativeLiveRecorder.control(type, mode, ::nativeLiveControlAllowed)
+        nativeLiveRecorder.control(type, mode, if (type in setOf(4, 5, 8)) ::nativeLiveStopAllowed
+            else ::nativeLiveControlAllowed)
     }
 
-    fun releaseNativeLiveRecording() { nativeLiveRecorder.release(::nativeLiveControlAllowed) }
+    fun releaseNativeLiveRecording() { nativeLiveRecorder.release(::nativeLiveStopAllowed) }
 
     private fun requireNativeRecorderFree() {
         check(!nativeOfflineImport.busy && !nativeLiveRecorder.busy) { "안경 녹음 수신·가져오기를 먼저 종료하세요" }
@@ -2526,7 +2531,10 @@ internal class BridgeService : Service() {
                     val message = frame.decodedMessage
                     val wake = StockAssistantWake.decode(message)
                     if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
-                        !state.disconnecting) deviceSettings.noteRecorderActivity()
+                        !state.disconnecting) {
+                        deviceSettings.noteRecorderActivity()
+                        if (::nativeLiveRecorder.isInitialized) nativeLiveRecorder.activityHint()
+                    }
                     // Shared caption audio is distinct from an Assistant wake.
                     // Do not cancel the matching held 0x13 request on its account.
                     if (message.type == 1 && wake?.preservesHeldMenu(earlyNativeMenu?.request?.protocol) != true)
