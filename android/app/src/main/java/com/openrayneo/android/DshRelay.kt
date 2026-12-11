@@ -312,8 +312,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         if (valid()) request.preview?.invoke(accepted)
                     }
                 } else null
+            synchronized(lock) {
+                if (current() && requests[id] === request && request.state == "running")
+                    request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
+            }
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
                 alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview) { rawResult ->
+                synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running")
+                        request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
+                }
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -329,6 +337,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
                             request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
@@ -364,8 +373,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) {
-                            if (current()) { request.delivered = true; persist(writeOutbox = false) }
+                        synchronized(lock) {
+                            if (current() && requests[id] === request)
+                                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
+                            if (current() && result.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
                         }
                     }
                 }
@@ -379,6 +390,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) {
             if (!current()) return@synchronized
             request.delivered = true
+            if (requests[request.id] === request)
+                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
             // in this process merely because the delivery marker could not be saved.
