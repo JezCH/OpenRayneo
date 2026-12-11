@@ -14,7 +14,8 @@ import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-from history import issue_ticket, verify_ticket
+from history import (current_pairing_binding, issue_ticket, owner_bound_key,
+                     owner_matches, verify_ticket)
 from report import report_key, report_message, report_path
 
 MAX_REQUEST = 8192
@@ -142,7 +143,7 @@ def submit(message, socket_path=SDK_SOCKET, report=False):
     return 202, dict(receipt, state='accepted_no_reply')
 
 
-def readback(session_id, ids, vm_id, report=False):
+def readback(session_id, ids, vm_id, report=False, *, expected_owner):
     # The already authorized local SDK account may run this read-only child.
     # No privilege elevation or second registering control session. Its wall
     # clock budget leaves margin for EDITH's existing 20-second HTTP read limit.
@@ -152,7 +153,8 @@ def readback(session_id, ids, vm_id, report=False):
         env.pop('EDITH_MUSE_BRIDGE_TOKEN', None)
         env.pop('EDITH_MUSE_HISTORY_SIGNING_KEY', None)
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('history.py'))],
-                                input=json.dumps({'session_id': session_id, 'ids': ids, 'report': report}),
+                                input=json.dumps({'session_id': session_id, 'ids': ids, 'report': report,
+                                                  'expected_owner': expected_owner}),
                                 text=True, encoding='utf-8', stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=17, check=True,
                                 env=env)
@@ -174,6 +176,15 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
             raise ValueError('History requires an exact VM and a separate host-only signing key')
     if reports_enabled and not (history_vm_id and history_signing_key):
         raise ValueError('Report mode requires the existing history configuration')
+    # Bind the optional readback bridge to one already-approved SDK pairing.
+    # The ordinary delegate-only bridge still does not import the SDK.
+    expected_owner = None
+    if history_vm_id:
+        try:
+            expected_owner = current_pairing_binding()
+        except Exception:
+            raise ValueError('History requires a readable current SDK pairing with owner support') from None
+        history_signing_key = owner_bound_key(history_signing_key, expected_owner)
     report_signing_key = report_key(history_signing_key) if reports_enabled else None
     upstream_slot = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
@@ -235,16 +246,22 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
                 return self.respond(503, {'state': 'not_submitted', 'reason': 'bridge_busy',
                                           'effect_verified': False})
             try:
+                if expected_owner and not owner_matches(expected_owner):
+                    return self.respond(503, {'state': 'not_submitted', 'reason': 'pairing_changed',
+                                              'effect_verified': False})
                 if is_read:
                     if is_report:
-                        status, payload = readback(session_id, ids, history_vm_id, report=True)
+                        status, payload = readback(session_id, ids, history_vm_id, report=True, expected_owner=expected_owner)
                     else:
-                        status, payload = readback(session_id, ids, history_vm_id)
+                        status, payload = readback(session_id, ids, history_vm_id, expected_owner=expected_owner)
                 else:
                     if is_report:
                         status, payload = submit(message, socket_path, report=True)
                     else:
                         status, payload = submit(message, socket_path)
+                    if expected_owner and not owner_matches(expected_owner):
+                        return self.respond(502, {'state': 'unknown', 'reason': 'pairing_changed',
+                                                  'effect_verified': False})
                     ticket = issue_ticket(payload, history_signing_key, history_vm_id)
                     if ticket:
                         # First in the JSON preview; long reply text may be truncated by EDITH.
@@ -253,6 +270,10 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
                         ticket = issue_ticket(payload, report_signing_key, history_vm_id)
                         if ticket:
                             payload = {'report_ticket': ticket, 'report_path': report_path(payload['session_id']), **payload}
+                if expected_owner and not owner_matches(expected_owner):
+                    status, payload = 502, {'state': 'report_unavailable' if is_report and is_read else
+                                            'history_unavailable' if is_read else 'unknown',
+                                            'reason': 'pairing_changed', 'effect_verified': False}
             finally:
                 upstream_slot.release()
             self.respond(status, payload)
