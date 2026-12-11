@@ -25,7 +25,7 @@ def wait_boot():
         time.sleep(3)
     raise RuntimeError("emulator boot did not complete")
 
-def tree():
+def tree(packages=(PACKAGE,)):
     # uiautomator can report an idle/window failure with exit code zero.
     # Never reuse a previous dump, and retain the reason for every retry.
     reasons = []
@@ -38,7 +38,7 @@ def tree():
                                   check=True, timeout=35)
             raw = adb("exec-out", "cat", "/sdcard/optical-evidence.xml")
             root = ET.fromstring(raw)
-            if root.tag != "hierarchy" or not any(n.get("package") == PACKAGE for n in root.iter("node")):
+            if root.tag != "hierarchy" or not any(n.get("package") in packages for n in root.iter("node")):
                 raise ValueError("hierarchy missing app window")
             return raw, root
         except (subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
@@ -907,6 +907,61 @@ def check_prompter(root, size, out, case):
     finally:
         back_to_root(out, case, "prompter")
 
+def check_prompter_import(root, size, out, case):
+    # Temporary acceptance probe for #554. Real SAF picker, no mocked result,
+    # no persistence or device command. The fixture belongs to the emulator.
+    file_name = "EdithImport-" + case + ".txt"
+    body = "EDITH file import " + case
+    fixture = out / file_name
+    fixture.write_text(body, encoding="utf-8")
+    adb("shell", "mkdir", "-p", "/sdcard/Download")
+    adb("push", str(fixture), "/sdcard/Download/" + file_name)
+    adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+        "-d", "file:///sdcard/Download/" + file_name, check=False)
+    root = open_tool(root, size, "프롬프터")
+    try:
+        root = action(root, "원고함", size, direction=-1)
+        picker_packages = ("com.android.documentsui", "com.google.android.documentsui")
+        def picker_tree():
+            return tree(picker_packages)[1]
+        def picker_node(root, tokens):
+            nodes = [n for n in root.iter("node") if n.get("package") in picker_packages
+                     and any(n.get(k, "") in tokens for k in ("text", "content-desc"))
+                     and bounds(n)[2] > bounds(n)[0] and bounds(n)[3] > bounds(n)[1]]
+            return nodes[0] if nodes else None
+        node, _ = seek_exact_action(root, "텍스트 파일 가져오기", size)
+        tap_node(node)
+        picker = picker_tree()
+        # Prefer an already visible fixture (Recent or Downloads). Otherwise
+        # navigate the real system drawer to Downloads, not an injected URI.
+        item = picker_node(picker, (file_name,))
+        if item is None:
+            drawer = picker_node(picker, ("Show roots", "Open navigation drawer", "Show navigation drawer", "탐색창 열기", "루트 표시"))
+            assert drawer is not None, "SAF drawer not reachable"
+            tap_node(drawer)
+            picker = picker_tree()
+            downloads = picker_node(picker, ("Downloads", "다운로드"))
+            assert downloads is not None, "SAF Downloads root not reachable"
+            tap_node(downloads)
+            for _ in range(5):
+                picker = picker_tree()
+                item = picker_node(picker, (file_name,))
+                if item is not None:
+                    break
+                time.sleep(1)
+        assert item is not None, "SAF fixture not found: " + file_name
+        tap_node(item)
+        _, root = tree()
+        # A previously edited draft must retain the existing replacement gate.
+        if matching_nodes(root, "저장하지 않은 원고가 있습니다"):
+            root = action(root, "편집 내용 버리기", size)
+        _, root = seek_label(root, file_name[:-4], size, steps=22)
+        _, root = seek_label(root, body, size, steps=22)
+        save_check(out, case + "-prompter-import", tree()[0])
+        return {"actual_document_picker": True, "imported_title_and_body": True}
+    finally:
+        back_to_root(out, case, "prompter-import")
+
 def check_lyrics_input(root, size, out, case):
     # Real editor only: no notification grant, media session spoof or HUD write.
     root = open_tool(root, size, "음악 및 미디어 제어")
@@ -1039,6 +1094,7 @@ def main():
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
     p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
     p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
+    p.add_argument("--prompter-import", action="store_true", help="temporary real document-picker acceptance probe")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -1172,6 +1228,17 @@ def main():
                         checks.append(failure)
                         failures.append(failure)
                         print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                if a.prompter_import and index == 4:
+                    check = "prompter-import"
+                    try:
+                        _, root = tree()
+                        result = check_prompter_import(root, size, a.out, case)
+                        checks.append({"case": case, "check": check, "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                 if a.daily_tools and index == 4 and case == "dark-393dp":
                     for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
                                        ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
@@ -1216,6 +1283,7 @@ def main():
     expected_checks += 2 if a.caption_ux else 0
     expected_checks += 6 if a.optical_controls else 0
     expected_checks += 3 if a.lyrics_ux else 0
+    expected_checks += 3 if a.prompter_import else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 
