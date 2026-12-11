@@ -6,9 +6,14 @@ import hmac
 import json
 import os
 import socket
+import subprocess
+import sys
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+from history import issue_ticket, verify_ticket
 
 MAX_REQUEST = 8192
 # The official Linux SDK buffers a reply up to 1 MiB (linux/README.md: "Buffered
@@ -98,7 +103,34 @@ def submit(message, socket_path=SDK_SOCKET):
     return 202, dict(receipt, state='accepted_no_reply')
 
 
-def handler_for(token, socket_path=SDK_SOCKET):
+def readback(session_id, ids, vm_id):
+    # The already authorized local SDK account may run this read-only child.
+    # No privilege elevation or second registering control session. Its wall
+    # clock budget leaves margin for EDITH's existing 20-second HTTP read limit.
+    try:
+        env = dict(os.environ, EDITH_MUSE_HISTORY_VM_ID=vm_id)
+        env.pop('EDITH_MUSE_BRIDGE_TOKEN', None)
+        env.pop('EDITH_MUSE_HISTORY_SIGNING_KEY', None)
+        result = subprocess.run([sys.executable, str(Path(__file__).with_name('history.py'))],
+                                input=json.dumps({'session_id': session_id, 'ids': ids}),
+                                text=True, encoding='utf-8', stdout=subprocess.PIPE,
+                                stderr=subprocess.DEVNULL, timeout=17, check=True,
+                                env=env)
+        row = json.loads(result.stdout)
+        if row['status'] not in (200, 502) or not isinstance(row['payload'], dict):
+            raise ValueError('invalid result')
+        return row['status'], row['payload']
+    except (OSError, ValueError, KeyError, subprocess.SubprocessError):
+        return 502, {'state': 'history_unavailable', 'effect_verified': False}
+
+
+def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signing_key=None):
+    # The HTTP bearer is known to the phone. It must NEVER sign readback receipts.
+    if history_vm_id or history_signing_key:
+        if (not history_vm_id or not history_signing_key or history_signing_key == token
+                or not 32 <= len(history_signing_key) <= 256 or not history_signing_key.isascii()
+                or not all(33 <= ord(c) <= 126 for c in history_signing_key)):
+            raise ValueError('History requires an exact VM and a separate host-only signing key')
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(5)
@@ -117,7 +149,7 @@ def handler_for(token, socket_path=SDK_SOCKET):
             self.wfile.write(raw)
 
         def do_POST(self):
-            if self.path != '/muse/delegate':
+            if self.path not in ('/muse/delegate', '/muse/history'):
                 return self.respond(404, {'state': 'not_submitted'})
             supplied = self.headers.get_all('Authorization') or []
             if len(supplied) != 1 or not hmac.compare_digest(supplied[0].encode('utf-8'), ('Bearer ' + token).encode('utf-8')):
@@ -134,10 +166,25 @@ def handler_for(token, socket_path=SDK_SOCKET):
                 raw = self.rfile.read(length)
                 if len(raw) != length:
                     raise ValueError('incomplete body')
-                message = parse_request(raw)
+                if self.path == '/muse/history':
+                    if not history_vm_id:
+                        return self.respond(503, {'state': 'history_disabled', 'effect_verified': False})
+                    data = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
+                    if not isinstance(data, dict) or set(data) != {'ticket'}:
+                        raise ValueError('receipt required')
+                    session_id, ids = verify_ticket(data['ticket'], history_signing_key, history_vm_id)
+                else:
+                    message = parse_request(raw)
             except (OSError, ValueError, RecursionError):
                 return self.respond(400, {'state': 'not_submitted'})
-            status, payload = submit(message, socket_path)
+            if self.path == '/muse/history':
+                status, payload = readback(session_id, ids, history_vm_id)
+            else:
+                status, payload = submit(message, socket_path)
+                ticket = issue_ticket(payload, history_signing_key, history_vm_id)
+                if ticket:
+                    # First in the JSON preview; long reply text may be truncated by EDITH.
+                    payload = {'history_ticket': ticket, **payload}
             self.respond(status, payload)
     return Handler
 
@@ -147,7 +194,9 @@ def main():
     if not (32 <= len(token) <= 256 and token.isascii() and all(33 <= ord(c) <= 126 for c in token)):
         raise SystemExit('Set EDITH_MUSE_BRIDGE_TOKEN to a strong secret (32–256 printable ASCII characters).')
     # Never expose plaintext HTTP on a LAN. Existing approved TLS proxy is optional.
-    with HTTPServer(('127.0.0.1', 8789), handler_for(token)) as server:
+    with HTTPServer(('127.0.0.1', 8789), handler_for(
+            token, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
+            history_signing_key=os.environ.get('EDITH_MUSE_HISTORY_SIGNING_KEY'))) as server:
         server.serve_forever()
 
 
