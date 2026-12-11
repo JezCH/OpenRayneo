@@ -73,6 +73,15 @@ internal object KoreanRewriteLexicon {
     internal fun matchedIds(text: String, genre: Genre = Genre.GENERAL): List<String> =
         hits(text, genre).map { it.rule.id }
 
+    /** Upstream lexical_layer.restore first checks expressions absent from the
+     *  entire source. On the phone, surface candidates for review rather than
+     *  silently restoring sentences and risking a split/merge meaning change. */
+    internal fun introducedPriorityIds(source: String, edited: String, genre: Genre = Genre.GENERAL): Set<String> {
+        val before = hits(source, genre).map { it.rule.id }.toSet()
+        return hits(edited, genre).filter { it.rule.priority && it.rule.id !in before }
+            .map { it.rule.id }.toSet()
+    }
+
     fun hints(text: String, genre: Genre = Genre.GENERAL): String {
         val hits = hits(text, genre)
         if (hits.isEmpty()) return ""

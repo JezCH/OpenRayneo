@@ -2,7 +2,8 @@
 // Adapted from epoko77-ai/im-not-ai at 06e8c3d63007343b04bc2640420b551dce3d27c0:
 // quick-rules.md (A-8, C-8, D-1/D-2, E-7, G-1/G-2), metrics_v2.py,
 // verify_change_rate.py and verify_gates.py (P2/P5), lexical_layer.py, lexicon.json,
-// metrics.py and restore_modality.py (sentence splitting, similarity and alignment).
+// metrics.py and restore_modality.py (sentence splitting, similarity and alignment),
+// strip_injected_commas.py (C-11 review guard).
 /*
 MIT License
 
@@ -47,6 +48,31 @@ internal object KoreanProseRewrite {
     // Stricter than upstream's attribution heuristic for short user-selected drafts.
     private val quotes = Regex(""""[^"]+"|“[^”]+”|「[^」]+」|『[^』]+』""")
     private val whitespace = Regex("""\s+""")
+    // C-11 (strip_injected_commas.py): only flag edited sentences; preserve the
+    // author's original punctuation and direct quotations. The phone route
+    // asks for review rather than automatically deleting a possibly valid comma.
+    private val connectiveComma = Regex("""(고|며|지만|면서|는데|아서|어서|여서|해서|져서),(\s)""")
+    private val commaQuotes = Regex("""“[^”\n]*”|‘[^’\n]*’|"[^"\n]*"|「[^」\n]*」|『[^』\n]*』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9])""")
+    private val commaSentenceSplit = Regex("""(?<=[.!?…])\s+""")
+
+    internal fun addedConnectiveComma(source: String, edited: String): Boolean {
+        fun norm(text: String) = whitespace.replace(text.trim(), " ")
+        val original = commaSentenceSplit.split(source).map(::norm).toSet()
+        val spans = commaQuotes.findAll(edited).map { it.range }.toList()
+        var start = 0
+        for (boundary in commaSentenceSplit.findAll(edited)) {
+            val end = boundary.range.first
+            val piece = edited.substring(start, end)
+            if (norm(piece) !in original && connectiveComma.findAll(piece).any { match ->
+                    spans.none { start + match.range.first in it }
+                }) return true
+            start = boundary.range.last + 1
+        }
+        val piece = edited.substring(start)
+        return norm(piece) !in original && connectiveComma.findAll(piece).any { match ->
+            spans.none { start + match.range.first in it }
+        }
+    }
 
 
     fun lexicalHints(source: String): String = KoreanRewriteLexicon.hints(source)
@@ -206,7 +232,9 @@ internal object KoreanProseRewrite {
         val change = changeRate(source, edited)
         return when {
             change >= abort -> Verdict.REJECT
-            change >= warn || modality == Verdict.REVIEW -> Verdict.REVIEW
+            change >= warn || modality == Verdict.REVIEW ||
+                addedConnectiveComma(source, edited) ||
+                KoreanRewriteLexicon.introducedPriorityIds(source, edited).isNotEmpty() -> Verdict.REVIEW
             else -> Verdict.ACCEPT
         }
     }
