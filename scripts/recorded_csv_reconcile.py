@@ -2,6 +2,7 @@
 """Explicit local CSV/XLSX/PDF/tax XML reconciliation trial for an inert EDITH skill candidate."""
 import argparse
 import csv
+import hashlib
 import io
 import json
 import os
@@ -40,7 +41,8 @@ def pair(value):
 
 
 def validate_candidate(path, source_tool, file_ids):
-    obj = json.loads(local_bytes(path, 1_048_576))
+    raw = local_bytes(path, 1_048_576)
+    obj = json.loads(raw)
     if (not isinstance(obj, dict) or obj.get("schema_version") != 1
             or obj.get("source") != "microsoft-skill-recorder-plan"
             or obj.get("state") != "candidate" or obj.get("execution_allowed") is not False):
@@ -57,6 +59,7 @@ def validate_candidate(path, source_tool, file_ids):
     if (step.get("kind") != "calculation" or step.get("requested_tools") != [source_tool]
             or not isinstance(refs, list) or sorted(refs, key=str) != sorted(file_ids)):
         raise ReconcileError("Candidate does not match the explicitly selected reconciliation tool and files")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def minor_units(value, scale):
@@ -208,30 +211,103 @@ def compare(expected, actual, keys, amounts, scale):
             "missing": missing, "unexpected": unexpected, "changed": changed, "totals": totals}
 
 
+# A profile is configuration, not executable instructions or approval. Only these
+# typed fields may be reused. Every invocation still selects its inputs/output.
+PROFILE_OPTIONS = ("map_tool", "key", "amount", "scale", "expected_encoding",
+                   "actual_encoding", "expected_sheet", "actual_sheet", "expected_tax_xml")
+
+
+def read_profile(path):
+    return validate_profile(json.loads(local_bytes(path, 64 * 1024)))
+
+
+def validate_profile(obj):
+    if (not isinstance(obj, dict) or set(obj) != {"version", "candidate_sha256", "file_ids", "formats",
+                                                "template_sha256", "options"} or type(obj["version"]) is not int
+            or obj["version"] != 1):
+        raise ReconcileError("Invalid reconciliation profile")
+    options = obj["options"]
+    if not isinstance(options, dict) or set(options) != set(PROFILE_OPTIONS):
+        raise ReconcileError("Unknown or missing reconciliation profile options")
+    def string(v):
+        return isinstance(v, str) and 0 < len(v) <= 512 and not any(ord(c) < 32 for c in v)
+    def digest(v):
+        return isinstance(v, str) and re.fullmatch(r"[a-f0-9]{64}", v) is not None
+    if (not digest(obj["candidate_sha256"]) or (obj["template_sha256"] is not None and not digest(obj["template_sha256"]))
+            or not isinstance(obj["file_ids"], list) or len(obj["file_ids"]) != 2
+            or any(not string(x) for x in obj["file_ids"])
+            or not isinstance(obj["formats"], list) or len(obj["formats"]) != 2
+            or any(not string(x) for x in obj["formats"])
+            or obj["formats"][0] not in {"csv", "xlsx", "pdf", "tax_xml"}
+            or obj["formats"][1] not in {"csv", "xlsx"}
+            or not string(options["map_tool"])
+            or type(options["scale"]) is not int or options["scale"] not in range(5)
+            or type(options["expected_tax_xml"]) is not bool):
+        raise ReconcileError("Invalid reconciliation profile values")
+    for name in ("key", "amount"):
+        value = options[name]
+        if not isinstance(value, list) or not 1 <= len(value) <= 8 or any(not string(x) for x in value):
+            raise ReconcileError("Invalid profile column mapping")
+    for side in ("expected", "actual"):
+        if options[side + "_encoding"] not in ("utf-8-sig", "cp949"):
+            raise ReconcileError("Invalid profile encoding")
+        if options[side + "_sheet"] is not None and not string(options[side + "_sheet"]):
+            raise ReconcileError("Invalid profile sheet")
+    return obj
+
+
+def write_new_json(path, data):
+    with open(path.expanduser(), "x", encoding="utf-8",
+              opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+        json.dump(data, stream, ensure_ascii=False, indent=2)
+        stream.write("\n")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reconcile-candidate", required=True, type=Path)
-    p.add_argument("--map-tool", required=True, help="SOURCE=csv_reconcile or SOURCE=table_reconcile")
+    p.add_argument("--map-tool", help="SOURCE=csv_reconcile or SOURCE=table_reconcile")
     p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX/PDF path or selected tax XML source")
     p.add_argument("--actual", required=True, help="DECLARED_ID=local CSV/XLSX path")
-    p.add_argument("--key", action="append", required=True, help="Expected column=actual column")
-    p.add_argument("--amount", action="append", required=True, help="Expected column=actual column")
-    p.add_argument("--scale", type=int, choices=range(5), required=True, help="Minor-unit decimal places; KRW usually 0")
-    p.add_argument("--expected-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
-    p.add_argument("--actual-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
+    p.add_argument("--key", action="append", help="Expected column=actual column")
+    p.add_argument("--amount", action="append", help="Expected column=actual column")
+    p.add_argument("--scale", type=int, choices=range(5), help="Minor-unit decimal places; KRW usually 0")
+    p.add_argument("--expected-encoding", choices=["utf-8-sig", "cp949"])
+    p.add_argument("--actual-encoding", choices=["utf-8-sig", "cp949"])
     p.add_argument("--expected-sheet", help="Explicit worksheet name for expected .xlsx")
     p.add_argument("--actual-sheet", help="Explicit worksheet name for actual .xlsx")
-    p.add_argument("--expected-tax-xml", action="store_true", help="Explicit KEC tax XML file or directory, ordinary 0101 only")
+    p.add_argument("--expected-tax-xml", action="store_true", default=None, help="Explicit KEC tax XML file or directory, ordinary 0101 only")
     p.add_argument("--expected-pdf-template", type=Path, help="Explicit fixed-form JSON template for expected PDF")
+    p.add_argument("--save-profile", type=Path, help="Save mapping only after a matched local trial; no activation")
+    p.add_argument("--use-profile", type=Path, help="Reuse mapping with newly selected files and output")
     p.add_argument("--result-output", required=True, type=Path)
     a = p.parse_args(argv)
     try:
+        profile = None
+        if a.use_profile is not None:
+            if a.save_profile is not None or any(getattr(a, k) is not None for k in PROFILE_OPTIONS):
+                raise ReconcileError("Do not override a saved profile; run an explicit comparison to create a new one")
+            profile = read_profile(a.use_profile.expanduser())
+            for key, value in profile["options"].items():
+                setattr(a, key, value)
+        else:
+            if a.map_tool is None or not a.key or not a.amount or a.scale is None:
+                raise ReconcileError("Explicit tool, keys, amounts and scale are required without a profile")
+            a.expected_encoding = a.expected_encoding or "utf-8-sig"
+            a.actual_encoding = a.actual_encoding or "utf-8-sig"
+            a.expected_tax_xml = bool(a.expected_tax_xml)
+        if a.save_profile is not None:
+            dest = a.save_profile.expanduser()
+            if os.path.lexists(dest) or dest.resolve() == a.result_output.expanduser().resolve():
+                raise ReconcileError("Select a new profile path distinct from the result")
         source, target = pair(a.map_tool)
         if target not in {"csv_reconcile", "table_reconcile"}:
             raise ReconcileError("Only csv_reconcile and table_reconcile are supported")
         left_id, left_path = pair(a.expected)
         right_id, right_path = pair(a.actual)
-        validate_candidate(a.reconcile_candidate.expanduser(), source, [left_id, right_id])
+        candidate_hash = validate_candidate(a.reconcile_candidate.expanduser(), source, [left_id, right_id])
+        if profile is not None and (profile["candidate_sha256"] != candidate_hash or profile["file_ids"] != [left_id, right_id]):
+            raise ReconcileError("Profile candidate or ordered file bindings changed")
         keys, amounts = [pair(v) for v in a.key], [pair(v) for v in a.amount]
         if len(keys) > 8 or len(amounts) > 8:
             raise ReconcileError("At most eight key and eight amount columns")
@@ -265,6 +341,13 @@ def main(argv=None):
                 raise ReconcileError(f"{side}: Excel requires table_reconcile and an explicit sheet; no CSV encoding")
             if path.suffix.lower() in {".xls", ".xlsm", ".xlsb"}:
                 raise ReconcileError("Only .xlsx Excel files are supported")
+        formats = ["tax_xml" if xml_input else "pdf" if pdf_input else "xlsx" if a.expected_sheet is not None else "csv",
+                   "xlsx" if a.actual_sheet is not None else "csv"]
+        template_raw = (local_bytes(a.expected_pdf_template.expanduser(), 64 * 1024)
+                        if pdf_input else None)
+        template_hash = hashlib.sha256(template_raw).hexdigest() if template_raw is not None else None
+        if profile is not None and (profile["formats"] != formats or profile["template_sha256"] != template_hash):
+            raise ReconcileError("Profile input format or PDF template changed")
         tables = []
         for index, (path, sheet, encoding, side) in enumerate(inputs):
             columns = ([v[index] for v in keys], [v[index] for v in amounts])
@@ -281,7 +364,7 @@ def main(argv=None):
                 cols = columns[0] + columns[1]
                 try:
                     rows = extract_forms(local_bytes(path, MAX_BYTES),
-                                         local_bytes(a.expected_pdf_template.expanduser(), 64 * 1024), cols)
+                                         template_raw, cols)
                 except ValueError as error:
                     raise ReconcileError(str(error)) from None
                 tables.append(index_rows(iter([cols] + rows), *columns, a.scale, side))
@@ -310,11 +393,21 @@ def main(argv=None):
             for item in report["missing"] + report["changed"]:
                 item["expected_file"] = xml_names[item["expected_record"] - 2]
         # No input edits, external transmission, model call, or automatic activation.
-        with open(a.result_output.expanduser(), "x", encoding="utf-8",
-                  opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            json.dump(report, stream, ensure_ascii=False, indent=2)
-            stream.write("\n")
+        write_new_json(a.result_output, report)
         print("Local reconciliation: " + report["status"])
+        if a.save_profile is not None:
+            if report["status"] != "matched":
+                print("Profile not saved: comparison has differences")
+            else:
+                data = {"version": 1, "candidate_sha256": candidate_hash, "file_ids": [left_id, right_id],
+                        "formats": formats, "template_sha256": template_hash,
+                        "options": {k: getattr(a, k) for k in PROFILE_OPTIONS}}
+                try:
+                    write_new_json(a.save_profile, validate_profile(data))
+                except (OSError, ValueError):
+                    print("Comparison result saved; profile write failed")
+                    return 2
+                print("Local mapping profile saved; not an activated or verified skill")
         return 0 if report["status"] == "matched" else 1
     except ReconcileError as error:
         print("Reconciliation refused: " + str(error))
