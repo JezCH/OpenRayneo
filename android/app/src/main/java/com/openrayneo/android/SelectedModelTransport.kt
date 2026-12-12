@@ -122,6 +122,13 @@ internal object SelectedModelTransport : LlmPort {
                 .put("max_output_tokens", answerTokens)
         }
         val body = JSONObject().put("model", profile.model).put("stream", false).put("messages", messages)
+        // OpenRouter's free slug is not an upstream-provider restriction. Ask the router
+        // to refuse nonzero text/request/image prices and avoid its hidden provider retries.
+        // This does not prove the selected upstream's provenance or the account's billing state.
+        if (route.kind == FreeModelAdmission.Kind.FREE && route.provider == "openrouter")
+            body.put("provider", JSONObject().put("allow_fallbacks", false)
+                .put("max_price", JSONObject().put("prompt", 0).put("completion", 0)
+                    .put("request", 0).put("image", 0)))
         val answerBudget = route.answerBudget(answerTokens)
         // Only a parameter the registry has verified for this provider is written, and with the
         // exact amount that is reserved. An unverified provider gets a body identical to before.
