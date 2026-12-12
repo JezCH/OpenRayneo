@@ -133,14 +133,20 @@ internal class ConversationController(private val context: Context, private val 
             if (disposed) return
             if (state.running && !closing && !captureIncomplete && state.mode != ConversationMode.ENROLL) {
                 val now = android.os.SystemClock.elapsedRealtime()
-                val stalled = activeASR.entries.firstNotNullOfOrNull { (channel, round) ->
+                // A finishing round is no longer an audio input owner, but
+                // it still owns its terminal callback and the pending agent gate.
+                val stalled = rounds.entries.firstNotNullOfOrNull { (round, info) ->
+                    val watchdog = info.watchdog ?: return@firstNotNullOfOrNull null
                     val meter = round.timing() ?: return@firstNotNullOfOrNull null
-                    rounds[round]?.watchdog?.check(now, meter)?.let { channel to it }
+                    watchdog.check(now, meter)?.let { info.channel to it }
                 }
                 if (stalled != null) {
                     val (channel, fault) = stalled
-                    val reason = "채널 $channel: " + if (fault == LocalAsrProgressWatchdog.Fault.INITIALIZATION)
-                        "기기 ASR 초기화 완료 미확인" else "기기 ASR 입력 처리 진행 없음"
+                    val reason = "채널 $channel: " + when (fault) {
+                        LocalAsrProgressWatchdog.Fault.INITIALIZATION -> "기기 ASR 초기화 완료 미확인"
+                        LocalAsrProgressWatchdog.Fault.PROCESSING -> "기기 ASR 입력 처리 진행 없음"
+                        LocalAsrProgressWatchdog.Fault.FINALIZATION -> "기기 ASR 마지막 전사 완료 미확인"
+                    }
                     localAsrFault(reason)
                 }
             }
@@ -515,7 +521,14 @@ internal class ConversationController(private val context: Context, private val 
         saveRecord()
     }
     private fun finishRounds() {
-        activeASR.forEach { (channel, round) -> rounds[round]?.let { it.endFrame = inputThrough[channel] ?: it.baseFrame }; round.finish() }
+        val now = android.os.SystemClock.elapsedRealtime()
+        activeASR.forEach { (channel, round) ->
+            rounds[round]?.let {
+                it.endFrame = inputThrough[channel] ?: it.baseFrame
+                it.watchdog?.beginFinish(now)
+            }
+            round.finish()
+        }
         activeASR.clear()
     }
     fun nextRound(wakeId: String? = null) {
