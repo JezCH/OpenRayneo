@@ -25,6 +25,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -182,7 +185,17 @@ internal fun ModelSelectionScreen(model: AppModel) {
         var importRaw by remember(id) { mutableStateOf("") }
         var importNotice by remember(id) { mutableStateOf("") }
         var imported by remember(id) { mutableStateOf(false) }
-        fun closeEditor() { importRaw = ""; key = ""; editId = null }
+        var catalog by remember(id, candidate.url, candidate.key) { mutableStateOf<List<String>>(emptyList()) }
+        var catalogFilter by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
+        var catalogNotice by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
+        var catalogPage by remember(id, candidate.url, candidate.key, catalogFilter) { mutableIntStateOf(0) }
+        var catalogBusy by remember(id) { mutableStateOf(false) }
+        var catalogJob by remember(id) { mutableStateOf<Job?>(null) }
+        val catalogScope = rememberCoroutineScope()
+        fun closeEditor() {
+            catalogJob?.cancel()
+            importRaw = ""; key = ""; editId = null
+        }
         val labelError = when {
             candidate.label.isBlank() -> "표시 이름을 입력하세요."
             candidate.label.length > 60 -> "표시 이름은 60자 이내로 입력하세요."
@@ -217,7 +230,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     if (id != AiModelSelection.GPT && profiles.none { it.id == id }) {
                         ToolOutlinedButton(onClick = {
                             importOpen = !importOpen; importRaw = ""; importNotice = ""
-                        }, modifier = Modifier.fillMaxWidth()) {
+                        }, enabled = !catalogBusy, modifier = Modifier.fillMaxWidth()) {
                             Text(if (importOpen) "Lovely 연결 가져오기 닫기" else "LovelyRayNeoio 연결 JSON 가져오기")
                         }
                         if (importOpen) {
@@ -237,25 +250,25 @@ internal fun ModelSelectionScreen(model: AppModel) {
                                 } catch (_: Exception) {
                                     importNotice = "가져오기 실패 · 주소, 모델, 키, API 형식, 추가 인증 헤더를 확인하세요."
                                 }
-                            }, enabled = importRaw.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
+                            }, enabled = importRaw.isNotBlank() && !catalogBusy, modifier = Modifier.fillMaxWidth()) {
                                 Text("연결 초안으로 가져오기")
                             }
                         }
-                        if (importNotice.isNotBlank()) Note(importNotice)
                     }
+                    if (importNotice.isNotBlank()) Note(importNotice)
                     if (id != AiModelSelection.GPT) {
                         OpticalOutlinedField(label, { label = it }, "표시 이름",
                             modifier = Modifier.fillMaxWidth(), singleLine = true,
                             helperText = "최대 60자", errorText = labelError.takeIf { showErrors })
                         OpticalOutlinedField(url, {
-                            if (it.trim() != url.trim() && imported) {
+                            if (!catalogBusy && it.trim() != url.trim()) {
                                 key = ""
                                 effort = AiModelSelection.ReasoningEffort.DEFAULT
-                                importNotice = "주소 변경 · 가져온 키를 제거했습니다. 새 주소의 인증 정보를 직접 입력하세요."
+                                importNotice = "주소 변경 · 기존 키를 제거했습니다. 새 주소의 인증 정보를 직접 입력하세요."
                             }
-                            url = it
+                            if (!catalogBusy) url = it
                         }, "API 기본 서비스 주소",
-                            modifier = Modifier.fillMaxWidth(), singleLine = true,
+                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, autoCorrectEnabled = false),
                             errorText = urlError.takeIf { showErrors })
                     }
@@ -282,17 +295,70 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         if (reasoningError) OpticalStateLine("현재 연결은 저장된 추론 단계를 지원하지 않습니다. 기본값으로 변경하세요.", OpticalStatusTone.ERROR)
                         Note("높은 추론 단계는 응답 시간과 토큰 사용량이 늘 수 있습니다. 기존 출력 상한은 유지되며 긴 추론은 답변을 짧게 하거나 중단시킬 수 있습니다.")
                     }
-                    OpticalOutlinedField(key, { key = it }, "개인 API Key",
-                        modifier = Modifier.fillMaxWidth(), singleLine = true,
+                    OpticalOutlinedField(key, { if (!catalogBusy) key = it }, "개인 API Key",
+                        modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !catalogBusy,
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
                         visualTransformation = PasswordVisualTransformation(),
                         helperText = if (MobileModelEndpoint.isLocalAddress(candidate.url)) "인증 없는 휴대폰 로컬 서비스는 비워 둘 수 있습니다." else "원격 서비스는 API Key가 필요합니다.",
                         errorText = keyError.takeIf { showErrors })
+                    val catalogEndpoint = if (urlError == null && keyError == null)
+                        runCatching { ApiModelCatalog.endpoint(candidate.url, candidate.key) }.getOrNull() else null
+                    if (catalogEndpoint != null) {
+                        Text("목록 조회 주소: $catalogEndpoint", style = MaterialTheme.typography.bodySmall)
+                        Text("조회 시 이 주소로 API Key를 전송합니다. 질문·기록·추론 요청은 보내지 않습니다.", style = MaterialTheme.typography.bodySmall)
+                    }
+                    ToolOutlinedButton(onClick = {
+                        if (catalogBusy || editId != id || importOpen || !model.aiSwitchAllowed ||
+                            url.trim() != candidate.url || key.trim() != candidate.key) return@ToolOutlinedButton
+                        val address = candidate.url
+                        val token = candidate.key
+                        catalogBusy = true; catalog = emptyList(); catalogNotice = ""; catalogPage = 0
+                        catalogJob = catalogScope.launch {
+                            try {
+                                val ids = ApiModelCatalog.list(address, token)
+                                if (editId == id && url.trim() == address && key.trim() == token) {
+                                    catalog = ids
+                                    catalogNotice = if (ids.isEmpty()) "제공자가 반환한 모델이 없습니다."
+                                        else "모델 ${ids.size}개 조회 · 실제 추론 가능 여부는 별도 확인"
+                                }
+                            } catch (cancelled: CancellationException) {
+                                throw cancelled
+                            } catch (_: Exception) {
+                                if (editId == id && url.trim() == address && key.trim() == token)
+                                    catalogNotice = "목록 조회 실패 · 주소, 인증, GET /models 지원 여부를 확인하세요."
+                            } finally { catalogBusy = false }
+                        }
+                    }, enabled = model.aiSwitchAllowed && !catalogBusy && !importOpen && catalogEndpoint != null,
+                        modifier = Modifier.fillMaxWidth()) {
+                        Text(if (catalogBusy) "모델 목록 조회 중…" else "공급자 모델 목록 조회")
+                    }
+                    if (catalogNotice.isNotBlank()) Text(catalogNotice, style = MaterialTheme.typography.bodySmall)
+                    if (catalog.isNotEmpty()) {
+                        OpticalSearchField(catalogFilter, { catalogFilter = it }, "모델 ID 검색")
+                        val matching = catalog.filter { it.contains(catalogFilter.trim(), ignoreCase = true) }
+                        val pageCount = (matching.size + 29) / 30
+                        val page = catalogPage.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+                        matching.drop(page * 30).take(30).forEach { modelId ->
+                            OpticalCheckRow(checked = name.trim() == modelId, onCheckedChange = {
+                                if (it && !catalogBusy) {
+                                    name = modelId
+                                    effort = AiModelSelection.ReasoningEffort.DEFAULT
+                                }
+                            }) { Text(modelId) }
+                        }
+                        if (matching.isEmpty()) Text("검색 결과 없음", style = MaterialTheme.typography.bodySmall)
+                        if (pageCount > 1) Row(verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            ToolOutlinedButton(onClick = { catalogPage = page - 1 }, enabled = page > 0) { Text("이전") }
+                            Text("${page + 1}/$pageCount")
+                            ToolOutlinedButton(onClick = { catalogPage = page + 1 }, enabled = page + 1 < pageCount) { Text("다음") }
+                        }
+                    }
                     if (showErrors && !valid) OpticalStateLine("입력한 연결 정보를 확인하세요. 아직 저장하지 않았습니다.", OpticalStatusTone.ERROR)
                     Note("키는 휴대폰에 암호화 저장합니다. 원격 서비스는 HTTPS, 휴대폰 로컬 서버만 HTTP를 허용합니다. 저장 시 연결 테스트나 결제가 자동 실행되지는 않습니다.")
                 }
             },
-            confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed && !importOpen,
+            confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed && !importOpen && !catalogBusy,
                 onClick = {
                     if (!valid || (imported && !AiModelSelection.validModelId(candidate.model))) showErrors = true
                     else { pending = candidate; closeEditor() }

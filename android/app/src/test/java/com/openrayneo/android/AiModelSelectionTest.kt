@@ -139,4 +139,22 @@ class AiModelSelectionTest {
         assertTrue(runCatching { AiModelSelection.importLovelyConnection("""{"baseUrl":"a","baseUrl":"b"}""") }.isFailure)
         assertTrue(runCatching { AiModelSelection.importLovelyConnection(" ".repeat(65537)) }.isFailure)
     }
+
+    @Test fun providerCatalogUsesSameEndpointAndStrictModelIdentity() {
+        assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1", "key"))
+        assertEquals("https://example.test/v1/models", ApiModelCatalog.endpoint("https://example.test/v1/chat/completions/", "key"))
+        assertEquals("http://127.0.0.1:12345/v1/models", ApiModelCatalog.endpoint("http://127.0.0.1:12345/v1", ""))
+        for (bad in listOf("http://example.test/v1", "https://user@example.test/v1", "https://example.test/v1?q=x", "https://example.test/v1#x")) {
+            assertTrue(runCatching { ApiModelCatalog.endpoint(bad, "key") }.isFailure)
+        }
+        assertTrue(runCatching { ApiModelCatalog.endpoint("https://example.test/v1", "") }.isFailure)
+        val json = """{"data":[{"id":"model-b"},{"id":"model-a"},{"id":"model-b"},{"id":9},{"id":""},{"id":" model-c"},{"id":"model d"},{"id":"bad\u0000id"},{"id":"bad\u202Eid"},{"id":"model/A"}]}"""
+        assertEquals(listOf("model-b", "model-a", "model/A"), ApiModelCatalog.parse(json))
+        assertEquals(emptyList<String>(), ApiModelCatalog.parse("""{"data":[]}"""))
+        for (bad in listOf("""{"models":[]}""", """{"data":[],"data":[]}""", """{"data":[{"id":"a","id":"b"}]}""")) {
+            assertTrue(runCatching { ApiModelCatalog.parse(bad) }.isFailure)
+        }
+        val oversized = org.json.JSONArray((0..2000).map { JSONObject().put("id", "model-$it") })
+        assertTrue(runCatching { ApiModelCatalog.parse(JSONObject().put("data", oversized).toString()) }.isFailure)
+    }
 }
