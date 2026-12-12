@@ -219,18 +219,27 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         !state.conversation.summarizing && !state.translationActive && !state.wakeActive && !state.wakePending &&
         !state.phoneRunning && !state.computerRunning && !state.migration.busy &&
         !state.teleprompter.busy && state.teleprompter.active == null
-    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null) = attempt {
-        check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) {
-            "진행 중인 AI·기록·번역 작업을 종료한 뒤 모델을 바꾸세요. 기존 기록은 유지됩니다."
+    fun selectAiModel(id: String, profile: AiModelSelection.Profile? = null, modelIds: List<String>? = null,
+        expectedSettings: Pair<String, String> = AiModelSelection.settingsSnapshot(config)): Boolean {
+        var saved = false
+        attempt {
+            check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) {
+                "진행 중인 AI·기록·번역 작업을 종료한 뒤 모델을 바꾸세요. 기존 기록은 유지됩니다."
+            }
+            val current = settings.read()
+            check(AiModelSelection.settingsSnapshot(current) == expectedSettings) { "AI 설정이 변경되었습니다. 다시 열어 확인하세요." }
+            require(profile == null || profile.id == id)
+            val values = mutableMapOf(AiModelSelection.KEY to id)
+            if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(current, profile, modelIds)
+            val proposed = JSONObject(current.toString())
+            values.forEach { (k,v) -> proposed.put(k,v) }
+            require(id == AiModelSelection.LEGACY || AiModelSelection.direct(proposed) != null) {
+                "선택 모델 연결 정보가 준비되지 않았습니다"
+            }
+            commitConfig(values, expectedSettings)
+            saved = true
         }
-        val values = mutableMapOf(AiModelSelection.KEY to id)
-        if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(config, profile)
-        val proposed = JSONObject(config.toString())
-        values.forEach { (k,v) -> proposed.put(k,v) }
-        require(id == AiModelSelection.LEGACY || AiModelSelection.direct(proposed) != null) {
-            "선택 모델 연결 정보가 준비되지 않았습니다"
-        }
-        saveConfig(values)
+        return saved
     }
 
     fun connectSubscription() = subscriptionAction("ChatGPT 구독 인증", signingIn = true) {
@@ -1065,11 +1074,14 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         preferences.edit().putString("deviceName", deviceName).apply()
     }
 
-    fun saveConfig(values: Map<String, String>) = attempt {
+    fun saveConfig(values: Map<String, String>) = attempt { commitConfig(values) }
+
+    private fun commitConfig(values: Map<String, String>, expectedAiSettings: Pair<String, String>? = null) {
         check(!state.migration.busy || !values.containsKey("memoryAutoSummary") || !SummaryDispatchPolicy.autoEnabled(values.getValue("memoryAutoSummary"))) { "기록 이전 중에는 자동 요약을 켤 수 없습니다" }
         val baseline = settings.readStored()
         val stored = JSONObject(baseline.toString())
         val old = settings.effective(baseline)
+        check(expectedAiSettings == null || AiModelSelection.settingsSnapshot(old) == expectedAiSettings) { "AI 설정이 변경되었습니다. 다시 확인하세요." }
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)
         if (values.keys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") }) {
