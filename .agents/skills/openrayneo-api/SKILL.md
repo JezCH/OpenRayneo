@@ -62,6 +62,21 @@ JSON
 
 也可以 `--body /absolute/path/payload.json`。使用 JSON 序列化或带引号的 heredoc 保留中文、换行和特殊字符，不将正文插入可执行 shell 字符串。
 
+## EDITH 本地记录关系图（JSON Canvas）
+
+用户明确选择 1–20 个手机同步副本的 record UUID 后，可使用现有本机 Agent API 生成可被 Obsidian 打开的 JSON Canvas 1.0 文件。不需要 Obsidian CLI、付费同步、模型、其他服务器或网络权限。先确认用户选定记录和本地输出路径；不要自动全库导出，不要把命令输出或文件交给外部 AI。示例中的 UUID 和路径为占位符，必须替换为实际选择：
+
+```sh
+uv run python .agents/skills/openrayneo-api/scripts/record_canvas.py \
+  --record-id 00000000-0000-4000-8000-000000000001 \
+  --record-id 00000000-0000-4000-8000-000000000002 \
+  --out /private/local/selected-records.canvas
+```
+
+脚本逐个调用既有 `POST /v1/records/query`（只读、精确 recordId），生成记录版本及同一已记录 personId 的连线；仅 stable、非 mixed 且 identityBasis=manual/voiceprint 的片段可构成连线。不是事实、真实身份、人物关系或实时手机状态的证明。待处理／不完整记录没有身份连线；录入声纹记录被拒绝。连线标示片段数及一个原始 segmentId，可用原记录 ID/revision 回查。限制 40 个身份、120 条线，超限拒绝而非静默截断。默认没有正文、姓名、语音或标题；`--include-titles` 仅在用户明确允许后使用，标题仍是非可信资料。输出是含私人元数据的明文文件，0600 权限，拒绝覆盖；仅放到用户允许的私人路径，不自动同步、上传、写回或更新。快照间可能有版本差异，重读当前副本核实，不把旧 Canvas 当最新真相。外部 AI 读取前须按现有记忆同意与数据边界另行授权。
+
+格式依据：[JSON Canvas 1.0](https://github.com/obsidianmd/jsoncanvas/blob/d23f60b99a33ae194711658d0750dd1bf066eaaa/spec/1.0.md)（MIT）；按公开格式独立实现，不复制上游运行代码。此工具只扩展 Mac/PC 本机 skill，不修改 Android、自动检索或 HUD 路径。
+
 ## 会话与验证
 
 - 默认语音完整性、等待／提示／任务选择及通用回复由外部本机 Agent 负责，应用提供基础 ASR 和官方输入输出。助手页的“模型实验模式”需显式开启，接入 Agent 时保留默认模式。事件读取与回写目标规则见 [语音 Agent](references/api.md#外部-agent-语音事件)。

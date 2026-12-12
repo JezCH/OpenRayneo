@@ -16,13 +16,15 @@ package com.openrayneo.android
  *  - only a free, non-Chinese, verified model already configured by the user can be a failover
  *    target — no paid path exists here, and no credential is invented,
  *  - `cascade` (re-asking a dearer model after a weak answer) ships off and this class never
- *    performs it: a move happens only when the provider itself refused on quota,
- *  - one turn keeps one provider apart from that quota move.
+ *    performs it: a move happens only when the provider itself refused on quota or said the
+ *    selected model no longer exists, and neither case can cost money or repeat an effect,
+ *  - one turn keeps one provider apart from that move.
  *
  * What a decision deliberately records is failure: a cooled provider, an exhausted minute or day
- * budget, a retired or unverified entry, a blocked supply chain, another provider the user has
- * not configured. The reason is kept next to the choice so a later "why did it say that" has an
- * answer that is not a guess ([ModelRouter.recentDecisions]).
+ * budget, a bucket the app has already closed on a payment/auth/retired answer, a retired or
+ * unverified entry, a blocked supply chain, another provider the user has not configured. The
+ * reason is kept next to the choice so a later "why did it say that" has an answer that is not a
+ * guess ([ModelRouter.recentDecisions]).
  *
  * Patterns taken from a proven multi-provider router (LiteLLM "Retries, fallbacks and cooldowns";
  * OpenRouter "Limits" and "Model fallbacks" — both read 2026-12-02):
@@ -142,14 +144,26 @@ internal object ModelRouter {
     enum class Exclusion {
         OUTSIDE_FREE_LANE, CHINESE_BLOCKED, RETIRED, UNVERIFIED, NOT_FREE,
         LACKS_TOOLS, LACKS_JSON, NOT_CONFIGURED, COOLDOWN, REQUESTS_MINUTE, REQUESTS_DAY,
-        TOKENS_MINUTE, TOKENS_DAY
+        TOKENS_MINUTE, TOKENS_DAY,
+        /**
+         * The app already closed this bucket on an answer of its own: payment, auth, a retired
+         * model, an unreadable ledger. Offering it as the next attempt would spend the turn's one
+         * move on a refusal the app can predict before sending.
+         */
+        INELIGIBLE
     }
 
     data class Excluded(val label: String, val providerId: String?, val modelId: String?,
                         val reason: Exclusion, val detail: String = "")
 
-    /** PRIMARY is the user's own selection; QUOTA_FAILOVER means the turn moved to stay free. */
-    enum class Reason { PRIMARY, QUOTA_FAILOVER }
+    /** PRIMARY is the user's own selection; the other two keep the turn inside the free lane. */
+    enum class Reason {
+        PRIMARY,
+        /** The provider refused on quota, so the turn moved to stay free. */
+        QUOTA_FAILOVER,
+        /** The provider said this model is gone (404/410), so the next free model answered. */
+        MODEL_GONE
+    }
 
     data class Decision(
         val taskClass: TaskClass,
@@ -232,10 +246,16 @@ internal object ModelRouter {
     }
 
     /**
-     * The next attempt after the provider refused on quota (429, or this app's own free-budget
-     * guard). Returns null when there is nothing free left to try — the original refusal then
-     * stands, and it is never replaced by a paid path. A candidate whose provider is already
-     * cooling (the same 429 that just arrived, typically) is skipped and recorded.
+     * The next attempt after the selected model can no longer take this turn — the provider
+     * refused on quota (429, or this app's own free-budget guard), or said the model is gone
+     * (404/410). Returns null when there is nothing free left to try — the original refusal then
+     * stands, and it is never replaced by a paid path. A candidate whose bucket is already cooling
+     * or already closed (the same 429 that just arrived, a retired model) is skipped and recorded.
+     *
+     * A gone model is safe to replace: the provider answered that it does not serve it, so no
+     * answer, no charge and no effect happened on the attempt, and the next candidate is another
+     * free model the user already configured. Anything else — a refused payment or a rejected
+     * payload — still ends the turn with its own message instead of being masked by a move.
      */
     fun next(
         decision: Decision,
@@ -243,20 +263,21 @@ internal object ModelRouter {
         now: Long = System.currentTimeMillis(),
         port: RouterPort = active()
     ): Decision? {
-        if (!decision.quotaFailover || !refusal.quotaExhausted) return null
+        if (!decision.quotaFailover || !(refusal.quotaExhausted || refusal.modelGone)) return null
+        val reason = if (refusal.quotaExhausted) Reason.QUOTA_FAILOVER else Reason.MODEL_GONE
         var index = decision.ordinal + 1
         val skipped = mutableListOf<Excluded>()
         while (index < decision.candidates.size) {
             val candidate = decision.candidates[index]
-            val reason = budgetExclusion(port.quota(candidate.providerId, candidate.modelId),
+            val exclusion = budgetExclusion(port.quota(candidate.providerId, candidate.modelId),
                 decision.estimateTokens)
-            if (reason == null) {
-                val moved = decision.copy(ordinal = index, reason = Reason.QUOTA_FAILOVER,
+            if (exclusion == null) {
+                val moved = decision.copy(ordinal = index, reason = reason,
                     chosen = candidate, excluded = decision.excluded + skipped, at = now)
                 record(moved)
                 return moved
             }
-            skipped += Excluded(candidate.label, candidate.providerId, candidate.modelId, reason,
+            skipped += Excluded(candidate.label, candidate.providerId, candidate.modelId, exclusion,
                 "이번 요청에서 건너뜀")
             index++
         }
@@ -335,6 +356,10 @@ internal object ModelRouter {
     private fun budgetExclusion(quota: FreeModelAdmission.Quota?, estimateTokens: Int): Exclusion? {
         if (quota == null) return null
         if (quota.coolingRemainingMillis > 0) return Exclusion.COOLDOWN
+        // A bucket the app has already closed cannot take this attempt at all: a retired model,
+        // a payment or auth refusal, or a ledger that failed closed. Sending to it would return
+        // the same refusal after the move that a healthy candidate could have used.
+        if (quota.ineligible != null) return Exclusion.INELIGIBLE
         val limit = quota.limit
         if (limit.requestsPerMinute > 0 && quota.minuteRequests + 1 > limit.requestsPerMinute)
             return Exclusion.REQUESTS_MINUTE

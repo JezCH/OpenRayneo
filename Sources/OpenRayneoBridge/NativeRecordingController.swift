@@ -32,6 +32,8 @@ private struct NativeRecordingEntry: Codable {
     var origin: String?
     var recordingStartedAtMilliseconds: Int64?
     var recordingStartTimeSource: String?
+    // Optional for backward-compatible decoding of existing capture metadata.
+    var offlineIntegrityConflict: Bool? = nil
 }
 
 private struct NativeOfflineImportBatch {
@@ -39,6 +41,7 @@ private struct NativeOfflineImportBatch {
     let uuids: Set<String>
     let importedUUIDs: Set<String>
     var pendingUUIDs: Set<String>
+    var lastProgressAt = ProcessInfo.processInfo.systemUptime
 }
 
 private final class NativeRecordingCapture {
@@ -115,10 +118,55 @@ private final class NativeRecordingCapture {
         }
     }
 
+    // 240 raw bytes decode to 960 stereo PCM16 frames. Bound the
+    // expected length by the existing classic WAV writer's capacity.
+    static func supportedOfflineSize(_ size: Int) -> Bool {
+        size > 0 && size.isMultiple(of: 240) &&
+            size / 240 <= Int((UInt32.max - 36) / 3840)
+    }
+
+    private var requiresExactOfflineCoverage: Bool {
+        entry.origin == "offline_import" || entry.origin == "offline_sync" || entry.expectedBytes != nil
+    }
+
     func append(_ data: Data, offset: Int) throws {
+        guard offset >= 0, !data.isEmpty, data.count <= Int.max - offset else {
+            throw BridgeError(status: 409, message: "Invalid native recording byte range")
+        }
         let end = offset + data.count
         let alreadyCovered = entry.ranges.contains { $0.offset <= offset && $0.end >= end }
-        if entry.finalized && alreadyCovered { return }
+        if requiresExactOfflineCoverage {
+            guard entry.offlineIntegrityConflict != true else {
+                throw BridgeError(status: 409, message: "Offline recording has an unresolved byte conflict")
+            }
+            guard let expected = entry.expectedBytes, Self.supportedOfflineSize(expected), end <= expected else {
+                throw BridgeError(status: 409, message: "Offline audio range exceeds or lacks a verified expected length")
+            }
+            // Compare each overlap before touching the original file. Duplicate
+            // packets may be replayed, but differing bytes are not interchangeable.
+            if source == nil { source = try FileHandle(forUpdating: URL(fileURLWithPath: entry.rawPath)) }
+            guard let source else { throw BridgeError(status: 503, message: "Offline audio file unavailable") }
+            for range in entry.ranges {
+                let start = max(offset, range.offset), stop = min(end, range.end)
+                guard start < stop else { continue }
+                try source.seek(toOffset: UInt64(start))
+                guard let stored = try source.read(upToCount: stop - start),
+                      stored == Data(data.dropFirst(start - offset).prefix(stop - start)) else {
+                    entry.offlineIntegrityConflict = true
+                    entry.error = "Offline recording contains conflicting bytes; original preserved"
+                    try save(force: true)
+                    throw BridgeError(status: 409, message: "Offline audio overlap differs from saved data")
+                }
+            }
+            if alreadyCovered {
+                // The completion marker may have preceded the final missing bytes.
+                if entry.completed && !entry.finalized { try finishIfCovered() }
+                return
+            }
+            guard !entry.finalized else {
+                throw BridgeError(status: 409, message: "Completed offline recording is not extended automatically")
+            }
+        } else if entry.finalized && alreadyCovered { return }
         let restart = entry.finalized
         try openAudio(rebuild: restart)
         guard let source else { return }
@@ -133,6 +181,9 @@ private final class NativeRecordingCapture {
             } else { merged.append(range) }
         }
         entry.ranges = merged
+        if requiresExactOfflineCoverage {
+            entry.receivedBytes = merged.reduce(0) { $0 + $1.length }
+        }
         if let end = merged.last?.end, !entry.finalized {
             let position = Double(end / 240) * 0.02
             alignTimeline(seconds: max(elapsed(), position), source: "audio_offset_and_host_clock")
@@ -148,27 +199,68 @@ private final class NativeRecordingCapture {
         while decodedOffset + 240 <= first.end {
             try source.seek(toOffset: UInt64(decodedOffset))
             guard let packet = try source.read(upToCount: 240), packet.count == 240 else { break }
-            try wav.append(decoder.decode(packet)); decodedOffset += 240
+            do {
+                let pcm = try decoder.decode(packet)
+                if requiresExactOfflineCoverage && pcm.frameLength != 960 {
+                    throw BridgeError(status: 409, message: "Unexpected offline Opus packet duration")
+                }
+                try wav.append(pcm); decodedOffset += 240
+            } catch {
+                // A decoder or writer may have advanced before throwing. Never
+                // certify a retried append in the same decoder/WAV session.
+                if requiresExactOfflineCoverage {
+                    entry.offlineIntegrityConflict = true
+                    entry.error = "Offline decoding or WAV write failed; raw audio preserved"
+                    try save(force: true)
+                }
+                throw error
+            }
         }
         entry.seconds = Double(decodedOffset / 240) * 0.02
     }
 
     func finishIfCovered() throws {
+        // Preserve the existing live path when no offline length was reported.
+        // Offline transfers, including a selected live-tail sync, must have an
+        // exact positive aligned length and no unresolved overlap conflict.
         guard entry.completed, entry.ranges.count == 1, let first = entry.ranges.first,
               first.offset == 0, first.end > 0, first.end % 240 == 0,
-              entry.expectedBytes.map({ first.end >= $0 }) ?? true else {
+              !requiresExactOfflineCoverage ||
+                (entry.offlineIntegrityConflict != true && entry.expectedBytes == first.end &&
+                 Self.supportedOfflineSize(first.end)) else {
             entry.state = "waitingForData"; try save(force: true); return
         }
         if !entry.finalized {
-            try openAudio(); try drain(); try wav?.finish()
+            try openAudio(rebuild: wav?.finalized == true); try drain()
+            guard decodedOffset == first.end, let wav else {
+                entry.state = "waitingForData"; try save(force: true); return
+            }
+            if requiresExactOfflineCoverage {
+                let expectedWavBytes = UInt64(first.end / 240) * 3840 + 44
+                guard wav.status["bytes"] as? UInt64 == expectedWavBytes else {
+                    entry.offlineIntegrityConflict = true
+                    entry.error = "Decoded WAV size differs from expected PCM coverage"
+                    try save(force: true)
+                    throw BridgeError(status: 409, message: "Offline WAV length mismatch")
+                }
+            }
+            try wav.finish()
             entry.finalized = true
         }
         entry.state = "completed"; entry.error = nil
-        try save(force: true)
+        do { try save(force: true) }
+        catch {
+            // A finished WAV alone is not a durable completed-record receipt.
+            entry.finalized = false; entry.state = "waitingForData"
+            throw error
+        }
     }
 
     func export() throws {
         if entry.finalized { return }
+        if requiresExactOfflineCoverage && entry.offlineIntegrityConflict == true {
+            throw BridgeError(status: 409, message: "Offline recording requires conflict recovery; raw audio preserved")
+        }
         try openAudio(); try drain()
         if entry.completed { try finishIfCovered() }
         try save(force: true)
@@ -291,20 +383,58 @@ final class NativeRecordingController {
                 guard offlineImportBatch?.pendingUUIDs.isEmpty != false else { throw BridgeError(status: 409, message: "请等待当前整批离线导入完成。") }
             }
             let ids = body["uuids"] as? [String] ?? []
-            let snapshot = try queryOfflineItems()
+            let generation = transport.currentConnectionGeneration
+            let recorder = try readCurrentStatus()
+            guard recorder["action"] as? Int == 2, recorder["state"] as? Int == 3 else {
+                throw BridgeError(status: 409, message: "Confirm that the glasses recorder is idle before synchronization")
+            }
+            let snapshot = try validatedOfflineSnapshot(queryOfflineItems())
             let items = snapshot.filter { ids.contains($0["uuid"] as? String ?? "") }
-            guard !items.isEmpty else { throw BridgeError(status: 400, message: "Select offline recordings to synchronize") }
+            guard !ids.isEmpty, Set(ids).count == ids.count, items.count == ids.count else {
+                throw BridgeError(status: 400, message: "Select recordings from the current offline list")
+            }
             try queue.sync {
+                guard activeUUID == nil, offlineImportBatch?.pendingUUIDs.isEmpty != false,
+                      !captures.values.contains(where: { $0.entry.state == "syncing" }) else {
+                    throw BridgeError(status: 409, message: "Wait for the active recording or transfer")
+                }
+                // Validate the whole selection before preparing any writer.
                 for item in items {
-                    guard let id = item["uuid"] as? String else { continue }
-                    let current = try capture(uuid: id, sid: nil, mode: requestedMode)
-                    if current.entry.origin == nil { current.entry.origin = "offline_sync" }
-                    current.entry.expectedBytes = item["offlineSize"] as? Int
-                    current.entry.state = "syncing"; try current.save(force: true)
-                    selectedUUID = id
+                    guard let id = item["uuid"] as? String,
+                          let size = item["offlineSize"] as? Int, NativeRecordingCapture.supportedOfflineSize(size),
+                          captures[id]?.entry.finalized != true,
+                          captures[id]?.entry.offlineIntegrityConflict != true,
+                          captures[id]?.entry.ranges.allSatisfy({ $0.end <= size }) != false else {
+                        throw BridgeError(status: 409, message: "Recording has no aligned length, is already saved, or needs conflict recovery")
+                    }
+                }
+                var prepared: Set<String> = []
+                do {
+                    for item in items {
+                        guard let id = item["uuid"] as? String else { continue }
+                        let current = try capture(uuid: id, sid: nil, mode: requestedMode)
+                        if current.entry.origin == nil { current.entry.origin = "offline_sync" }
+                        current.entry.expectedBytes = item["offlineSize"] as? Int
+                        current.entry.state = "syncing"; prepared.insert(id)
+                        try current.save(force: true)
+                        selectedUUID = id
+                    }
+                    guard transport.isConnected, transport.currentConnectionGeneration == generation,
+                          activeUUID == nil else {
+                        throw BridgeError(status: 409, message: "Connection or recording changed during synchronization preparation")
+                    }
+                    offlineImportBatch = NativeOfflineImportBatch(generation: generation, uuids: prepared,
+                        importedUUIDs: [], pendingUUIDs: prepared)
+                    try send(type: 12, body: ["action": 2, "items": items, "total_items": items.count, "deleteOther": false])
+                } catch {
+                    for id in prepared where captures[id]?.entry.state == "syncing" {
+                        captures[id]?.entry.state = "interrupted"
+                        try? captures[id]?.save(force: true)
+                    }
+                    offlineImportBatch = nil
+                    throw error
                 }
             }
-            try send(type: 12, body: ["action": 2, "items": items, "total_items": items.count, "deleteOther": false])
         case "/v1/native-recording/delete-offline":
             let ids = body["uuids"] as? [String] ?? []
             let snapshot = try queryOfflineItems()
@@ -358,6 +488,17 @@ final class NativeRecordingController {
         return items
     }
 
+    private func validatedOfflineSnapshot(_ items: [[String: Any]]) throws -> [[String: Any]] {
+        var ids = Set<String>()
+        for item in items {
+            guard let id = item["uuid"] as? String, !id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  ids.insert(id).inserted else {
+                throw BridgeError(status: 409, message: "Invalid or duplicate offline recording identity")
+            }
+        }
+        return items
+    }
+
     private var hasUnfinishedLiveTail: Bool {
         captures.values.contains {
             !$0.entry.completed && $0.entry.origin != "offline_import" && $0.entry.origin != "offline_sync" &&
@@ -367,10 +508,11 @@ final class NativeRecordingController {
 
     private func importUnmatchedRecordings() throws {
         let generation = transport.currentConnectionGeneration
-        guard try readCurrentStatus()["state"] as? Int == 3 else {
+        let recorder = try readCurrentStatus()
+        guard recorder["action"] as? Int == 2, recorder["state"] as? Int == 3 else {
             throw BridgeError(status: 409, message: "请先停止眼镜录音，再导入离线记录。")
         }
-        let snapshot = try queryOfflineItems()
+        let snapshot = try validatedOfflineSnapshot(queryOfflineItems())
         let total = try queue.sync { () throws -> Int in
             guard activeUUID == nil, !hasUnfinishedLiveTail,
                   offlineImportBatch?.pendingUUIDs.isEmpty != false,
@@ -390,12 +532,14 @@ final class NativeRecordingController {
                 return captures[id]?.entry.finalized != true || captures[id]?.entry.completed != true
             }
             for item in candidates {
-                guard let size = item["offlineSize"] as? Int, size > 0 else {
+                guard let size = item["offlineSize"] as? Int, NativeRecordingCapture.supportedOfflineSize(size) else {
                     throw BridgeError(status: 409, message: "眼镜未返回可核对的离线录音字节数，暂不发起整批导入。")
                 }
                 if let id = item["uuid"] as? String, let target = captures[id],
+                   target.entry.offlineIntegrityConflict == true ||
+                   target.entry.ranges.contains(where: { $0.end > size }) ||
                    !FileManager.default.fileExists(atPath: target.entry.rawPath) {
-                    throw BridgeError(status: 409, message: "本地录音 \(id) 的原始文件缺失，请先恢复该文件。")
+                    throw BridgeError(status: 409, message: "本地录音 \(id) 的原始文件缺失或范围冲突，请先恢复该文件。")
                 }
             }
             var ids: Set<String> = []
@@ -440,7 +584,7 @@ final class NativeRecordingController {
 
     private func interruptOfflineImport() {
         guard let batch = offlineImportBatch, !batch.pendingUUIDs.isEmpty else { return }
-        for id in batch.pendingUUIDs where captures[id]?.entry.state == "syncing" {
+        for id in batch.pendingUUIDs where ["syncing", "waitingForData"].contains(captures[id]?.entry.state ?? "") {
             captures[id]?.entry.state = "interrupted"
             try? captures[id]?.save(force: true)
         }
@@ -448,13 +592,18 @@ final class NativeRecordingController {
     }
 
     private func reconcileImportConnection() {
-        guard let batch = offlineImportBatch, !batch.pendingUUIDs.isEmpty,
-              !transport.isConnected || batch.generation != transport.currentConnectionGeneration else { return }
+        guard let batch = offlineImportBatch, !batch.pendingUUIDs.isEmpty else { return }
+        let disconnected = !transport.isConnected || batch.generation != transport.currentConnectionGeneration
+        let timedOut = ProcessInfo.processInfo.systemUptime - batch.lastProgressAt >= 120
+        guard disconnected || timedOut else { return }
         interruptOfflineImport()
-        error = "离线导入连接已中断，本地已收音频保留；重新连接后可查询并同步未完成记录。"
+        error = disconnected ? "离线导入连接已中断，本地已收音频保留；重新连接后可查询并同步未完成记录。"
+            : "离线传输 120 秒无新数据，已保留本地范围；重新查询后可明确重试。"
     }
 
-    private func updateOfflineImport(_ capture: NativeRecordingCapture) {
+    private func updateOfflineImport(_ capture: NativeRecordingCapture, progressed: Bool) {
+        guard offlineImportBatch?.pendingUUIDs.contains(capture.entry.uuid) == true else { return }
+        if progressed { offlineImportBatch?.lastProgressAt = ProcessInfo.processInfo.systemUptime }
         if capture.entry.completed && capture.entry.finalized {
             offlineImportBatch?.pendingUUIDs.remove(capture.entry.uuid)
         }
@@ -511,22 +660,48 @@ final class NativeRecordingController {
         guard let json = message.json else { return }
         do {
             if type == 12, let items = json["items"] as? [[String: Any]] { offlineItems = items }
-            let id = json["uuid"] as? String ?? activeUUID
+            let suppliedID = (json["uuid"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            // The user may start a native recording on the glasses during
+            // an import. Retire the local batch without stopping the peer.
+            if offlineImportBatch?.pendingUUIDs.isEmpty == false {
+                let action = json["action"] as? Int
+                let code = json["code"] as? Int
+                let newStart = type == 1 && (action == 1 || action == 2) && (code == nil || code == 1)
+                let occupied = type == 5 && action == 2 && [1, 2].contains(json["state"] as? Int ?? 0)
+                if newStart || occupied {
+                    interruptOfflineImport()
+                    error = "眼镜已开始或恢复录音，离线传输已暂停；本地范围保留。"
+                }
+            }
+            // During an explicit offline transfer, accept only prepared UUIDs.
+            // Once it retires, known offline UUIDs do not resume by themselves.
+            if type == 3 || type == 6 {
+                if let batch = offlineImportBatch, !batch.pendingUUIDs.isEmpty {
+                    guard let suppliedID, batch.pendingUUIDs.contains(suppliedID) else { return }
+                } else if let suppliedID, let existing = captures[suppliedID]?.entry,
+                          existing.origin == "offline_import" || existing.origin == "offline_sync" ||
+                          existing.expectedBytes != nil {
+                    return
+                }
+            }
+            let id = suppliedID ?? activeUUID
             if type == 3, let id, let data = message.audioData, let offset = json["offset"] as? Int, offset >= 0 {
                 let target = try capture(uuid: id, sid: json["sid"] as? String, mode: json["mode"] as? Int ?? requestedMode)
                 if !target.entry.finalized, activeUUID != id && (offlineImportBatch?.uuids.contains(id) == true || target.entry.origin == "offline_import") {
                     target.entry.state = "syncing"
                 }
+                let previousCoverage = target.entry.receivedBytes
                 try target.append(data, offset: offset)
-                updateOfflineImport(target)
+                updateOfflineImport(target, progressed: target.entry.receivedBytes > previousCoverage)
                 if selectedUUID == nil { selectedUUID = id }
                 return
             }
             if type == 6, let id {
                 let target = try capture(uuid: id, sid: json["sid"] as? String, mode: requestedMode)
                 if json["completed"] as? Bool == true {
+                    let firstCompletion = !target.entry.completed
                     target.entry.completed = true; try target.finishIfCovered()
-                    updateOfflineImport(target)
+                    updateOfflineImport(target, progressed: firstCompletion)
                     if activeUUID == id { activeUUID = nil }
                 }
             }

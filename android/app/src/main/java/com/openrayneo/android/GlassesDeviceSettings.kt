@@ -12,7 +12,47 @@ internal data class DeviceSettingsState(val status: JSONObject = JSONObject(), v
      * surface that already holds its own facts is not held back by that read (A01). */
     val mutating: Boolean = false, val notice: String = "안경 연결 후 설정 읽기",
     val readback: DeviceReadback = DeviceReadback.NONE,
-    val initialization: DeviceInitialization = DeviceInitialization())
+    val initialization: DeviceInitialization = DeviceInitialization(),
+    val offlineRecordings: NativeOfflineRecordingList? = null,
+    val offlineRecordingNotice: String = "목록 미조회",
+    val offlineImportBusy: Boolean = false,
+    val offlineImportNotice: String = "",
+    val nativeLive: NativeLiveRecorderView = NativeLiveRecorderView())
+
+/** Stock syncList is a read-only inventory, not a completed import manifest.
+ * Never treat omitted items as empty; retain unknown lengths as unknown. */
+internal data class NativeOfflineRecording(val uuid: String, val reportedBytes: Long?)
+internal data class NativeOfflineRecordingList(val items: List<NativeOfflineRecording>, val reportedTotal: Int?) {
+    companion object {
+        private fun nonnegativeLong(value: Any?): Long? = when (value) {
+            is Int -> value.toLong().takeIf { it >= 0 }
+            is Long -> value.takeIf { it >= 0 }
+            // JSON integers are Int/Long in Android. Do not coerce strings,
+            // floating-point values, or large exponent notation into offsets.
+            else -> null
+        }
+        fun parse(type: Int, body: JSONObject): NativeOfflineRecordingList? {
+            if (type != 12) return null
+            if (body.has("action") && nonnegativeLong(body.opt("action")) != 2L) return null
+            val array = body.optJSONArray("items") ?: return null
+            val total = if (body.has("total_items")) {
+                val n = nonnegativeLong(body.opt("total_items")) ?: return null
+                if (n != array.length().toLong()) return null
+                n.toInt()
+            } else null
+            val seen = HashSet<String>()
+            val result = ArrayList<NativeOfflineRecording>(array.length())
+            for (index in 0 until array.length()) {
+                val item = array.optJSONObject(index) ?: return null
+                val id = (item.opt("uuid") as? String)?.takeIf { it.isNotBlank() } ?: return null
+                if (!seen.add(id)) return null
+                val size = nonnegativeLong(item.opt("offlineSize"))?.takeIf { it > 0 }
+                result.add(NativeOfflineRecording(id, size))
+            }
+            return NativeOfflineRecordingList(result, total)
+        }
+    }
+}
 internal fun JSONObject.deviceInt(key: String): Int? = (opt(key) as? Number)?.toInt()
 internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = opt(key)) {
     is Boolean -> value
@@ -36,7 +76,11 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
-    private var closed = false
+    // Read-only re-asks tied to one explicit stock start wait, not to the connection.
+    private var startWaitReads = 0
+    private val recorderDemand = RecorderReadbackDemand()
+    @Volatile private var offlineInventoryRevision = 0L
+    @Volatile private var closed = false
     /** Two independent, correlated business replies from this connection.
      * A rejected or timed-out read does not make the transport disconnect,
      * and a successful socket write does not become device-readback success. */
@@ -55,9 +99,11 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 if (initialize) readLauncherSnapshot(4, "request_general_settings", "generalSettings",
                     prefer = { it.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null })
                 else readSettingsForVoice()
-            }.getOrNull()
-            report(InitializationFact.SETTINGS,
-                if (settings?.length()?.let { it > 0 } == true) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
+            }
+            // A read that failed (timeout, rejected write, missing link) is not the same evidence as
+            // a reply that arrived without the fact: the ledger's own vocabulary keeps them apart so
+            // a diagnosis can tell "안경이 답하지 않았다" from "답에 그 값이 없었다".
+            report(InitializationFact.SETTINGS, outcomeOf(settings) { it != null && it.length() > 0 }, epoch)
             // Query only: never start, stop, resume, import, or delete the
             // device's native recording. Firmware 0x09 type 1 is read-only.
             // observeRecorder receives the actual reports in arrival order on
@@ -65,18 +111,21 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             // query result when the remaining initialization finishes.
             val recorder = runCatching {
                 requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
-                    type == 5 && body.optInt("action", -1) == 2 &&
-                        NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+                    NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
                 }
-            }.getOrNull()?.let { NativeRecorderState.from(it.deviceInt("state")) }?.takeIf { it.confirmed }
-            report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
-            val battery = (status?.opt("battery") as? Number)?.toDouble()
-            val brightness = (status?.opt("brightness") as? Number)?.toDouble()
+            }
+            report(InitializationFact.RECORDER,
+                outcomeOf(recorder) { row -> row != null &&
+                    NativeRecorderState.fromReport(5, row.opt("action"), row.opt("state")).confirmed },
+                epoch)
+            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }
+            val reported = status.getOrNull()
+            val battery = (reported?.opt("battery") as? Number)?.toDouble()
+            val brightness = (reported?.opt("brightness") as? Number)?.toDouble()
             val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
                 brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
-            report(InitializationFact.STATUS, if (meaningfulStatus) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            val readback = DeviceReadback.from(meaningfulStatus, settings?.length()?.let { it > 0 } == true)
+            report(InitializationFact.STATUS, outcomeOf(status) { meaningfulStatus }, epoch)
+            val readback = DeviceReadback.from(meaningfulStatus, settings.getOrNull()?.length()?.let { it > 0 } == true)
             // Clock sync is a documented send-only command, not an ACK or
             // evidence that firmware applied the clock. No account or pairing writes.
             val clock = if (initialize) runCatching {
@@ -91,9 +140,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 requests.request(0x09, 1, null) { type, body ->
                     type == 1 && body.opt("OsVersion") is String && body.optString("OsVersion").isNotBlank()
                 }?.optString("OsVersion")?.takeIf { it.length in 1..128 }
-            }.getOrNull()
-            report(InitializationFact.FIRMWARE, if (version != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            Triple(readback, clock, version)
+            }
+            report(InitializationFact.FIRMWARE, outcomeOf(version) { it != null }, epoch)
+            Triple(readback, clock, version.getOrNull())
         }) { result ->
             if (!closed && token == revision && epoch == connectionEpoch) {
                 val actual = result.getOrNull()
@@ -111,54 +160,196 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
 
-    /** Ask once more, read-only, while the glasses' own recorder state is unread.
+    /**
+     * Ask once more, read-only, while the glasses' own recorder state is unread.
      * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
     fun refreshRecorderIfUnconfirmed() {
         if (closed || recorderReadbackScheduled) return
-        val delay = RecorderReadbackPolicy.nextDelayMs(state.initialization.recorder, recorderAttempts) ?: return
+        val observed = if (recorderDemand.pending) NativeRecorderState.UNKNOWN else state.initialization.recorder
+        val delay = RecorderReadbackPolicy.nextDelayMs(observed, recorderAttempts) ?: return
         recorderReadbackScheduled = true
         val epoch = connectionEpoch
         main.postDelayed({
             if (closed || epoch != connectionEpoch) return@postDelayed
-            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            if (state.initialization.recorder.confirmed && !recorderDemand.pending) {
+                recorderReadbackScheduled = false; return@postDelayed
+            }
             recorderAttempts++
-            runCatching { queryRecorderState(epoch) }.onFailure {
+            val ticket = recorderDemand.revision
+            runCatching { queryRecorderState(epoch, ticket) }.onFailure {
                 recorderReadbackScheduled = false
                 refreshRecorderIfUnconfirmed()
             }
         }, delay)
     }
 
+    /** A read's result as the ledger records it: a failed read is not a reply that lacked the fact. */
+    private inline fun <T> outcomeOf(read: Result<T>, reported: (T) -> Boolean): FactOutcome = when {
+        read.isFailure -> FactOutcome.FAILED
+        reported(read.getOrThrow()) -> FactOutcome.REPORTED
+        else -> FactOutcome.ABSENT
+    }
+
+    /**
+     * While the user's own stock start is waiting, ask once more inside a budget that belongs to
+     * that wait — the automatic sequence ended for this connection, but the user's request is a
+     * new, bounded reason to read again, and the device's own report is the only evidence that
+     * can let it proceed. [active] is the wait itself, so ending it returns the budget and this
+     * can never become a background poll.
+     */
+    fun rereadRecorderForStartWait(active: Boolean) {
+        if (closed) return
+        if (!active) { startWaitReads = 0; return }
+        if (state.initialization.recorder.confirmed || recorderReadbackScheduled) return
+        val delay = RecorderReadbackPolicy.startWaitDelayMs(startWaitReads) ?: return
+        startWaitReads++
+        recorderReadbackScheduled = true
+        val epoch = connectionEpoch
+        main.postDelayed({
+            if (closed || epoch != connectionEpoch) return@postDelayed
+            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            val ticket = recorderDemand.revision
+            runCatching { queryRecorderState(epoch, ticket) }.onFailure {
+                recorderReadbackScheduled = false
+            }
+        }, delay)
+    }
+
+    /** True while a read this connection scheduled is still unanswered. Read-only view. */
+    val recorderReadScheduled: Boolean get() = recorderReadbackScheduled
+
     /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
-    private fun queryRecorderState(epoch: Long) {
+    private fun queryRecorderState(epoch: Long, ticket: Long) {
         requests.perform({
             requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
-                type == 5 && body.optInt("action", -1) == 2 &&
-                    NativeRecorderState.from(body.deviceInt("state")) != NativeRecorderState.UNKNOWN
+                NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
             }
-        }) {
+        }) { result ->
             if (!closed && epoch == connectionEpoch) {
                 recorderReadbackScheduled = false
-                // GlassesRequests.receive invokes observeRecorder before matching a reply.
-                // A completion may arrive after a newer recorder report: never reapply it.
+                // Do not reapply query results over the observational cache.
+                // Only a fresh correlated read can settle a lifecycle demand.
+                val confirmed = result.getOrNull()?.let {
+                    NativeRecorderState.fromReport(5, it.opt("action"), it.opt("state")).confirmed
+                } == true
+                recorderDemand.complete(ticket, confirmed)
+                if (ticket != recorderDemand.revision) recorderAttempts = 0
                 refreshRecorderIfUnconfirmed()
             }
         }
     }
 
+    /** Observed activity invalidates freshness, not the last reported state.
+     * Coalesce concurrent hints and use the existing bounded readback budget. */
+    fun noteRecorderActivity() {
+        if (closed) return
+        invalidateOfflineInventory()
+        recorderDemand.hint()
+        if (!recorderReadbackScheduled) recorderAttempts = 0
+        refreshRecorderIfUnconfirmed()
+    }
+
     /** Only explicit device state reports, not transport writes or start ACKs. */
     fun observeRecorder(type: Int, body: JSONObject) {
-        if (type != 5 || body.optInt("action", -1) != 2) return
-        val actual = NativeRecorderState.from(body.deviceInt("state"))
+        if (NativeRecorderState.controlHint(type, body.opt("action"))) {
+            noteRecorderActivity()
+            return
+        }
+        val actual = NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state"))
         if (actual == NativeRecorderState.UNKNOWN) return
+        if (actual.occupied && state.initialization.recorder != actual) invalidateOfflineInventory()
         state = state.copy(initialization = state.initialization.copy(recorder = actual))
         report(InitializationFact.RECORDER, FactOutcome.REPORTED)
         changed()
     }
+    private fun invalidateOfflineInventory() {
+        offlineInventoryRevision++
+        if (state.offlineRecordings != null) {
+            state = state.copy(offlineRecordings = null, offlineRecordingNotice = "녹음 상태 변경 · 목록 다시 조회 필요")
+            changed()
+        }
+    }
+
+    /** Freeze the current list revision for one explicitly selected transfer.
+     * Lifecycle hints and connection changes invalidate the permission at the
+     * actual transport submission, not only when the UI is refreshed. */
+    fun offlineImportPermission(item: NativeOfflineRecording): () -> Boolean {
+        check(!closed && !state.busy && !state.offlineImportBusy &&
+            state.offlineRecordings?.items?.contains(item) == true)
+        val inventory = offlineInventoryRevision
+        val parent = requests.permission()
+        return { parent() && !closed && inventory == offlineInventoryRevision &&
+            state.initialization.recorder == NativeRecorderState.IDLE }
+    }
+
+    fun publishNativeLiveRecorder(view: NativeLiveRecorderView) {
+        if (closed) return
+        state = state.copy(nativeLive = view)
+        changed()
+    }
+
+    fun publishOfflineImport(busy: Boolean, notice: String) {
+        if (closed) return
+        state = state.copy(offlineImportBusy = busy, offlineImportNotice = notice)
+        changed()
+    }
+
+    /** Explicit user request only. First confirm recorder idle, then request
+     * type12/action1. No action2, capture, storage or source deletion. */
+    fun refreshOfflineRecordings() {
+        check(!closed && !state.busy && !state.offlineImportBusy) { "현재 기기 작업을 기다리세요" }
+        val epoch = connectionEpoch
+        val token = ++revision
+        val inventory = ++offlineInventoryRevision
+        state = state.copy(busy = true, offlineRecordings = null, offlineRecordingNotice = "녹음 상태와 목록 조회 중…")
+        changed()
+        // Use the same request-window admission at the actual transport submission.
+        // A lifecycle hint/disconnect invalidates this whole read, including a type12
+        // request queued after IDLE but not yet submitted. Never replay it automatically.
+        val parentPermission = requests.permission()
+        val allowed = { parentPermission() && !closed && inventory == offlineInventoryRevision }
+        requests.withPermission(allowed) { requests.perform({
+            val reply = requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+                NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
+            }
+            check(reply != null && NativeRecorderState.fromReport(5, reply.opt("action"), reply.opt("state")) == NativeRecorderState.IDLE) {
+                "안경 녹음 대기 상태를 확인하지 못했습니다. 녹음을 종료한 뒤 다시 조회하세요."
+            }
+            check(allowed() && state.initialization.recorder == NativeRecorderState.IDLE) {
+                "녹음 상태 변경 · 목록 다시 조회 필요"
+            }
+            val response = requests.request(0x0e, 12, JSONObject().put("action", 1)) { type, body ->
+                NativeOfflineRecordingList.parse(type, body) != null
+            }
+            checkNotNull(response?.let { NativeOfflineRecordingList.parse(12, it) }) {
+                "유효한 녹음 목록 응답 없음"
+            }
+        }) { result ->
+            if (!closed && epoch == connectionEpoch && token == revision) {
+                val current = inventory == offlineInventoryRevision && state.initialization.recorder == NativeRecorderState.IDLE
+                val list = result.getOrNull()?.takeIf { current }
+                val notice = when {
+                    list != null && list.reportedTotal != null -> "보고 수량 일치 · 음성 파일은 가져오지 않음"
+                    list != null -> "보고된 항목 · 전체 수량 미확인"
+                    inventory != offlineInventoryRevision -> "조회 중 녹음 상태 변경 · 다시 조회하세요"
+                    else -> "목록 조회 실패 · 안경 녹음 상태와 연결을 확인하세요"
+                }
+                state = state.copy(busy = false, offlineRecordings = list, offlineRecordingNotice = notice)
+                changed()
+            }
+        } }
+    }
+
     fun disconnected() {
         connectionEpoch++
-        revision++; state = DeviceSettingsState(); reported.clear()
-        recorderAttempts = 0; recorderReadbackScheduled = false
+        offlineInventoryRevision++
+        revision++
+        // The importer may still be completing already-received local data or
+        // cleaning a cancelled transfer. Keep its own state until its callback.
+        state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
+            offlineImportNotice = state.offlineImportNotice, nativeLive = state.nativeLive)
+        reported.clear()
+        recorderAttempts = 0; recorderReadbackScheduled = false; startWaitReads = 0; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
         changed()
     }

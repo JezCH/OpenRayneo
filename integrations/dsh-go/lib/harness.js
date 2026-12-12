@@ -62,9 +62,11 @@ export function startHarness(ctx, config, api, lifetime, opening) {
         // A durable claim may become unknown after the phone stops waiting or restarts.
         // Its already observed, owned completion can still settle that same task; never
         // infer a failure or re-dispatch work from an unknown readback.
+        // Reconciliation must not overwrite a different request/session, even
+        // when it is still running and our own dispatch was rejected.
+        if (state.id !== id || (state.sessionId && state.sessionId !== body.sessionId)) return
         const lateCompletion = allowUnknownCompletion && body.state === 'completed' &&
-          state.state === 'unknown' && state.id === id &&
-          (!state.sessionId || state.sessionId === body.sessionId)
+          state.state === 'unknown'
         if (state.state !== 'running' && !lateCompletion) return
         await api(`/v1/harness/requests/${id}`, {body, timeoutMs: 3_000, cleanup: true})
         return
@@ -186,10 +188,18 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (agent) await abortable(agent.whenIdle(), signal)
       result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set()}
       results.set(sessionId, result)
-      // The phone owns the execution grant. A progress POST is also the last
-      // pre-dispatch acknowledgement: UNKNOWN or a lost ACK is not permission.
-      const grant = await api(`/v1/harness/requests/${request.id}`, {body: {state: 'running', sessionId,
-        message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
+      // A lost progress ACK is not a revoked grant. Reconcile the existing
+      // binding once by reading the phone; never replay the task or grant write.
+      const grantPath = `/v1/harness/requests/${request.id}`
+      let grant
+      try {
+        grant = await api(grantPath, {body: {state: 'running', sessionId,
+          message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
+      } catch (error) {
+        signal.throwIfAborted()
+        if (!(error instanceof ApiError) || !error.transient) throw error
+        grant = await api(grantPath, {signal, timeoutMs: 3_000})
+      }
       signal.throwIfAborted()
       if (grant.id !== request.id || grant.state !== 'running' || grant.sessionId !== sessionId)
         throw new Error('OpenRayneo가 이번 업무의 실행 상태를 확인하지 못했습니다. 업무를 전달하지 않았습니다.')

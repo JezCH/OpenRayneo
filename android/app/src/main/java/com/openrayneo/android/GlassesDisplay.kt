@@ -79,6 +79,9 @@ internal class GlassesDisplay(
     private val pending = PendingDisplayContent()
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
+    // Main-owner flag: after dropping one obsolete partial, the next selected
+    // frame must get a write opportunity even during continuous speech.
+    private var playbackReplacementUsed = false
     private var lastWritten: PageContent? = null
     private var lastOffered: PageContent? = null
     private val recentAudioSequences = ArrayDeque<Long>()
@@ -138,7 +141,8 @@ internal class GlassesDisplay(
 
     fun update(id: Long, content: PageContent) {
         val active = session ?: return
-        if (active.id != id || failed || closingNativePage) return
+        if (active.id != id || failed || closingNativePage ||
+            (nativePaused && active.nativeSubtitle != null && active.receivesGlassesAudio)) return
         validate(active.mode, content)
         // Identical state publications must not invalidate the same pending write.
         if (active.nativeSubtitle != null && content == lastOffered) return
@@ -153,10 +157,16 @@ internal class GlassesDisplay(
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol == 0x14) {
+            if (frame.acknowledgement) return
             val message = frame.decodedMessage
-            val json = message.json?.let(::JSONObject)
-            val activity = message.type == 9 && message.audio?.isNotEmpty() == true ||
-                (message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() && json?.optInt("code", 1) == 1)
+            // Audio activity is independent of optional document metadata.
+            // BridgeService filters already owned audio before reaching here.
+            val activity = if (message.type == 9) TeleprompterAudioIngress.hasAudio(frame)
+                else {
+                    val json = message.json?.let(::JSONObject)
+                    message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() &&
+                        json?.optInt("code", 1) == 1
+                }
             if (activity) externalPage("안경 프롬프터 활동이 감지되어 표시를 양보함")
             return
         }
@@ -221,9 +231,11 @@ internal class GlassesDisplay(
                             // ending the accepted peer SID. Resume may send fresh content.
                             writeFence.invalidateContent()
                             writing = false
+                            playbackReplacementUsed = false
                             lastOffered = null // An invalidated queued write is not a delivered duplicate.
                             // Do not replay a saved final backlog after the peer resumes.
-                            pending.discardDeferredFinal()
+                            if (active.nativeSubtitle != null && active.receivesGlassesAudio) pending.clear()
+                            else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
                             settled = false
@@ -352,11 +364,11 @@ internal class GlassesDisplay(
                 .put("status", if (active.nativeHint != null && !content.final) 0 else 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
-        // Ambient already has a bounded latest-content mailbox. Do not cancel
-        // every queued partial under continuous speech: that can starve all
-        // physical updates when other transport work delays the socket.
-        // Retain the established playback-only stale-write policy.
-        val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio && !content.final
+        // Latest-wins mailbox is already bounded. Permit one pre-write replacement,
+        // then give the next selected frame a real write opportunity. Otherwise
+        // continuous new hypotheses can starve playback exactly as in ambient.
+        val replaceable = active.nativeSubtitle != null && !active.receivesGlassesAudio &&
+            !content.final && !playbackReplacementUsed
         val superseded = AtomicBoolean(false)
         send(protocol(active), 5, payload, beforeWrite = {
             // A partial may have been admitted to the serial transport queue but not written.
@@ -368,10 +380,12 @@ internal class GlassesDisplay(
             if (generation != ownerGeneration || sid != id) return@send
             writing = false
             if (superseded.get()) {
+                playbackReplacementUsed = true
                 flush()
                 return@send
             }
             if (result.isSuccess) {
+                playbackReplacementUsed = false
                 lastWritten = content
                 if (active.mode == PageMode.NAVIGATION) navigationFrameSent = true
                 signal(active.id, PageSignal.Written(content))
@@ -432,6 +446,7 @@ internal class GlassesDisplay(
         cancel(timeout); cancel(settle)
         session = null; sid = null; audioAccepted = false; accepted = false; settled = false; writing = false; failed = false
         navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
+        playbackReplacementUsed = false
         nativePaused = false; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false

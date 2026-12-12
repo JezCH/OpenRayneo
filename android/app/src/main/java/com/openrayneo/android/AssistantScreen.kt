@@ -26,6 +26,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -50,6 +51,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
     var directQuestionOnly by remember(model.aiLegacy) { mutableStateOf(false) }
     var memoryQuestion by remember { mutableStateOf(false) }
+    var rewriteSource by remember { mutableStateOf<Pair<String, AiModelSelection.Profile>?>(null) }
     var autoMemory by remember { mutableStateOf(false) }
     var continuityDialog by remember { mutableStateOf(false) }
     var correctionCandidate by remember { mutableStateOf<String?>(null) }
@@ -171,6 +173,26 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     // Selected AI owns new delegation requests. The PC tab configures the
     // worker and exposes its actual results without opening a second composer.
     val showSourceSelector = pcAccessible || !mobile
+    val rewriteVisible = mobile && !model.aiLegacy && !executeTask
+    val rewriteReady = rewriteVisible && s.available && model.aiReady && !assistantBusy &&
+        !s.migration.busy && draft.isNotBlank() && draft.length <= 2000 && rewriteSource == null
+    val openRewrite: () -> Unit = {
+        if (rewriteReady && model.phoneDraft == draft)
+            AiModelSelection.direct(model.config)?.let { rewriteSource = draft to it }
+    }
+    rewriteSource?.let { (original, profile) ->
+        DraftRewriteDialog(original, profile, submit = { mode, completion ->
+            model.service().rewriteDraft(original, profile, mode, completion)
+        }, onCopied = { model.notice = "편집 결과가 복사됨 · 원문 유지" },
+            replaceSelection = { edited ->
+                check(mobile && !executeTask && model.phoneDraft == original)
+                model.phoneDraft = edited
+                model.notice = "편집 결과를 초안에 적용했습니다 · 전송하지 않음"
+            },
+            replacementLabel = "초안에 적용",
+            shortcutHint = "연결 키보드: 입력창에서 Ctrl+Shift+R",
+            dismiss = { rewriteSource = null })
+    }
     // Search locally after a pause in typing; cancellation prevents stale recommendations.
     var suggestionCount by remember { mutableIntStateOf(0) }
     LaunchedEffect(draft, mobile, executeTask, suggestMemory, running, s.available, s.migration.busy,
@@ -481,7 +503,17 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     TextField(
                         draft,
                         { if (mobile) model.phoneDraft = it else model.computerDraft = it },
-                        Modifier.weight(1f).border(
+                        Modifier.weight(1f).onPreviewKeyEvent { event ->
+                            // Foreground composer only: a HID key can open review, never send.
+                            val key = event.nativeKeyEvent
+                            val chord = key.keyCode == android.view.KeyEvent.KEYCODE_R &&
+                                key.isCtrlPressed && key.isShiftPressed && !key.isAltPressed && !key.isMetaPressed
+                            if (!rewriteVisible || !chord) false else {
+                                if (key.action == android.view.KeyEvent.ACTION_DOWN && key.repeatCount == 0)
+                                    openRewrite()
+                                true
+                            }
+                        }.border(
                             width = if (composerFocused) OpticalMetrics.focusStroke else OpticalMetrics.idleStroke,
                             color = if (composerFocused) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
                             shape = commandFieldShape,
@@ -503,6 +535,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             unfocusedIndicatorColor = Color.Transparent,
                         ),
                     )
+                    if (keyboardVisible && rewriteVisible)
+                        FilledTonalIconButton(
+                            onClick = openRewrite,
+                            enabled = rewriteReady,
+                            modifier = Modifier.size(OpticalMetrics.touchTarget),
+                        ) { Icon(Icons.Outlined.Edit, "문장 다듬기") }
                     if (running || interactiveBlocked)
                         FilledIconButton(
                             onClick = stopCurrent,
@@ -561,6 +599,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         }
                         TextButton(onClick = { showContextOptions = !showContextOptions }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                             Text(if (showContextOptions) "맥락 접기" else "맥락", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (rewriteVisible) {
+                        TextButton(onClick = openRewrite, enabled = rewriteReady,
+                            contentPadding = PaddingValues(horizontal = 4.dp)) {
+                            Text("문장 다듬기", style = MaterialTheme.typography.labelMedium)
                         }
                     }
                     TextButton(

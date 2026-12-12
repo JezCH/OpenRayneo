@@ -34,6 +34,11 @@ private class PendingModelChoice(val profile: AiModelSelection.Profile, val mode
     override fun toString() = "Pending model choice"
 }
 
+private class PendingProviderRemoval(val id: String, val label: String, val active: Boolean,
+                                     val expectedSettings: Pair<String, String>) {
+    override fun toString() = "Pending provider removal"
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ModelSelectionScreen(model: AppModel) {
@@ -53,7 +58,13 @@ internal fun ModelSelectionScreen(model: AppModel) {
     fun choose(profile: AiModelSelection.Profile) {
         pending = PendingModelChoice(profile, null, AiModelSelection.settingsSnapshot(config))
     }
-    var legacy by remember { mutableStateOf(false) }
+    var legacy by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var pauseSelection by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var removal by remember { mutableStateOf<PendingProviderRemoval?>(null) }
+    fun remove(profile: AiModelSelection.Profile) {
+        removal = PendingProviderRemoval(profile.id, profile.label, selected == profile.id,
+            AiModelSelection.settingsSnapshot(config))
+    }
     var revoke by remember { mutableStateOf(false) }
     // Browsing a connection category must not select a different model.
     var category by rememberSaveable {
@@ -85,10 +96,12 @@ internal fun ModelSelectionScreen(model: AppModel) {
             Text(AiModelSelection.label(config), style = MaterialTheme.typography.headlineSmall)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             // Use the actual model status, not a simulated readiness lamp.
-            Text(selectedAiStatus(model).label, style = MaterialTheme.typography.titleSmall)
+            Text(if (AiModelSelection.disabled(config)) "중지됨" else selectedAiStatus(model).label,
+                style = MaterialTheme.typography.titleSmall)
             AiModelSelection.direct(config)?.let { Text(it.model, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
             Note(model.aiStatus)
-            Note(if (model.aiLegacy) "기존 DSH Go·요약 연결 · PC Codex 호환"
+            Note(if (AiModelSelection.disabled(config)) "다른 모델로 자동 전환하지 않음"
+                else if (model.aiLegacy) "기존 DSH Go·요약 연결 · PC Codex 호환"
                 else "질문·요약·온라인 번역·앱 도구에 적용")
             TextButton(onClick = { showScope = !showScope }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) {
                 Text(if (showScope) "모델 적용 범위 접기" else "모델 적용 범위 보기")
@@ -98,6 +111,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 Note("직접 연결 모델은 명시적 대화의 앱 도구를 지원합니다. 쓰기·민감 정보 조회는 기존 승인 절차를 따릅니다. PC Codex는 기존 연결 방식에서만 사용할 수 있습니다.")
             }
             if (!model.aiSwitchAllowed) Note("진행 중인 작업을 마친 뒤 모델을 변경하세요.")
+            if (selected != AiModelSelection.DISABLED) ToolOutlinedButton(onClick = {
+                pauseSelection = AiModelSelection.settingsSnapshot(config)
+            }, enabled = model.aiSwitchAllowed, modifier = Modifier.fillMaxWidth()) { Text("선택 AI 중지") }
         }
         AgentProbeCard(model, initiallyExpanded = true)
         SectionLabel("연결 방식")
@@ -156,7 +172,11 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 modifier = Modifier.fillMaxWidth()) {
                 Text(if (gpt?.configured != true) "GPT 연결 설정" else if (selected == AiModelSelection.GPT) "선택됨" else "GPT 선택")
             }
-            if (gpt?.configured == true) TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("GPT 모델 관리 · ${AiModelSelection.savedModels(config, gpt.id).size}개") }
+            if (gpt != null) {
+                TextButton(onClick = { edit(gpt.id) }, enabled = model.aiSwitchAllowed, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("GPT 모델 관리 · ${AiModelSelection.savedModels(config, gpt.id).size}개") }
+                TextButton(onClick = { remove(gpt) }, enabled = model.aiSwitchAllowed,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("연결 삭제") }
+            }
         }
         SectionLabel("추가 API 모델")
         profiles.filter { it.id != AiModelSelection.GPT && it.id != AiModelSelection.CHATGPT_PLAN }.forEach { profile ->
@@ -169,6 +189,8 @@ internal fun ModelSelectionScreen(model: AppModel) {
                     Text(if (selected == profile.id) "선택됨" else "이 모델 선택")
                 }
                 TextButton(onClick = { edit(profile.id) }, enabled = model.aiSwitchAllowed, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape) { Text("모델 관리 · ${AiModelSelection.savedModels(config, profile.id).size}개") }
+                TextButton(onClick = { remove(profile) }, enabled = model.aiSwitchAllowed,
+                    modifier = Modifier.heightIn(min = 48.dp)) { Text("연결 삭제") }
             }
         }
         ToolOutlinedButton(onClick = { edit("custom-" + java.util.UUID.randomUUID()) }, enabled = model.aiSwitchAllowed && profiles.size < 32) { Text("다른 AI 모델 추가") }
@@ -179,7 +201,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             Text("기존 연결 방식", style = MaterialTheme.typography.titleMedium)
             if (selected == AiModelSelection.LEGACY) StatusPill("현재 선택한 연결 방식")
             Note("기존 DSH Go 및 요약 설정 사용")
-            ToolOutlinedButton(onClick = { legacy = true }, enabled = model.aiSwitchAllowed && selected != AiModelSelection.LEGACY) { Text(if (selected == AiModelSelection.LEGACY) "선택됨" else "기존 방식 선택") }
+            ToolOutlinedButton(onClick = { legacy = AiModelSelection.settingsSnapshot(config) }, enabled = model.aiSwitchAllowed && selected != AiModelSelection.LEGACY) { Text(if (selected == AiModelSelection.LEGACY) "선택됨" else "기존 방식 선택") }
         }
         ContentCard {
             Text("RayNeo AI", style = MaterialTheme.typography.titleMedium)
@@ -217,6 +239,13 @@ internal fun ModelSelectionScreen(model: AppModel) {
         }
         val savedDraft = (listOf(candidate.model).filter(AiModelSelection::validModelId) + draftModels).distinct()
         val listValid = savedDraft.size <= AiModelSelection.MAX_SAVED_MODELS
+        val initialProfile = remember(id) { candidate }
+        val initialModels = remember(id) { savedDraft.toSet() }
+        var discardDraft by remember(id) { mutableStateOf(false) }
+        val dirty = candidate != initialProfile || savedDraft.toSet() != initialModels || importRaw.isNotEmpty()
+        fun requestClose() {
+            if (dirty) discardDraft = true else closeEditor()
+        }
         val labelError = when {
             candidate.label.isBlank() -> "표시 이름을 입력하세요."
             candidate.label.length > 60 -> "표시 이름은 60자 이내로 입력하세요."
@@ -244,7 +273,12 @@ internal fun ModelSelectionScreen(model: AppModel) {
             "현재 공급자의 Responses API 이용 조건을 확인할 수 없습니다." else null
         val valid = labelError == null && urlError == null && modelError == null && keyError == null &&
             protocolError == null && !reasoningError && listValid && candidate.configured
-        OpticalDecisionDialog(onDismissRequest = { closeEditor() },
+        if (discardDraft) OpticalDecisionDialog(onDismissRequest = { discardDraft = false },
+            title = { Text("저장하지 않은 변경사항") },
+            text = { Text("변경사항을 저장하지 않고 닫을까요? 기존 연결 설정은 유지됩니다.") },
+            confirmButton = { OpticalDialogConfirm(onClick = { closeEditor() }, destructive = true) { Text("변경 폐기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { discardDraft = false }) { Text("계속 편집") } })
+        else if (pending == null) OpticalDecisionDialog(onDismissRequest = { requestClose() },
             title = { Text(if (id == AiModelSelection.GPT) "GPT 연결" else "AI 모델 추가·수정") },
             text = {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -419,9 +453,9 @@ internal fun ModelSelectionScreen(model: AppModel) {
             confirmButton = { OpticalDialogConfirm(enabled = model.aiSwitchAllowed && !importOpen && !catalogBusy,
                 onClick = {
                     if (!valid) showErrors = true
-                    else editSettings?.let { pending = PendingModelChoice(candidate, savedDraft, it); closeEditor() }
+                    else editSettings?.let { pending = PendingModelChoice(candidate, savedDraft, it) }
                 }) { Text("저장하고 선택") } },
-            dismissButton = { OpticalDialogDismiss(onClick = { closeEditor() }) { Text("취소") } })
+            dismissButton = { OpticalDialogDismiss(onClick = { requestClose() }) { Text("취소") } })
     }
     pending?.let { choice ->
         val profile = choice.profile
@@ -440,18 +474,45 @@ internal fun ModelSelectionScreen(model: AppModel) {
                 }
             },
             confirmButton = { OpticalDialogConfirm(onClick = {
-                if (model.selectAiModel(profile.id, profile, choice.modelIds, choice.expectedSettings)) pending = null
+                if (model.selectAiModel(profile.id, profile, choice.modelIds, choice.expectedSettings)) {
+                    editId = null; key = ""; draftModels = emptyList(); editSettings = null
+                }
+                pending = null
             }, enabled = model.aiSwitchAllowed) { Text("동의하고 선택") } },
             dismissButton = { OpticalDialogDismiss(onClick = { pending = null }) { Text("취소") } })
+    }
+    pauseSelection?.let { expected ->
+        OpticalDecisionDialog(onDismissRequest = { pauseSelection = null }, title = { Text("선택 AI 중지") },
+            text = { Text("EDITH의 선택 모델을 사용하지 않습니다. 다른 모델로 자동 전환하지 않으며 저장된 연결 정보와 기록은 유지됩니다. 독립 음성 인식·오프라인 기능과 순정 앱은 별도입니다. 다시 사용하려면 모델을 직접 선택하세요.") },
+            confirmButton = { OpticalDialogConfirm(onClick = {
+                model.selectAiModel(AiModelSelection.DISABLED, expectedSettings = expected)
+                pauseSelection = null
+            }, enabled = model.aiSwitchAllowed) { Text("중지") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { pauseSelection = null }) { Text("취소") } })
+    }
+    removal?.let { target ->
+        OpticalDecisionDialog(onDismissRequest = { removal = null }, title = { Text(target.label + " 연결 삭제") },
+            text = { Text("이 앱에 저장된 API 주소·키·모델 목록을 삭제합니다. 공급자 계정이나 기록은 삭제하지 않습니다." +
+                if (target.active) "\n선택 AI를 중지합니다. 다른 공급자로 자동 전환하지 않습니다." else "\n현재 선택 모델은 유지합니다.") },
+            confirmButton = { OpticalDialogConfirm(onClick = {
+                model.removeApiProvider(target.id, target.expectedSettings)
+                removal = null
+            }, enabled = model.aiSwitchAllowed, destructive = true) { Text("연결 삭제") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { removal = null }) { Text("취소") } })
     }
     if (revoke) OpticalDecisionDialog(onDismissRequest = { revoke = false }, title = { Text("ChatGPT 구독 연결 해제") },
         text = { Text("이 앱의 구독 인증을 종료합니다. ChatGPT 구독이나 기존 기록은 삭제하지 않습니다. 선택된 구독 모델은 재로그인 또는 다른 모델 선택 전까지 사용할 수 없습니다.") },
         confirmButton = { OpticalDialogConfirm(onClick = { revoke = false; model.disconnectSubscription() }, enabled = model.aiSwitchAllowed, destructive = true) { Text("연결 해제") } },
         dismissButton = { OpticalDialogDismiss(onClick = { revoke = false }) { Text("취소") } })
-    if (legacy) OpticalDecisionDialog(onDismissRequest = { legacy = false }, title = { Text("기존 연결 방식으로 변경") },
-        text = { Text("저장된 기존 DSH Go 및 요약 모델 설정을 사용합니다. 두 경로가 동일한 모델이라는 보장은 없습니다.") },
-        confirmButton = { OpticalDialogConfirm(onClick = { legacy = false; model.selectAiModel(AiModelSelection.LEGACY) }, enabled = model.aiSwitchAllowed) { Text("변경") } },
-        dismissButton = { OpticalDialogDismiss(onClick = { legacy = false }) { Text("취소") } })
+    legacy?.let { expected ->
+        OpticalDecisionDialog(onDismissRequest = { legacy = null }, title = { Text("기존 연결 방식으로 변경") },
+            text = { Text("저장된 기존 DSH Go 및 요약 모델 설정을 사용합니다. 두 경로가 동일한 모델이라는 보장은 없습니다.") },
+            confirmButton = { OpticalDialogConfirm(onClick = {
+                model.selectAiModel(AiModelSelection.LEGACY, expectedSettings = expected)
+                legacy = null
+            }, enabled = model.aiSwitchAllowed) { Text("변경") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { legacy = null }) { Text("취소") } })
+    }
 }
 
 /** A single instrument selector: browsing is not authentication or model selection. */

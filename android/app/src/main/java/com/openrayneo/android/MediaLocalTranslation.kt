@@ -124,6 +124,12 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
     fun submitBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
         enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback)
+    /** The current session survives a native microphone pause/restart.
+     * Already executing JNI cannot be interrupted; its callback is fenced by the caller. */
+    fun discardPending(id: String) {
+        if (activeSession == id) synchronized(lock) { pending.removeAll { it.id == id } }
+    }
+
     fun submitAuto(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
         submitAuto(id, detected, text, false, callback)
 

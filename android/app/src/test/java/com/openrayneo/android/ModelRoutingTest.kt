@@ -170,6 +170,56 @@ class ModelRoutingTest {
         assertTrue(admission.quota("groq", "openai/gpt-oss-120b")!!.coolingRemainingMillis > 0)
     }
 
+    @Test fun aGoneModelMovesTheTurnToTheNextFreeCandidate() {
+        val sheet = sheet(plans = """
+            "CONVERSATION": ["groq:openai/gpt-oss-20b", "examplefree:alpha-1"]
+        """)
+        val decision = ModelRouter.decide(groqA, TaskClass.CONVERSATION, TurnLane.TASK,
+            profiles = listOf(groqA, groqB, example), now = now, port = port(sheet))
+        // The provider answered that it no longer serves the selected model: nothing was generated,
+        // so the same turn may go to the next free model the user already configured.
+        val moved = ModelRouter.next(decision, refusal(TransportFailure.DEPRECATED, "retired"),
+            now = now + 1_000, port = port(sheet))
+        assertNotNull(moved)
+        assertEquals(ModelRouter.Reason.MODEL_GONE, moved!!.reason)
+        assertEquals(groqB.id, moved.chosen.profile.id)
+    }
+
+    @Test fun aGoneModelWithNoFreeSiblingEndsTheTurnWithItsOwnMessage() {
+        val sheet = sheet(plans = """
+            "CONVERSATION": ["groq:openai/gpt-oss-20b"]
+        """)
+        // Only the selected model is configured, so there is nothing to move to: no candidate is
+        // invented and the provider's own message stands.
+        val decision = ModelRouter.decide(groqB, TaskClass.CONVERSATION, TurnLane.TASK,
+            profiles = listOf(groqB), now = now, port = port(sheet))
+        assertNull(ModelRouter.next(decision, refusal(TransportFailure.DEPRECATED, "retired")))
+    }
+
+    @Test fun aBucketTheAppAlreadyClosedDoesNotTakeTheMove() {
+        val sheet = sheet(plans = """
+            "CONVERSATION": ["groq:openai/gpt-oss-20b", "examplefree:alpha-1"]
+        """)
+        val admission = admission(sheet)
+        // This sibling answered 404 earlier, so the app already knows it is gone.
+        assertEquals("retired", admission.noteFailure(admission.routeOf(groqB), 404))
+        val decision = ModelRouter.decide(groqA, TaskClass.CONVERSATION, TurnLane.TASK,
+            profiles = listOf(groqA, groqB, example), estimateTokens = 100, now = now,
+            port = port(sheet, admission))
+        assertTrue(decision.excluded.any {
+            it.providerId == "groq" && it.modelId == "openai/gpt-oss-20b" &&
+                it.reason == ModelRouter.Exclusion.INELIGIBLE
+        })
+        assertTrue(decision.candidates.none { it.profile.id == groqB.id })
+        // The selected model's own quota refusal still reaches the healthy second provider.
+        admission.noteFailure(admission.routeOf(groqA), 429, 30)
+        val moved = ModelRouter.next(decision,
+            refusal(ModelCallRefusal.of("cooling-down"), "cooling-down"), now = now + 1_000,
+            port = port(sheet, admission))
+        assertNotNull(moved)
+        assertEquals(example.id, moved!!.chosen.profile.id)
+    }
+
     @Test fun aPaymentOrSizeRefusalNeverMovesTheTurn() {
         val sheet = sheet(plans = """
             "CONVERSATION": ["examplefree:alpha-1"]

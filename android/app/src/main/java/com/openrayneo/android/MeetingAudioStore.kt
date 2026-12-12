@@ -16,6 +16,9 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** ORPCM1 mono remains readable; ORPCM2 retains both channels with a frame-based time cursor. */
 internal class MeetingAudioStore(context: Context) {
+    // Live capture, migration and native import may own independent writer
+    // instances. Never race first creation of the shared encryption key.
+    private companion object { val keyLock = Any() }
     private val folder = File(context.filesDir, "meeting-audio").apply { mkdirs() }
     private fun file(id: String): File { require(id.matches(Regex("[A-Za-z0-9-]{1,80}"))); return File(folder, "$id.pcm.enc") }
     private val secret by lazy { key() }
@@ -30,7 +33,8 @@ internal class MeetingAudioStore(context: Context) {
         // The PCM block buffer below already batches writes. Do not add a
         // second buffered stream that could retry partially failed ciphertext
         // on close. CREATE_NEW also prevents truncating an existing record.
-        val stream = DataOutputStream(java.nio.file.Files.newOutputStream(file(id).toPath(),
+        val target = file(id)
+        val stream = DataOutputStream(java.nio.file.Files.newOutputStream(target.toPath(),
             java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE))
         try {
             stream.write((if (channels == 1) "ORPCM1" else "ORPCM2").toByteArray())
@@ -38,6 +42,9 @@ internal class MeetingAudioStore(context: Context) {
             stream.flush()
         } catch (error: Exception) {
             runCatching { stream.close() }
+            // CREATE_NEW succeeded but the header did not. No PCM has been
+            // accepted, so only this newly created uncommitted file is removed.
+            target.delete()
             throw error
         }
         this.channels = channels
@@ -221,13 +228,13 @@ internal class MeetingAudioStore(context: Context) {
             }
         } catch (error: Exception) { target.delete(); throw error }
     }
-    fun discardUncommittedImport(id: String) { file(id).delete() }
+    fun discardUncommittedImport(id: String): Boolean = file(id).let { !it.exists() || it.delete() }
     private fun existingKey(): SecretKey? =
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("openrayneo.meeting-audio", null) as? SecretKey
-    private fun key(): SecretKey {
+    private fun key(): SecretKey = synchronized(keyLock) {
         val alias = "openrayneo.meeting-audio"
-        existingKey()?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+        existingKey()?.let { return@synchronized it }
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()

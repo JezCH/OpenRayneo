@@ -118,14 +118,33 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
         localKey.trim() == model.config.optString("offlineTranslationKey")
-    val problem = if (active || mt.preparing) null else if (!linked) "먼저 안경을 완전히 연결하세요"
-        else if (trialDownloading) "선택한 음성 모델을 내려받는 중입니다"
-        else if (request is RealtimeCaptionRequest.Media && !audioGranted) "먼저 오디오 권한을 별도로 허용하세요"
-        else if (request is RealtimeCaptionRequest.Media && request.options.backend == MediaCaptionBackend.SHIZUKU && shellStatus != ShizukuPlayback.Status.READY) shellStatus.detail
-        else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
-        else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
+    // The selected request's own preparation, judged from its facts rather than
+    // from whichever blocking text is rendered. The existing glasses prompt is
+    // released only when every step of this request is met, so a request that
+    // could not start never closes the screen the user is looking at.
+    val mediaOptions = (request as? RealtimeCaptionRequest.Media)?.options
+    val unmetPreparation = MediaCaptionStartPolicy.unmet(MediaCaptionStartPolicy.Preparation(
+        linked = linked,
+        downloading = trialDownloading,
+        media = mediaOptions?.let { options ->
+            MediaCaptionStartPolicy.Media(
+                audioGranted = audioGranted,
+                backend = options.backend,
+                shizukuReady = shellStatus == ShizukuPlayback.Status.READY,
+                shizukuDetail = shellStatus.detail,
+                models = MediaCaptionStartPolicy.models(options),
+                taggedInstalled = taggedAsr.installed(context),
+                koreanPreviewInstalled = selectedTrial?.let { it.installed(context) } ?: true,
+                nemotronInstalled = LocalModels.nemotron.installed(context),
+            )
+        },
+        localTranslationRequired = request is RealtimeCaptionRequest.AmbientTranslation && request.local,
+        localTranslationReady = prepared,
+    ))
+    val problem = if (active || mt.preparing) null else unmetPreparation?.label
+        ?: runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
-    val releasablePrompt = if (editable && problem != null) runCatching {
+    val releasablePrompt = if (editable && unmetPreparation == null) runCatching {
         model.service().captionPromptToRelease()
     }.getOrNull() else null
     fun begin(item: RealtimeCaptionRequest) {
@@ -230,7 +249,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     taggedAsr.message?.let { Note(it) }
                 }
                 releasablePrompt?.let { ticket ->
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(ticket) } },
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(request, ticket) } },
                         enabled = editable, modifier = Modifier.fillMaxWidth()) {
                         Text(if (ticket.snapshot.recording) "실시간 힌트 기록 저장·종료" else "기존 안경 화면 종료")
                     }

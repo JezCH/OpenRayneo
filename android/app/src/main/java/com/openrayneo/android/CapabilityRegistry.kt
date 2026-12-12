@@ -270,15 +270,15 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         const val BUNDLED_JSON = """
 {
   "schema": 3,
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-12",
   "providers": [
     {
       "id": "groq",
       "hosts": ["api.groq.com"],
       "supplyChain": "verified",
-      "freeModelRule": "any",
+      "freeModelRule": "listed",
       "quotaScope": "model",
-      "note": "Groq 공식 표 기준 모델별 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 응답 헤더와 계정 실제 한도 우선",
+      "note": "Groq 등록된 무료 모델만 허용 · GPT-OSS 공식 표 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 계정 Free 등급과 실제 한도 별도 확인",
       "limits": {"rpm": 30, "tpm": 8000, "rpd": 1000, "tpd": 200000},
       "outputCap": {"param": "max_completion_tokens", "maxAnswerTokens": 2048,
                     "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-02"},
