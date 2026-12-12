@@ -290,11 +290,27 @@ def organizer_briefing(report, day, zone):
                     pending.append({"eventID": row["eventID"], "title": row["title"],
                                     "important": flag if type(flag) is bool else None})
             pending.sort(key=lambda item: 0 if item["important"] is True else 1)
+            # Android preserves uncertain mutations in state.todos even when absent from
+            # the raw glasses response. Keep the two observations separate: neither
+            # a cached row nor its absence proves the current device state.
+            todo_result = next(row["result"] for row in report["reads"] if row.get("tool") == "todo_read")
+            local_state, local_unresolved = "not_returned", None
+            if "localItems" in todo_result:
+                local = todo_result["localItems"]
+                local_state = "invalid_result"
+                if isinstance(local, list) and all(
+                    isinstance(row, dict) and type(row.get("eventType")) is int and row["eventType"] == 1
+                    and type(row.get("eventID")) is int and row["eventID"] >= 0
+                    and ("syncState" not in row or isinstance(row["syncState"], str)) for row in local
+                ) and len({row["eventID"] for row in local}) == len(local):
+                    local_state = "returned"
+                    local_unresolved = sum(row.get("syncState") == "outcome_unknown" for row in local)
             summary["todo"] = {"state": "returned", "pending_count": len(pending),
                                "important_count": sum(item["important"] is True for item in pending),
                                "importance_unknown_count": sum(item["important"] is None for item in pending),
                                "unresolved_device_rows": unresolved, "items": pending,
-                               "scope": "device pending only; not date-filtered; local history excluded"}
+                               "local_observation_state": local_state, "unresolved_local_rows": local_unresolved,
+                               "scope": "device pending only; not date-filtered; local uncertainty separate, counts may overlap"}
     except ValueError:
         summary["todo"] = {"state": "invalid_result"}
     return summary
@@ -320,8 +336,10 @@ def save_read_report(targets, output, report, briefing=None, memory_scope=None):
             stream.write("\n")
     print("Local read-trial result saved: " + report["status"])
     briefing_result = report.get("briefing")
-    if briefing_result is not None and any(briefing_result[section]["state"] != "returned"
-                                          for section in ("schedule", "todo")):
+    if briefing_result is not None and (
+        any(briefing_result[section]["state"] != "returned" for section in ("schedule", "todo"))
+        or briefing_result["todo"].get("local_observation_state") != "returned"
+    ):
         return 1
     return 0 if report["status"] == "all_reads_returned" else 1
 
