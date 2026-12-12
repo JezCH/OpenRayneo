@@ -89,7 +89,93 @@ def call_object(method, path, body=None, timeout=5):
     return obj
 
 
-def run_reads(targets, report):
+# Deliberately not in READ_TOOLS: a recorded plan cannot request sensitive reads.
+MEMORY_TOOL = "memory_reference"
+MEMORY_FIELDS = {"query": "string", "from": "integer", "to": "integer",
+                 "recordIds": "array", "personId": "string", "limit": "integer"}
+
+
+def utf16_size(value):
+    return len(value.encode("utf-16-le")) // 2
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def read_meeting_scope(path):
+    with path.expanduser().open("rb") as stream:
+        raw = stream.read(4097)
+    if len(raw) > 4096:
+        raise ValueError("Meeting scope exceeds 4 KiB")
+    scope = json.loads(raw, object_pairs_hook=unique_object)
+    if not isinstance(scope, dict) or not {"query", "from", "to"} <= scope.keys() or scope.keys() - {"query", "from", "to", "limit"}:
+        raise ValueError("Specify query and paired Unix milliseconds; optional limit only")
+    query, start, end = scope["query"], scope["from"], scope["to"]
+    limit = scope.get("limit", 4)
+    if (not isinstance(query, str) or not query.strip() or utf16_size(query) > 160
+            or any(ord(c) < 32 or 127 <= ord(c) <= 159 for c in query)
+            or type(start) is not int or type(end) is not int
+            or not 0 <= start < end <= 253402300799999
+            or end - start > 90 * 86400000 or type(limit) is not int or not 1 <= limit <= 6):
+        raise ValueError("Invalid explicit memory scope (maximum 90 days, six results)")
+    return {"query": query, "from": start, "to": end, "limit": limit}
+
+
+def validate_memory_schema(params):
+    if (not isinstance(params, dict) or params.get("type") != "object"
+            or params.get("required") != [] or params.get("additionalProperties") is not False):
+        raise ValueError("Live memory contract changed")
+    properties = params.get("properties")
+    if (not isinstance(properties, dict) or properties.keys() != MEMORY_FIELDS.keys()
+            or any(not isinstance(properties[key], dict) or properties[key].get("type") != kind
+                   for key, kind in MEMORY_FIELDS.items())
+            or not isinstance(properties["recordIds"].get("items"), dict)
+            or properties["recordIds"]["items"].get("type") != "string"):
+        raise ValueError("Live memory contract changed")
+
+
+def validate_memory_result(result, scope):
+    fields = {"recordId", "recordRevision", "segmentId", "from", "to", "text", "clipped",
+              "timeBasis", "identityBasis", "stable", "mixed", "transcriptIncomplete"}
+    if (result.keys() != {"items", "more", "sourceType", "notice"}
+            or result.get("sourceType") != "transcript" or type(result.get("more")) is not bool
+            or not isinstance(result.get("notice"), str) or utf16_size(result["notice"]) > 2048
+            or not isinstance(result.get("items"), list) or len(result["items"]) > scope["limit"]):
+        raise ValueError("Invalid transcript response")
+    seen = set()
+    for row in result["items"]:
+        if (not isinstance(row, dict) or not fields <= row.keys() or row.keys() - (fields | {"personId"})
+                or any(not isinstance(row[key], str) or not row[key].strip() or utf16_size(row[key]) > 128
+                       for key in ("recordId", "segmentId", "timeBasis", "identityBasis"))
+                or type(row["recordRevision"]) is not int or row["recordRevision"] < 0
+                or type(row["from"]) is not int or type(row["to"]) is not int
+                or not scope["from"] <= row["from"] < row["to"] <= scope["to"]
+                or not isinstance(row["text"], str) or not row["text"].strip() or utf16_size(row["text"]) > 200
+                or any(type(row[key]) is not bool for key in ("clipped", "stable", "mixed", "transcriptIncomplete"))):
+            raise ValueError("Invalid transcript source")
+        identity = (row["recordId"], row["segmentId"])
+        if identity in seen:
+            raise ValueError("Duplicate transcript source")
+        seen.add(identity)
+        if "personId" in row and (not isinstance(row["personId"], str) or not row["personId"].strip()
+                or utf16_size(row["personId"]) > 128 or not row["stable"] or row["mixed"]
+                or row["identityBasis"] in {"unknown", "mixed", "channel1_default_self"}):
+            raise ValueError("Unconfirmed person reference")
+    # Return only source data; never execute or pass excerpts to a model here.
+    return result
+
+
+def run_reads(targets, report, memory_scope=None):
+    if memory_scope is not None and tuple(targets) != (MEMORY_TOOL,):
+        raise ValueError("Explicit memory scope is for one fixed tool only")
+    if memory_scope is None and any(name not in READ_TOOLS for name in targets):
+        raise ValueError("Unapproved read tool")
     # Check the entire live catalogue before submitting any task.
     catalogue = call_object("GET", "/v1/tools").get("tools")
     if not isinstance(catalogue, list):
@@ -100,7 +186,9 @@ def run_reads(targets, report):
         if len(matches) != 1:
             raise ValueError("Missing or ambiguous live tool")
         params = matches[0].get("parameters")
-        if (not isinstance(params, dict) or params.get("type") != "object"
+        if memory_scope is not None:
+            validate_memory_schema(params)
+        elif (not isinstance(params, dict) or params.get("type") != "object"
                 or params.get("properties") != {} or params.get("required") != []
                 or params.get("additionalProperties") is not False):
             raise ValueError("Live tool contract changed")
@@ -112,7 +200,7 @@ def run_reads(targets, report):
             raise TimeoutError("Trial deadline reached")
         row["state"] = "outcome_unknown"
         # One POST per explicitly mapped step. Never repeat a submission after uncertainty.
-        obj = call_object("POST", "/v1/tools/call", {"name": name, "arguments": {}})
+        obj = call_object("POST", "/v1/tools/call", {"name": name, "arguments": memory_scope if memory_scope is not None else {}})
         task_id = obj.get("id")
         if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
             raise ValueError("Invalid task ID")
@@ -127,7 +215,10 @@ def run_reads(targets, report):
             if obj.get("state") == "completed" and obj.get("phase") == "returned" and not obj.get("error"):
                 if not isinstance(obj.get("result"), dict):
                     raise ValueError("Returned result is missing")
-                row.update(state="returned", result=obj["result"])
+                result = obj["result"]
+                if memory_scope is not None:
+                    result = validate_memory_result(result, memory_scope)
+                row.update(state="returned", result=result)
                 break
             if obj.get("state") != "running":
                 row["state"] = "not_returned"
@@ -209,20 +300,22 @@ def organizer_briefing(report, day, zone):
     return summary
 
 
-def save_read_report(targets, output, report, briefing=None):
+def save_read_report(targets, output, report, briefing=None, memory_scope=None):
     # Reserve the explicit local result before network access; never overwrite.
     with open(output.expanduser(), "x", encoding="utf-8",
               opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
         try:
-            if run_reads(targets, report):
+            if run_reads(targets, report, memory_scope=memory_scope):
                 report["status"] = "all_reads_returned"
-        except (ValueError, OSError, http.client.HTTPException) as error:
+        except (ValueError, OSError, http.client.HTTPException, RecursionError) as error:
             report["error_type"] = type(error).__name__
         finally:
             if report.get("kind") == "organizer_snapshot":
                 report["finished_at"] = datetime.now(timezone.utc).isoformat()
                 if briefing is not None:
                     report["briefing"] = organizer_briefing(report, *briefing)
+            if report.get("kind") == "meeting_context":
+                report["finished_at"] = datetime.now(timezone.utc).isoformat()
             json.dump(report, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
     print("Local read-trial result saved: " + report["status"])
@@ -285,7 +378,26 @@ def organizer_main(argv):
         return 2
 
 
+def meeting_context_main(argv):
+    parser = argparse.ArgumentParser(description="Explicit bounded transcript lookup for meeting preparation; private local output only")
+    parser.add_argument("--meeting-context", required=True, type=Path, metavar="SCOPE_JSON")
+    parser.add_argument("--result-output", required=True, type=Path, help="New private local JSON file")
+    args = parser.parse_args(argv)
+    try:
+        scope = read_meeting_scope(args.meeting_context)
+        report = {"schema_version": 1, "kind": "meeting_context", "status": "not_returned",
+                  "requested_tools": [MEMORY_TOOL], "reads": [], "search_scope": scope,
+                  "started_at": datetime.now(timezone.utc).isoformat(),
+                  "scope": "explicit lexical transcript search; not fact verification, automatic calendar association or model consent"}
+        return save_read_report((MEMORY_TOOL,), args.result_output, report, memory_scope=scope)
+    except (ValueError, OSError, RecursionError) as error:
+        print(f"Meeting context refused ({type(error).__name__}). Check explicit search scope and unused private output path.", file=sys.stderr)
+        return 2
+
+
 def main():
+    if "--meeting-context" in sys.argv[1:]:
+        return meeting_context_main(sys.argv[1:])
     if "--organizer-snapshot" in sys.argv[1:]:
         return organizer_main(sys.argv[1:])
     if "--read-candidate" in sys.argv[1:]:
