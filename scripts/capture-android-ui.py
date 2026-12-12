@@ -14,7 +14,76 @@ from pathlib import Path
 PACKAGE = "com.openrayneo.android"
 TABS = ("홈", "AI", "기억", "도구", "기기")
 
+# Every suite the workflow can request. `ui-evidence-scope.py` owns the same
+# list; `ui-evidence-plan-test.py` fails when the two drift apart.
+SUITES = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
+          "caption-ux", "optical-controls", "lyrics-ux")
+
+# The appearance cases the sweep captures. Each case is independent so the
+# workflow can run one job per case: one slow suite then cannot spend another
+# case's budget, and a shard reports the exact stage it reached when its own
+# budget ends instead of being killed by the job timeout.
+CASES = (
+    ("dark-393dp", "dark", "1080x2340", 440, 1.0),
+    ("light-393dp", "light", "1080x2340", 440, 1.0),
+    ("dark-320dp-large", "dark", "720x1600", 360, 2.0),
+)
+CASE_NAMES = tuple(c[0] for c in CASES)
+CASE_BY_NAME = {c[0]: c for c in CASES}
+SCREENS_PER_CASE = len(TABS)
+
+
+class BudgetExceeded(BaseException):
+    """The shard's own budget ended; this is not an interaction failure.
+
+    Deliberately not an Exception: the per-check handlers below must not turn a
+    spent budget into one more recorded failure.
+    """
+
+
+DEADLINE = None             # monotonic deadline, or None when unbounded
+CURRENT = {"case": None, "stage": None}
+TIMINGS = []
+
+
+def set_deadline(seconds):
+    global DEADLINE
+    DEADLINE = time.monotonic() + seconds
+
+
+def check_budget():
+    if DEADLINE is not None and time.monotonic() > DEADLINE:
+        raise BudgetExceeded("UI evidence budget exhausted in case=%s stage=%s"
+                             % (CURRENT["case"], CURRENT["stage"]))
+
+
+class Stage:
+    """Record how long one case or one check took.
+
+    Every entry is flushed, so CI timestamps show where a slow run spent its
+    time instead of the block-buffered burst the previous version produced.
+    """
+
+    def __init__(self, case, name):
+        self.case = case
+        self.name = name
+
+    def __enter__(self):
+        check_budget()
+        self.start = time.monotonic()
+        CURRENT["case"], CURRENT["stage"] = self.case, self.name
+        return self
+
+    def __exit__(self, *exc):
+        entry = {"case": self.case, "stage": self.name,
+                 "ms": int((time.monotonic() - self.start) * 1000)}
+        TIMINGS.append(entry)
+        print("UI_TIMING " + json.dumps(entry, ensure_ascii=False), flush=True)
+        return False
+
+
 def adb(*args, input_data=None, timeout=60, check=True):
+    check_budget()
     return subprocess.run(["adb", *args], input=input_data, stdout=subprocess.PIPE,
                           stderr=subprocess.PIPE, check=check, timeout=timeout).stdout
 
@@ -1046,19 +1115,75 @@ def launch(appearance, size, density, scale):
     adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
     time.sleep(4)
 
+
+def expected_checks(suites, case):
+    """How many interaction checks this appearance case runs.
+
+    Every gate below must be mirrored here: a gate that runs without being
+    counted, or a count without its gate, fails the shard instead of reporting
+    partial evidence as complete.
+    """
+    _, _, _, _, scale = CASE_BY_NAME[case]
+    total = 2  # home-shortcuts, ai-setup-input
+    if "task-first" in suites:
+        total += 1                       # memory-library
+        if scale == 1.0:
+            total += 1                   # navigation-task
+    if "ai-edit" in suites:
+        total += 1
+    if "clock-ux" in suites and case in ("dark-393dp", "dark-320dp-large"):
+        total += 1
+    if "caption-ux" in suites and case in ("dark-393dp", "dark-320dp-large"):
+        total += 1
+    if "settings-ux" in suites and case == "dark-393dp":
+        total += 2
+    if "lyrics-ux" in suites:
+        total += 1
+    if "daily-tools" in suites and case == "dark-393dp":
+        total += 4
+    if "optical-controls" in suites:
+        total += 2
+    return total
+
+
+def plan(cases, suites):
+    return [{"case": case, "suites": list(suites), "screens": SCREENS_PER_CASE,
+             "checks": expected_checks(suites, case)} for case in cases]
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--apk", required=True, type=Path)
-    p.add_argument("--out", required=True, type=Path)
-    p.add_argument("--task-first", action="store_true", help="check task-first memory and navigation UX")
-    p.add_argument("--ai-edit", action="store_true", help="verify focused input and draft retention without sending")
-    p.add_argument("--settings-ux", action="store_true", help="exercise recovery, model browsing and voice category changes")
-    p.add_argument("--daily-tools", action="store_true", help="exercise integrated daily tool workflows without device commands")
-    p.add_argument("--clock-ux", action="store_true", help="check actual timer preparation and disconnected guard")
-    p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
-    p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
-    p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
+    p.add_argument("--apk", type=Path, help="debug APK built for x86_64")
+    p.add_argument("--out", type=Path, help="evidence directory")
+    p.add_argument("--case", choices=CASE_NAMES,
+                   help="run one appearance case; omit to run all of them")
+    p.add_argument("--suites", nargs="+", choices=SUITES,
+                   help="evidence suites to run; omit to run every suite")
+    p.add_argument("--deadline-seconds", type=int, default=0,
+                   help="fail with the current stage instead of being killed by the job timeout")
+    p.add_argument("--plan", action="store_true",
+                   help="print what this selection would capture and run nothing")
+    # Deprecated per-suite switches. The pipeline pass in flight still uses them;
+    # `ui-evidence-plan-test.py` proves they select exactly what --suites does.
+    for suite in SUITES:
+        p.add_argument("--" + suite, dest="suite_flags", action="append_const", const=suite,
+                       help="deprecated: same as --suites " + suite)
     a = p.parse_args()
+    requested = list(a.suite_flags or []) + list(a.suites or [])
+    suites = tuple(s for s in SUITES if s in set(requested))
+    cases = (a.case,) if a.case else CASE_NAMES
+    if not suites:
+        suites = SUITES
+    if a.plan:
+        print("UI_PLAN " + json.dumps({"cases": plan(cases, suites),
+                                       "screens": SCREENS_PER_CASE * len(cases),
+                                       "checks": sum(expected_checks(suites, c) for c in cases)},
+                                      ensure_ascii=False), flush=True)
+        return
+    if not a.apk or not a.out:
+        raise SystemExit("--apk and --out are required unless --plan is used")
+    if a.deadline_seconds > 0:
+        set_deadline(a.deadline_seconds)
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
     checks = []
@@ -1068,175 +1193,191 @@ def main():
         adb("shell", "input", "keyevent", "82")
         for key in ("window_animation_scale", "transition_animation_scale", "animator_duration_scale"):
             adb("shell", "settings", "put", "global", key, "0")
-        adb("install", "-r", str(a.apk), timeout=180)
-        for case, appearance, size, density, scale in (
-            ("dark-393dp", "dark", "1080x2340", 440, 1.0),
-            ("light-393dp", "light", "1080x2340", 440, 1.0),
-            ("dark-320dp-large", "dark", "720x1600", 360, 2.0),
-        ):
-            launch(appearance, size, density, scale)
+        with Stage("-", "install"):
+            adb("install", "-r", str(a.apk), timeout=180)
+        for case, appearance, size, density, scale in CASES:
+            if case not in cases:
+                continue
+            with Stage(case, "launch"):
+                launch(appearance, size, density, scale)
             for index, tab in enumerate(TABS):
-                enter_tab(tab)
-                raw, root = tree()
-                name = f"{case}-{index+1:02d}"
-                (a.out / f"{name}.xml").write_bytes(raw)
-                png = adb("exec-out", "screencap", "-p")
-                assert png.startswith(b"\x89PNG\r\n\x1a\n"), "screenshot PNG missing"
-                (a.out / f"{name}.png").write_bytes(png)
-                # The selected semantics, not the always-visible tab labels,
-                # must change. Verify the foreground node belongs to our app.
-                parents = {child: parent for parent in root.iter() for child in parent}
-                current = find_tab(root, tab)
-                assert current.get("package") == PACKAGE, f"{case}/{tab}: wrong foreground app"
-                candidate = current
-                selected = False
-                while candidate is not None:
-                    if candidate.get("selected") == "true":
-                        selected = True
-                        break
-                    candidate = parents.get(candidate)
-                if not selected:
-                    raise RuntimeError(f"{case}/{tab}: tab selection was not observed")
-                for title in TABS:
-                    find_tab(root, title)
-                visible = labels(root)
-                required = {0: ("현재 활동", "질문하기"), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
-                            2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
-                            4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
-                if not any(any(expected in label for label in visible) for expected in required):
-                    raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
-                evidence.append({"case": case, "tab": tab, "file": name + ".png",
-                                 "native": True, "check": "actual app, selected tab, destination content"})
+                with Stage(case, f"tab-{index + 1}-{tab}"):
+                    enter_tab(tab)
+                    raw, root = tree()
+                    name = f"{case}-{index+1:02d}"
+                    (a.out / f"{name}.xml").write_bytes(raw)
+                    png = adb("exec-out", "screencap", "-p")
+                    assert png.startswith(b"\x89PNG\r\n\x1a\n"), "screenshot PNG missing"
+                    (a.out / f"{name}.png").write_bytes(png)
+                    # The selected semantics, not the always-visible tab labels,
+                    # must change. Verify the foreground node belongs to our app.
+                    parents = {child: parent for parent in root.iter() for child in parent}
+                    current = find_tab(root, tab)
+                    assert current.get("package") == PACKAGE, f"{case}/{tab}: wrong foreground app"
+                    candidate = current
+                    selected = False
+                    while candidate is not None:
+                        if candidate.get("selected") == "true":
+                            selected = True
+                            break
+                        candidate = parents.get(candidate)
+                    if not selected:
+                        raise RuntimeError(f"{case}/{tab}: tab selection was not observed")
+                    for title in TABS:
+                        find_tab(root, title)
+                    visible = labels(root)
+                    required = {0: ("현재 활동", "질문하기"), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
+                                2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
+                                4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
+                    if not any(any(expected in label for label in visible) for expected in required):
+                        raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
+                    evidence.append({"case": case, "tab": tab, "file": name + ".png",
+                                     "native": True, "check": "actual app, selected tab, destination content"})
                 if index in (0, 1):
                     check = "home-shortcuts" if index == 0 else "ai-setup-input"
-                    try:
-                        result = (check_home(root, size, scale, a.out, case) if index == 0
-                                  else check_ai(root, size, scale, a.out, case))
-                        checks.append({"case": case, "check": check, "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                if a.ai_edit and index == 1:
-                    try:
+                    with Stage(case, check):
+                        try:
+                            result = (check_home(root, size, scale, a.out, case) if index == 0
+                                      else check_ai(root, size, scale, a.out, case))
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                if "ai-edit" in suites and index == 1:
+                    with Stage(case, "ai-edit"):
+                        try:
+                            _, root = tree()
+                            result = check_ai_edit(root, size, scale, a.out, case)
+                            checks.append({"case": case, "check": "ai-edit", "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": "ai-edit", "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                            raw, _ = tree()
+                            save_check(a.out, case + "-ai-edit-failure", raw)
+                if "clock-ux" in suites and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                    with Stage(case, "clock-task"):
+                        try:
+                            result = check_clock_task(root, size, scale, a.out, case)
+                            checks.append({"case": case, "check": "clock-task", "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": "clock-task", "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
                         _, root = tree()
-                        result = check_ai_edit(root, size, scale, a.out, case)
-                        checks.append({"case": case, "check": "ai-edit", "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": "ai-edit", "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        raw, _ = tree()
-                        save_check(a.out, case + "-ai-edit-failure", raw)
-                if a.clock_ux and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
-                    try:
-                        result = check_clock_task(root, size, scale, a.out, case)
-                        checks.append({"case": case, "check": "clock-task", "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": "clock-task", "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                    _, root = tree()
-                    # Returning from detail can restore the tool library scroll.
-                    # The existing navigation test starts at its search field.
-                    if a.task_first and scale == 1.0:
-                        _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
-                if a.task_first and (index == 2 or index == 3 and scale == 1.0):
+                        # Returning from detail can restore the tool library scroll.
+                        # The existing navigation test starts at its search field.
+                        if "task-first" in suites and scale == 1.0:
+                            _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
+                if "task-first" in suites and (index == 2 or index == 3 and scale == 1.0):
                     check = "memory-library" if index == 2 else "navigation-task"
-                    try:
-                        result = (check_memory(root, size, scale, a.out, case) if index == 2
-                                  else check_navigation_task(root, size, a.out, case))
-                        checks.append({"case": case, "check": check, "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                        raw, _ = tree()
-                        save_check(a.out, case + "-" + check + "-failure", raw)
-                if a.caption_ux and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
-                    try:
-                        _, root = tree()
-                        result = check_caption_workspace(root, size, scale, a.out, case)
-                        checks.append({"case": case, "check": "caption-workspace", "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": "caption-workspace", "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                if a.settings_ux and index == 4 and case == "dark-393dp":
+                    with Stage(case, check):
+                        try:
+                            result = (check_memory(root, size, scale, a.out, case) if index == 2
+                                      else check_navigation_task(root, size, a.out, case))
+                            checks.append({"case": case, "check": check, "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                            raw, _ = tree()
+                            save_check(a.out, case + "-" + check + "-failure", raw)
+                if "caption-ux" in suites and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                    with Stage(case, "caption-workspace"):
+                        try:
+                            _, root = tree()
+                            result = check_caption_workspace(root, size, scale, a.out, case)
+                            checks.append({"case": case, "check": "caption-workspace", "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": "caption-workspace", "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                if "settings-ux" in suites and index == 4 and case == "dark-393dp":
                     for check, action in (("recovery-disclosure", check_recovery),
                                           ("model-voice-settings", check_settings_tasks)):
+                        with Stage(case, check):
+                            try:
+                                _, root = tree()
+                                result = action(root, size, a.out, case)
+                                checks.append({"case": case, "check": check, "passed": True, **result})
+                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                                failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                                checks.append(failure)
+                                failures.append(failure)
+                                print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                                raw, _ = tree()
+                                save_check(a.out, case + "-" + check + "-failure", raw)
+                if "lyrics-ux" in suites and index == 3:
+                    check = "lyrics-input"
+                    with Stage(case, check):
                         try:
                             _, root = tree()
-                            result = action(root, size, a.out, case)
+                            result = check_lyrics_input(root, size, a.out, case)
                             checks.append({"case": case, "check": check, "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
                             failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
                             checks.append(failure)
                             failures.append(failure)
-                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                            raw, _ = tree()
-                            save_check(a.out, case + "-" + check + "-failure", raw)
-                if a.lyrics_ux and index == 3:
-                    check = "lyrics-input"
-                    try:
-                        _, root = tree()
-                        result = check_lyrics_input(root, size, a.out, case)
-                        checks.append({"case": case, "check": check, "passed": True, **result})
-                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                        failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
-                        checks.append(failure)
-                        failures.append(failure)
-                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                if a.daily_tools and index == 4 and case == "dark-393dp":
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                if "daily-tools" in suites and index == 4 and case == "dark-393dp":
                     for check, run in (("prompter-workspace", check_prompter), ("notification-audit", check_notifications),
                                        ("content-drafts", check_content_tasks), ("wake-disclosure", check_wake_tasks)):
-                        try:
-                            _, root = tree()
-                            result = run(root, size, a.out, case)
-                            checks.append({"case": case, "check": check, "passed": True, **result})
-                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
-                            checks.append(failure)
-                            failures.append(failure)
-                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
-                            raw, _ = tree()
-                            save_check(a.out, case + "-" + check + "-failure", raw)
-                if a.optical_controls and index == 4:
-                    for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
-                        try:
-                            _, root = tree()
-                            result = run(root, size, a.out, case)
-                            checks.append({"case": case, "check": check, "passed": True, **result})
-                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
-                            failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
-                            checks.append(failure)
-                            failures.append(failure)
-                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
+                        with Stage(case, check):
                             try:
-                                back_to_root(a.out, case, check + "-failure")
-                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as recovery:
-                                print("OPTICAL_RECOVERY_FAILURE " + str(recovery), flush=True)
+                                _, root = tree()
+                                result = run(root, size, a.out, case)
+                                checks.append({"case": case, "check": check, "passed": True, **result})
+                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                                failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                                checks.append(failure)
+                                failures.append(failure)
+                                print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                                raw, _ = tree()
+                                save_check(a.out, case + "-" + check + "-failure", raw)
+                if "optical-controls" in suites and index == 4:
+                    for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
+                        with Stage(case, check):
+                            try:
+                                _, root = tree()
+                                result = run(root, size, a.out, case)
+                                checks.append({"case": case, "check": check, "passed": True, **result})
+                            except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                                failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
+                                checks.append(failure)
+                                failures.append(failure)
+                                print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                                try:
+                                    back_to_root(a.out, case, check + "-failure")
+                                except (AssertionError, RuntimeError, subprocess.SubprocessError) as recovery:
+                                    print("OPTICAL_RECOVERY_FAILURE " + str(recovery), flush=True)
     finally:
         (a.out / "manifest.json").write_text(json.dumps(evidence, ensure_ascii=False, indent=2))
         (a.out / "interaction-checks.json").write_text(json.dumps(checks, ensure_ascii=False, indent=2))
-        print("NATIVE_INTERACTION_CHECKS " + json.dumps(checks, ensure_ascii=False))
+        (a.out / "timings.json").write_text(json.dumps(TIMINGS, ensure_ascii=False, indent=2))
+        print("NATIVE_INTERACTION_CHECKS " + json.dumps(checks, ensure_ascii=False), flush=True)
         try:
             (a.out / "android-runtime.log").write_bytes(adb("logcat", "-d", "-s", "AndroidRuntime", check=False))
             (a.out / "last-window.xml").write_bytes(adb("exec-out", "cat", "/sdcard/optical-evidence.xml", check=False))
         except (OSError, subprocess.SubprocessError):
             pass
-    assert len(evidence) == 15, f"captured only {len(evidence)} screens"
-    expected_checks = (11 if a.task_first else 6) + (3 if a.ai_edit else 0) + (2 if a.settings_ux else 0) + (4 if a.daily_tools else 0)
-    expected_checks += 2 if a.clock_ux else 0
-    expected_checks += 2 if a.caption_ux else 0
-    expected_checks += 6 if a.optical_controls else 0
-    expected_checks += 3 if a.lyrics_ux else 0
-    assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
+    assert len(evidence) == SCREENS_PER_CASE * len(cases), \
+        f"captured only {len(evidence)} of {SCREENS_PER_CASE * len(cases)} screens"
+    expected = sum(expected_checks(suites, case) for case in cases)
+    assert len(checks) == expected, \
+        f"completed only {len(checks)} of {expected} interaction checks: " + \
+        json.dumps({case: expected_checks(suites, case) for case in cases})
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 
+
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except BudgetExceeded as exc:
+        print("::error::" + str(exc), flush=True)
+        raise SystemExit(1)
