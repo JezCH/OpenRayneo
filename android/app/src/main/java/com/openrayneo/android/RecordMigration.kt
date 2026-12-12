@@ -15,7 +15,8 @@ internal data class MigrationState(
     val busy: Boolean = false, val prepared: Boolean = false,
     val records: Int = 0, val people: Int = 0, val skipped: Int = 0,
     val audioBytes: Long = 0, val importedRecords: Int = 0, val importedPeople: Int = 0,
-    val failed: Int = 0, val status: String = "이전할 기존 앱을 연결하세요"
+    val failed: Int = 0, val status: String = "이전할 기존 앱을 연결하세요",
+    val previewFailed: Boolean = false
 )
 
 /** Explicit, same-phone read-only sync client. No token persistence, no overwrite or source mutation. */
@@ -105,7 +106,7 @@ internal class RecordMigration(private val main: Handler, private val repository
                         skipped = next.skipped, audioBytes = bytes, status = "이전할 항목을 확인한 후 시작하세요")) }
                 }
             } catch (_: Exception) {
-                onMain { publish(MigrationState(status = if (cancelled) "목록 확인 중지" else "목록 확인 실패 · 기존 앱 동기화, 토큰, 기록 크기를 확인하세요")) }
+                onMain { publish(MigrationState(status = if (cancelled) "목록 확인 중지" else "목록 확인 실패 · 기존 앱 동기화, 토큰, 기록 크기를 확인하세요", previewFailed = !cancelled)) }
             } finally { activeCall = null }
         }
     }

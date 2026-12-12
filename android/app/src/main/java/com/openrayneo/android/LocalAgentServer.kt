@@ -18,10 +18,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+/** Structured listener outcome; UI notices may contain private error details. */
+internal enum class EndpointFailure { BIND_FAILED, SETTINGS_FAILED, LISTENER_FAILED, LAN_BIND_FAILED, LOOPBACK_RESTORE_FAILED }
 internal data class AgentServerState(val enabled: Boolean = false, val port: Int = 0,
     val notice: String = "로컬 Agent 엔드포인트 꺼짐", val pollSeen: Boolean = false, val pollRecent: Boolean = false,
     /** Record sync only: this session has the plaintext LAN listener open (A08). */
-    val lanExposed: Boolean = false) {
+    val lanExposed: Boolean = false,
+    val failure: EndpointFailure? = null,
+    val exchangeFailed: Boolean = false, val audioTransferFailed: Boolean = false) {
     val receiverStatus: String get() = when {
         !enabled -> "연결 설정 필요"
         pollRecent -> "외부 Agent 수신 요청 확인 · 모델 응답 별도 확인"
@@ -661,7 +665,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             ServerSocket(port, 8, InetAddress.getByName("127.0.0.1"))
         } catch (error: Exception) {
             token = ""
-            state = AgentServerState(notice = "AI 연결 포트 $port 사용 불가 · 기존 연결 앱을 확인하세요")
+            state = AgentServerState(notice = "AI 연결 포트 $port 사용 불가 · 기존 연결 앱을 확인하세요", failure = EndpointFailure.BIND_FAILED)
             changed()
             throw error
         }
@@ -671,24 +675,38 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     current.optInt("localAgentPort", 8766) == port) { "AI 연결 설정이 변경되었습니다 · 다시 연결하세요" }
                 current.put("localAgentEnabled", true)
             }
-        } catch (error: Exception) { server.close(); token = ""; throw error }
+        } catch (error: Exception) {
+            server.close(); token = ""
+            state = AgentServerState(notice = "AI 연결 설정 저장 실패", failure = EndpointFailure.SETTINGS_FAILED); changed()
+            throw error
+        }
         socket = server
         state = AgentServerState(true, server.localPort, "로컬에서만 수신 · 요청에는 전용 Bearer 토큰 필요"); changed()
         network.execute {
             try { while (!server.isClosed) { val client = server.accept(); if (!slots.tryAcquire()) client.close() else {
                 clients.add(client); network.execute { try { handle(client, server) } finally { clients.remove(client); client.close(); slots.release() } }
             } } }
-            catch (error: java.io.IOException) { if (!server.isClosed) main.post { state = state.copy(notice = "Agent 엔드포인트 중단: ${error.message}"); stop() } }
+            catch (_: java.io.IOException) {
+                if (!server.isClosed) main.post {
+                    // A retired acceptor cannot stop its replacement.
+                    if (socket === server && !server.isClosed) {
+                        state = state.copy(notice = "Agent 엔드포인트 중단", failure = EndpointFailure.LISTENER_FAILED)
+                        changed()
+                        stop(failure = EndpointFailure.LISTENER_FAILED)
+                    }
+                }
+            }
         }
     }
-    fun stop(persistSetting: Boolean = true) {
+    fun stop(persistSetting: Boolean = true, failure: EndpointFailure? = null) {
         if (persistSetting) settings.editStored { it.put("localAgentEnabled", false) }
         socket?.close(); socket = null; token = ""
         main.removeCallbacks(pollExpiry)
         clients.forEach { it.close() }; clients.clear()
         cancelOutstanding("Agent 연결 종료 또는 토큰 변경"); tasks.clear()
         remoteMcp.disconnectAll()
-        state = AgentServerState(); changed()
+        state = if (failure == null) AgentServerState() else AgentServerState(notice = "Agent 엔드포인트 중단", failure = failure)
+        changed()
     }
     fun rotate() { stop(); settings.editStored { it.remove("localAgentToken") }; start() }
     private fun handle(client: Socket, owner: ServerSocket) = client.use { connection ->

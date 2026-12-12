@@ -732,6 +732,295 @@ def check_optical_system(root, size, out, case):
         save_check(out, case + "-optical-status-before-back", raw)
         back_to_root(out, case, "optical-status")
 
+def nexus_viewport(root, size):
+    width, height = map(int, size.split("x"))
+    for node in root.iter("node"):
+        if (node.get("package") == PACKAGE
+                and node.get("resource-id", "").split("/")[-1] == "nexus-status-scroll"):
+            x1,y1,x2,y2 = bounds(node)
+            if x2-x1 > width*.5 and y2-y1 > height*.15:
+                return x1,y1,x2,y2
+    return 0,int(height*.18),width,int(height*.92)
+
+def nexus_tag(root, token, size, prefix=False, action=False, viewport=None):
+    width, height = map(int, size.split("x"))
+    for node in root.iter("node"):
+        rid = node.get("resource-id", "").split("/")[-1]
+        if node.get("package") != PACKAGE or not (rid.startswith(token) if prefix else rid == token):
+            continue
+        x1,y1,x2,y2 = bounds(node)
+        if not (0 <= x1 < x2 <= width and 0 <= y1 < y2 <= height
+                and x2-x1 >= width*.06 and y2-y1 >= width*.035):
+            continue
+        if action:
+            vx1,vy1,vx2,vy2 = viewport or nexus_viewport(root,size)
+            # UIAutomator reports clipped bounds. Never click a thin sliver
+            # along the toolbar, navigation bar, or scroll viewport edge.
+            inset = max(2,int(width*.012))
+            if (node.get("clickable") != "true" or node.get("enabled") != "true"
+                    or y2-y1 < width*.09 or y1 < vy1+inset or y2 > vy2-inset
+                    or (x1+x2)//2 < vx1+inset or (x1+x2)//2 > vx2-inset):
+                continue
+        return node
+    return None
+
+def nexus_seek(root, tokens, size, direction=1, steps=30, action=False):
+    """Scroll only the outer Nexus surface using short overlapping movements.
+    If a target is clipped, first bring that same target into the viewport."""
+    width, height = map(int, size.split("x"))
+    def target(root, action):
+        for token in tokens:
+            node = nexus_tag(root,token.rstrip("*"),size,token.endswith("*"),action=action)
+            if node is not None:
+                return node
+        return None
+    partial = target(root,False)
+    if action and partial is not None and target(root,True) is None:
+        _,vy1,_,vy2 = nexus_viewport(root,size)
+        _,y1,_,y2 = bounds(partial)
+        if y1 <= vy1+width*.012:
+            direction = -1
+        elif y2 >= vy2-width*.012:
+            direction = 1
+    for sign in (direction, -direction):
+        unchanged = 0
+        for _ in range(steps):
+            node = target(root,action)
+            if node is not None:
+                return node,root
+            x1,y1,x2,y2 = nexus_viewport(root,size)
+            # Inside the outer padding, outside the nested graph canvas.
+            x = x1 + max(3,int((x2-x1)*.045))
+            start = y1 + int((y2-y1)*.67)
+            end = y1 + int((y2-y1)*.38)
+            if sign < 0:
+                start,end = end,start
+            before = ET.tostring(root)
+            adb("shell","input","swipe",str(x),str(start),str(x),str(end),"650")
+            time.sleep(.7)
+            _,root = tree()
+            unchanged = unchanged+1 if ET.tostring(root) == before else 0
+            if unchanged >= 2:
+                break
+        node = target(root,action)
+        if node is not None:
+            return node,root
+    raise RuntimeError("Nexus control not reachable: " + ", ".join(tokens))
+
+def nexus_text(node):
+    return " ".join(v for child in node.iter("node") for v in
+                    (child.get("text",""),child.get("content-desc","")) if v)
+
+def nexus_tap(root, token, size, direction=1):
+    node,root = nexus_seek(root,[token],size,direction,action=True)
+    tap_node(node)
+    return tree()[1]
+
+def check_nexus(root, size, out, case):
+    entry = matching_nodes(root,"시스템 현황 열기")
+    assert entry, "global status entry missing"
+    tap_node(entry[0])
+    try:
+        _,root = tree()
+        root = nexus_tap(root,"nexus-expand",size)
+        root = nexus_tap(root,"nexus-tab-catalog",size)
+        root = nexus_tap(root,"nexus-catalog-toggle",size)
+        root = nexus_tap(root,"nexus-catalog-feature-B07",size)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
+        assert "B07" in nexus_text(node), "selected graph feature did not change"
+        root = nexus_tap(root,"nexus-coverage-toggle",size,-1)
+        coverage,root = nexus_seek(root,["nexus-coverage-summary"],size)
+        assert "등록 20/51개" in nexus_text(coverage) and "미등록 31개" in nexus_text(coverage), "registry coverage must match design catalog"
+        selection,root = nexus_seek(root,["nexus-coverage-selection"],size,-1)
+        assert re.search(r"상태 행 [0-6]/6",nexus_text(selection)), "B07 row presence must have six registered IDs"
+        save_check(out,case+"-nexus-coverage",tree()[0])
+        root = nexus_tap(root,"nexus-coverage-toggle",size)
+        root = nexus_tap(root,"nexus-graph-mode-downstream",size)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size)
+        assert "선택 범위 37개" in nexus_text(summary), "B07 downstream closure not shown"
+        save_check(out,case+"-nexus-downstream",tree()[0])
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size,-1)
+        assert "100%" in nexus_text(zoom_node), "initial graph zoom not 100%"
+        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "125%" in nexus_text(zoom_node), "zoom action did not increase scale"
+        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "150%" in nexus_text(zoom_node), "upper graph zoom not reached"
+        limit,root = nexus_seek(root,["nexus-graph-zoom-in"],size,-1)
+        assert limit.get("enabled") == "false", "zoom limit not disabled"
+        root = nexus_tap(root,"nexus-graph-zoom-out",size,-1)
+        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        assert "125%" in nexus_text(zoom_node), "zoom out did not change scale"
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        def position(node):
+            m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
+            assert m, "minimap accessible position missing"
+            return tuple(map(int,m.groups()))
+        def map_height(node):
+            m = re.search(r"실제 지도 높이 (\d+)px",nexus_text(node))
+            assert m, "measured graph height missing"
+            return int(m.group(1))
+        normal_height = map_height(mini)
+        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        large_height = map_height(mini)
+        assert large_height > normal_height > 0, "expanded graph viewport did not grow"
+        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        assert map_height(mini) == normal_height, "normal graph viewport not restored"
+        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size)
+        assert "B07 → U01" in nexus_text(trace), "first direct design edge not selected"
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 1/" in nexus_text(summary) and "선택 범위 37개" in nexus_text(summary), "trace must isolate one edge without changing scope"
+        root = nexus_tap(root,"nexus-trace-next",size)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
+        assert "B07 → U02" in nexus_text(trace), "next trace did not move to the next registered edge"
+        root = nexus_tap(root,"nexus-trace-prev",size)
+        trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
+        assert "B07 → U01" in nexus_text(trace), "previous trace did not restore the edge"
+        root = nexus_tap(root,"nexus-trace-from",size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        trace_from = position(mini)
+        root = nexus_tap(root,"nexus-trace-to",size,-1)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        trace_to = position(mini)
+        assert trace_from != trace_to, "trace endpoint jump did not move viewport"
+        save_check(out,case+"-nexus-trace",tree()[0])
+        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 1/" not in nexus_text(summary), "full edge scope did not return"
+        root = nexus_tap(root,"nexus-path-picker",size)
+        # The popup has its own scroll area. Do not swipe the underlying graph.
+        target = None
+        for _ in range(18):
+            popup = nexus_tag(root,"nexus-path-menu",size)
+            assert popup is not None, "path chooser popup not accessible"
+            x1,y1,x2,y2 = bounds(popup)
+            target = nexus_tag(root,"nexus-path-target-U06",size,action=True,viewport=(x1,y1,x2,y2))
+            if target is not None:
+                break
+            x = (x1+x2)//2
+            adb("shell","input","swipe",str(x),str(y1+int((y2-y1)*.68)),
+                str(x),str(y1+int((y2-y1)*.38)),"650")
+            time.sleep(.5)
+            _,root = tree()
+        assert target is not None, "U06 path destination not reachable"
+        tap_node(target)
+        _,root = tree()
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "최단 설계 경로" in nexus_text(label) and "2선" in nexus_text(label), "shortest design chain not shown"
+        root = nexus_tap(root,"nexus-path-branches",size,-1)
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "5개 기능" in nexus_text(label) and "6선" in nexus_text(label), "all registered B07-U06 branches not shown"
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 6/" in nexus_text(summary), "branch graph and label disagree"
+        save_check(out,case+"-nexus-path-branches",tree()[0])
+        root = nexus_tap(root,"nexus-path-shortest",size)
+        label,root = nexus_seek(root,["nexus-path-label"],size)
+        assert "최단 설계 경로" in nexus_text(label) and "2선" in nexus_text(label), "shortest mode not restored"
+        root = nexus_tap(root,"nexus-path-clear",size,-1)
+        summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
+        assert "표시 설계선 2/" not in nexus_text(summary) and "표시 설계선 6/" not in nexus_text(summary), "path clear did not restore scope"
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        before = position(mini)
+        x1,y1,x2,y2 = bounds(mini)
+        # Pick the opposite end of the map, relative to its actual viewport.
+        x = x1+int((x2-x1)*(.88 if before[0]<50 else .12))
+        y = y1+int((y2-y1)*(.88 if before[1]<50 else .12))
+        adb("shell","input","tap",str(x),str(y))
+        time.sleep(1)
+        _,root = tree()
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        after = position(mini)
+        assert before != after, "minimap tap did not move actual viewport"
+        save_check(out,case+"-nexus-minimap",tree()[0])
+        root = nexus_tap(root,"nexus-to-observed",size,-1)
+        root = nexus_tap(root,"nexus-boundary-map-LINK",size)
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-boundary",tree()[0])
+        root = nexus_tap(root,"nexus-evidence-section-resource",size,-1)
+        root = nexus_tap(root,"nexus-resource-map-VOICE_TRANSPORT",size)
+        _,root = nexus_seek(root,["nexus-resource-topology"],size)
+        save_check(out,case+"-nexus-resource",tree()[0])
+        # Registered sharing must remain discoverable even without an active issue.
+        root = nexus_tap(root,"nexus-evidence-section-shared",size,-1)
+        root = nexus_tap(root,"nexus-evidence-shared-caption",size)
+        _,root = nexus_seek(root,["nexus-shared-topology"],size)
+        summary,root = nexus_seek(root,["nexus-shared-summary"],size)
+        assert "직접 연결 기능 2개" in nexus_text(summary), "caption status should map to exactly two features"
+        _,root = nexus_seek(root,["nexus-shared-feature-U02"],size)
+        _,root = nexus_seek(root,["nexus-shared-feature-U03"],size)
+        save_check(out,case+"-nexus-shared-caption",tree()[0])
+        root = nexus_tap(root,"nexus-shared-feature-U03",size)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        assert "U03" in nexus_text(node), "shared membership did not open the selected design feature"
+        root = nexus_tap(root,"nexus-feature-shared-caption",size,-1)
+        _,root = nexus_seek(root,["nexus-evidence-title"],size,-1)
+        summary,root = nexus_seek(root,["nexus-shared-summary"],size)
+        assert "직접 연결 기능 2개" in nexus_text(summary), "feature shortcut did not open focused shared topology"
+        _,root = nexus_seek(root,["nexus-shared-status-caption"],size,-1)
+        save_check(out,case+"-nexus-shared-roundtrip",tree()[0])
+        root = nexus_tap(root,"nexus-shared-feature-U03",size)
+        root = nexus_tap(root,"nexus-components-open",size,-1)
+        title,root = nexus_seek(root,["nexus-components-title"],size)
+        assert "U03" in nexus_text(title), "component drill-down lost feature"
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 2개" in nexus_text(summary), "media caption direct registry count"
+        root = nexus_tap(root,"nexus-component-node-caption",size)
+        _,root = nexus_seek(root,["nexus-component-detail-caption"],size)
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-media-components",tree()[0])
+        root = nexus_tap(root,"nexus-components-return",size,-1)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size)
+        assert "U03" in nexus_text(node), "component return lost selection"
+        root = nexus_tap(root,"nexus-feature-shared-caption",size,-1)
+        _,root = nexus_seek(root,["nexus-evidence-title"],size,-1)
+        root = nexus_tap(root,"nexus-shared-feature-U02",size)
+        root = nexus_tap(root,"nexus-components-open",size,-1)
+        root = nexus_tap(root,"nexus-components-mode-caption",size)
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 5개" in nexus_text(summary), "caption reference path count"
+        root = nexus_tap(root,"nexus-component-node-hud",size)
+        _,root = nexus_seek(root,["nexus-component-detail-hud"],size)
+        _,root = nexus_seek(root,["nexus-boundary-detail"],size)
+        save_check(out,case+"-nexus-caption-components",tree()[0])
+        root = nexus_tap(root,"nexus-components-mode-direct",size,-1)
+        summary,root = nexus_seek(root,["nexus-components-summary"],size)
+        assert "구성 상태 1개" in nexus_text(summary), "direct registry was not restored"
+        root = nexus_tap(root,"nexus-tab-timeline",size,-1)
+        root = nexus_tap(root,"nexus-timeline-read",size)
+        node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
+        rid = node.get("resource-id","").split("/")[-1]
+        if rid.startswith("nexus-timeline-map-"):
+            root = nexus_tap(root,rid,size)
+            _,root = nexus_seek(root,["nexus-past-map"],size)
+            save_check(out,case+"-nexus-past",tree()[0])
+            root = nexus_tap(root,"nexus-past-return",size)
+            _,root = nexus_seek(root,["nexus-timeline-read"],size)
+            history = "actual-retained-event"
+        else:
+            history = "empty" if rid.endswith("-empty") else "unavailable"
+            save_check(out,case+"-nexus-history-"+history,tree()[0])
+        # Closing the dedicated monitor must return to the actual status screen.
+        root = nexus_tap(root,"nexus-expand",size,-1)
+        collapsed,root = nexus_seek(root,["nexus-expand"],size)
+        assert "연결망·문제 상세 보기" in nexus_text(collapsed), "Nexus return did not restore status list"
+        return {"selected_feature":"B07","downstream_count":37,"dedicated_monitor_return":True,"minimap_before":before,
+                "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
+                "boundary_detail":True,"resource_map":True,
+                "design_edge_trace":True,"trace_from":trace_from,"trace_to":trace_to,
+                "design_path_branches":True,
+                "shared_status_membership":True,
+                "shared_status_roundtrip":True,
+                "feature_components":True,
+                "graph_height_normal":normal_height,"graph_height_large":large_height,
+                "pinch_verified":False,
+                "history_path":history,"hardware_verified":False}
+    finally:
+        back_to_root(out,case,"nexus")
+
 def check_settings_tasks(root, size, out, case):
     gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
             and n.get("content-desc") == "설정"]
@@ -1058,6 +1347,7 @@ def main():
     p.add_argument("--caption-ux", action="store_true", help="verify three direct caption entry modes without capture")
     p.add_argument("--optical-controls", action="store_true", help="verify actual system filters and disconnected device read guard")
     p.add_argument("--lyrics-ux", action="store_true", help="verify native LRC error feedback and correction without a device write")
+    p.add_argument("--nexus-ux", action="store_true", help="verify native topology navigation and actual retained history availability")
     a = p.parse_args()
     a.out.mkdir(parents=True, exist_ok=True)
     evidence = []
@@ -1205,6 +1495,16 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
+                if a.nexus_ux and index == 4:
+                    try:
+                        _, root = tree()
+                        result = check_nexus(root, size, a.out, case)
+                        checks.append({"case": case, "check": "nexus-ux", "passed": True, **result})
+                    except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                        failure = {"case": case, "check": "nexus-ux", "passed": False, "error": str(exc)}
+                        checks.append(failure)
+                        failures.append(failure)
+                        print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False))
                 if a.optical_controls and index == 4:
                     for check, run in (("optical-device", check_optical_device), ("optical-status", check_optical_system)):
                         try:
@@ -1235,6 +1535,7 @@ def main():
     expected_checks += 2 if a.caption_ux else 0
     expected_checks += 6 if a.optical_controls else 0
     expected_checks += 3 if a.lyrics_ux else 0
+    expected_checks += 3 if a.nexus_ux else 0
     assert len(checks) == expected_checks, f"completed only {len(checks)} of {expected_checks} interaction checks"
     assert not failures, f"{len(failures)} interaction checks failed: {failures}"
 

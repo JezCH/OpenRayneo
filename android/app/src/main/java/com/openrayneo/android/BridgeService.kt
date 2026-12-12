@@ -5846,7 +5846,7 @@ internal class BridgeService : Service() {
         mediaCaptionState = cleared
         mediaCaptureEpoch = 0L
         if (translator.mediaSessionId == id) translator.stop(reason)
-        diagnosticEvent("caption-session", summary)
+        diagnosticEvent("caption-session", summary + NexusTimeline.mediaRunTag(id))
         if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
         notifyUI()
     }
@@ -6858,6 +6858,47 @@ internal class BridgeService : Service() {
         return true
     }
 
+    private fun sharedCurrentIssues(): List<NexusIssue>? {
+        if (!initialized || destroyed || Looper.myLooper() != Looper.getMainLooper()) return null
+        return runCatching {
+            val sync = recordSync.state
+            val endpoint = agentServer.state
+            val archive = conversations.state.recovery
+            val outbox = agent.harness.recovery
+            val moved = migration.state
+            val audio = audioLevels
+            val media = mediaCaptionState
+            val g = state
+            NexusCurrentIssues.evaluate(NexusCurrentIssues.Input(
+                sync = NexusCurrentIssues.Endpoint(sync.enabled, sync.failure),
+                agent = NexusCurrentIssues.Endpoint(endpoint.enabled, endpoint.failure),
+                exchangeFailed = sync.exchangeFailed, audioTransferFailed = sync.audioTransferFailed,
+                archive = NexusCurrentIssues.Archive(archive.keyUnavailable, archive.quarantined.size, archive.unreadable.size, archive.recovered.size),
+                outbox = NexusCurrentIssues.Outbox(outbox.keyUnavailable, outbox.quarantined.size, outbox.unreadable, outbox.recovered, outbox.skippedRows),
+                migrationPreviewFailed = moved.previewFailed, migrationFailed = moved.failed,
+                linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name, clockSent = deviceSettings.state.initialization.clockSent,
+                audioActive = audio.active, audioDropped = audio.dropped,
+                mediaCurrent = media.id != null, mediaDropped = media.dropped,
+                navigationClosePending = g.nativeNavigationClosePending, mediaInterrupted = g.mediaSubtitleInterrupted,
+                mediaError = media.phase == MediaCapturePhase.ERROR, hudError = g.error != null,
+                recordError = conversations.state.error != null, chatError = chatContinuity.error.isNotBlank()
+            )) + NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
+                linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name,
+                audioPhase = audio.coordinatorState().phase.name,
+                navigationEnabled = g.navigation.enabled, notificationsEnabled = appNotificationsEnabled, focused = focusMode,
+                notificationAllowed = runCatching {
+                    getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+                        android.content.ComponentName(this, NavigationNotifications::class.java))
+                }.getOrNull(), listenerConnected = navigation.connected,
+                captionAudioCheck = media.busy && !translator.wakeActive &&
+                    SystemStatusPolicy.playbackNeedsCheck(SystemStatusPolicy.playback(media.phase.name, media.samples.toLong(), media.heardNonzero), media.samples.toLong()),
+                mediaSamples = media.samples.toLong(),
+                approvals = codex.requests.size + agentServer.reviews.size,
+                attention = agentServer.receipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
+            ))
+        }.getOrNull()
+    }
+
     private fun selfStatusSnapshot(): JSONObject {
         val c = conversations.state
         val linked = state.link.phase == LinkPhase.FULL && !state.disconnecting
@@ -6893,6 +6934,11 @@ internal class BridgeService : Service() {
             .put("wakeArchiveTurns", chatContinuity.state.wakeTurns.size)
             .put("recentNativeTurns", nativeChatHistory.size)
             .put("sharedChatError", chatContinuity.error.isNotBlank())
+            .put("sharedCurrentProblems", NexusSelfStatus.current(sharedCurrentIssues()))
+            .put("retainedProblems", NexusSelfStatus.history(
+                if (::diagnosticTrace.isInitialized && !destroyed && Looper.myLooper() == Looper.getMainLooper())
+                    runCatching { diagnosticTrace.retainedProblemView() }.getOrNull()
+                else null))
             .put("scope", "phone-side observations; configured/ready does not prove model response; no physical HUD verification")
     }
 
@@ -6920,6 +6966,8 @@ internal class BridgeService : Service() {
             append("\n기록: ").append(if (s.getBoolean("recording")) "작동 중" else "대기")
             append(" · 순정 내비 시작 조건: ").append(if (s.getBoolean("nativeStartCanRun")) "충족" else "미충족")
             if (attention.isNotEmpty()) append("\n확인 필요: ").append(attention.joinToString(", "))
+            append("\n").append(NexusSelfStatus.currentAnswer(s.getJSONObject("sharedCurrentProblems")))
+            append("\n").append(NexusSelfStatus.answer(s.getJSONObject("retainedProblems")))
             append("\n실제 HUD·AI 응답은 별도 확인. 전체 증거는 휴대폰 진단 보고서.")
         }
     }
@@ -7832,9 +7880,16 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
-            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount), true)
+            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
+            // Existing state owners publish typed outcomes; never export notice,
+            // credentials, addresses, record IDs or free-form exception text.
+            val sync = recordSync.state
+            diagnosticEvent("record-sync", "failure=${sync.failure?.name ?: "NONE"} exchangeFailed=${sync.exchangeFailed} audioFailed=${sync.audioTransferFailed}", true)
+            diagnosticEvent("agent-endpoint", "failure=${agentServer.state.failure?.name ?: "NONE"}", true)
+            val migrationState = migration.state
+            diagnosticEvent("record-migration", "previewFailed=${migrationState.previewFailed} transferFailed=${migrationState.failed > 0}", true)
             diagnosticEvent("ai", "phoneRunning=${agent.running} computerRunning=${codex.running} voicePending=$voiceAiPending hintPending=${pendingNativeHint != null} stream=${realtimeStreamId != null} preview=${realtimePreviewRequest != 0L} answerPresent=${state.answer != null}", true)
         }
     }
