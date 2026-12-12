@@ -182,4 +182,29 @@ class RelayDiagnosticExportTest {
             "나".repeat(9_000), null, true)
         assertEquals(RelayDiagnosticExport.QUESTION_CHARS, long.substringAfterLast("Q: ").substringBefore('\n').length)
     }
+
+    @Test fun timingUsesMonotonicRequestOffsetsAndDoesNotInventMissingBoundaries() {
+        var now = 1000L
+        val e = RelayDiagnosticExport.Evidence(clockMs = { now })
+        val b = RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT
+        now = 1010L; e.mark(b)
+        now = 1020L
+        val tool = e.startTool("device_read", true)
+        now = 1070L; e.toolReturned(tool, true, emptyMap())
+        now = 1080L; e.mark(b)
+        e.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
+        now = 1095L; e.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
+        val pending = e.render("phone-explicit")
+        assertTrue(pending.contains("directSubmitMs=10"))
+        assertTrue(pending.contains("directReturnMs=80"))
+        assertTrue(pending.contains("directSettledMs=95"))
+        assertTrue(pending.contains("callbackReturnMs=unobserved"))
+        assertTrue(pending.contains("step1StartMs=20 step1ReturnMs=70 step1ElapsedMs=50"))
+        now = 1100L; e.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
+        assertTrue(e.render("phone-explicit").contains("callbackReturnMs=100"))
+        val restored = RelayDiagnosticExport.Evidence(true) { now }
+        restored.mark(b)
+        assertTrue(restored.render("other").contains("timing=unavailable-after-restart"))
+        assertFalse(restored.render("other").contains("directSubmitMs="))
+    }
 }

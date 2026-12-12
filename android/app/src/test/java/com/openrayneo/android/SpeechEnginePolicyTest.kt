@@ -96,6 +96,18 @@ class SpeechEnginePolicyTest {
         assertEquals("stream", SpeechEnginePolicy.captionEngine("ko", none))
     }
 
+    @Test fun automaticKoreanAndTwoPassRequireLanguageTaggedAsrButOriginalFallbackRemains() {
+        val policy = SpeechEnginePolicy
+        assertEquals(true, policy.requiresTaggedCaption("auto", true, false, false))
+        assertEquals(true, policy.requiresTaggedCaption("auto", false, true, false))
+        assertEquals(true, policy.requiresTaggedCaption("auto", false, false, true))
+        assertEquals(false, policy.requiresTaggedCaption("auto", false, false, false))
+        for (language in listOf("ko", "en", "ja", "zh"))
+            assertEquals(false, policy.requiresTaggedCaption(language, true, false, false))
+        assertEquals("nemotron", policy.captionEngine("auto", device))
+        assertEquals("gemini", policy.captionEngine("auto", withGemini))
+    }
+
     @Test fun englishCaptionsPreferNemotronThenGemini() {
         assertEquals("nemotron", SpeechEnginePolicy.captionEngine("en", device))
         assertEquals("gemini", SpeechEnginePolicy.captionEngine("en", withGemini))

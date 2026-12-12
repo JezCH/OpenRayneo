@@ -62,7 +62,9 @@ internal object NativeExplicitVoicePolicy {
             text.removePrefix("```json\n").removeSuffix("\n```").trim() else text
         // Some existing chat models respond in plain text despite the JSON
         // request. Preserve the answer, but never infer a tool action from it.
-        val body = runCatching { JSONObject(json) }.getOrNull()
+        // A route is an execution decision, not loose model prose. Validate the original
+        // grammar before JSONObject can normalize duplicate keys or trailing values.
+        val body = runCatching { StrictCommandJson.objectValue(json, 32_768) }.getOrNull()
             ?: return if (!json.startsWith("{") && !json.startsWith("[") && !json.startsWith("```"))
                 Decision(false, text) else null
         return when (body.opt("route")) {
@@ -114,7 +116,7 @@ internal object NativeDirectNavigationPolicy {
                 it.removePrefix("\u0060\u0060\u0060json\n").removeSuffix("\n\u0060\u0060\u0060").trim()
             else it
         }
-        val body = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        val body = runCatching { StrictCommandJson.objectValue(text, 2048) }.getOrNull() ?: return null
         if (body.length() != 2 || body.opt("route") != "native_navigation") return null
         val destination = (body.opt("destination") as? String)?.trim() ?: return null
         if (destination.length !in 1..120 || destination.any(Char::isISOControl)) return null

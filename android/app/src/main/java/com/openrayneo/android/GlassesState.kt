@@ -30,6 +30,8 @@ internal data class PageSession(
     val nativeSubtitle: NativeSubtitleStart? = null,
     val nativeHint: NativeHintStart? = null,
     val nativePaused: Boolean = false,
+    // Explicit caption handoff requires matching peer terminal, not socket write.
+    val captionCloseRequiresPeer: Boolean = false,
 )
 internal data class TranslationView(val source: String = "", val target: String = "", val final: Boolean = true)
 internal data class NavigationState(val enabled: Boolean = false, val key: String? = null, val frame: String? = null)
@@ -68,14 +70,19 @@ internal data class GlassesState(
         link.phase == LinkPhase.FULL && !disconnecting && ownership == DisplayOwnership.YIELDED &&
         intent == DisplayIntent.Idle && session == null && !navigation.enabled &&
         !nativeNavigationClosePending && error == null
+    // A matched accepted native hint terminal may also be consumed by an
+    // explicit caption selection. The actual new page still needs its own START.
+    val canReselectEndedNativeHint get() = nativeHintEnded &&
+        link.phase == LinkPhase.FULL && !disconnecting && ownership == DisplayOwnership.YIELDED &&
+        intent == DisplayIntent.Idle && session == null && !navigation.enabled &&
+        !nativeNavigationClosePending && error == null
     /** All explicit phone caption/translation/wake selections use the same
-     * local page admission. A matched ended playback page allows fresh user
-     * selection, not automatic replay. An unresolved peer voice or external
-     * page cannot be replaced merely because the local capture has stopped. */
+     * local page admission. A matched ended playback or hint page allows fresh
+     * user selection, not automatic replay. Unknown peer ownership stays blocked. */
     fun canSelectPhoneCaption(peerVoiceOpen: Boolean): Boolean =
         link.phase == LinkPhase.FULL && !disconnecting && intent == DisplayIntent.Idle &&
             session == null && !navigation.enabled && !nativeNavigationClosePending &&
-            !peerVoiceOpen && (ownership == DisplayOwnership.APP || canReselectMediaSubtitle)
+            !peerVoiceOpen && (ownership == DisplayOwnership.APP || canReselectMediaSubtitle || canReselectEndedNativeHint)
 
     val displayDescription: String get() = when {
         disconnecting -> "안경 세션 닫는 중"
@@ -134,6 +141,7 @@ internal sealed interface GlassesEvent {
     data object NativeNavigationPeerClosed : GlassesEvent
     data object ReselectAfterNativeNavigation : GlassesEvent
     data object PauseDisplay : GlassesEvent
+    data class ClosePromptForCaption(val id: Long) : GlassesEvent
     /** Explicit document selection, not a generic display cleanup. */
     data object PreparePrompter : GlassesEvent
     data object OpenStandby : GlassesEvent
