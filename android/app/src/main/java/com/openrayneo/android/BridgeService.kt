@@ -2726,7 +2726,10 @@ internal class BridgeService : Service() {
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
             nativeHostSupport = { !destroyed && !state.disconnecting && hasLiveNativeHostSource() },
             bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
-            linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) })
+            linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) },
+            resumeInitialRestore = {
+                if (hostVisible && !stopAfterDisconnect) restoreLastConnection()
+            })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
         deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)

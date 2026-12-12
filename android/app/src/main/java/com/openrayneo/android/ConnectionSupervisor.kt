@@ -35,6 +35,7 @@ internal class ConnectionSupervisor(
     private val nativeHostSupport: () -> Boolean = { false },
     private val bleHostCapabilityWritten: () -> Unit = {},
     private val linkEvidenceEvent: (String, String) -> Unit = { _, _ -> },
+    private val resumeInitialRestore: () -> Unit = {},
 ) : RayneoConnection.Listener {
     val transport = RayneoConnection(context, this)
     var state = LinkState(); private set
@@ -104,11 +105,19 @@ internal class ConnectionSupervisor(
                         transport.abortConnection("휴대폰 블루투스 꺼짐")
                     } else if (waiting) publish(LinkState(LinkPhase.DISCONNECTED, "안경 미연결 · 블루투스 꺼짐", state.lastFailure, true))
                 }
-                BluetoothAdapter.STATE_ON -> if (waiting && target != null && !automatic) {
-                    // Adapter restart invalidates the old scan registrations and
-                    // their silence premise, not the authenticated device identity.
-                    scanFallback.reset()
-                    failures = 0; scheduleWatch(1_000)
+                BluetoothAdapter.STATE_ON -> {
+                    if (waiting && target != null && !automatic) {
+                        // Adapter restart invalidates the old scan registrations and
+                        // their silence premise, not the authenticated device identity.
+                        scanFallback.reset()
+                        failures = 0; scheduleWatch(1_000)
+                    } else if (!restoreAttempted && !waiting && !automatic && target == null &&
+                        state.phase == LinkPhase.DISCONNECTED && adapterEnabled()) {
+                        // Opening the app with Bluetooth off leaves restoreLast
+                        // unconsumed and without a target. The visible host alone
+                        // may resume its ordinary authenticated restore entry.
+                        resumeInitialRestore()
+                    }
                 }
             }
         }
