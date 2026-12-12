@@ -19,6 +19,16 @@ internal object ProactiveHintPolicy {
         private val seen = linkedMapOf<String, Long>()
         private val fillers = setOf("네", "예", "응", "음", "어", "아", "그래", "그렇구나", "알겠어", "알겠습니다",
             "맞아", "맞아요", "고마워", "감사합니다", "okay", "ok", "yes", "yeah", "um", "uh")
+        // Repeated nonlexical hesitation is not a new conversation question.
+        // Never use utterance length, arbitrary substring cues or punctuation-
+        // stripping on the duplicate identity. A question mark always wins.
+        private val hesitationToken = Regex("(?:음{1,8}|으음|어|um|uh|hmm|erm)")
+        private val hesitationSeparator = Regex("[\\s,.…，。、]+")
+        private fun hesitationOnly(text: String): Boolean {
+            if ('?' in text) return false
+            val tokens = text.split(hesitationSeparator).filter { it.isNotEmpty() }
+            return tokens.isNotEmpty() && tokens.all(hesitationToken::matches)
+        }
         fun clear() { scope = ""; seen.clear() }
         fun accept(source: String, record: String, text: String, now: Long): Boolean {
             if (record.isBlank()) return false
@@ -27,7 +37,7 @@ internal object ProactiveHintPolicy {
             val normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
                 .trim().lowercase(java.util.Locale.ROOT).replace('？', '?').trimEnd('.', '!', '。', '！')
                 .trim().replace(Regex("\\s+"), " ")
-            if (normalized.isBlank() || normalized in fillers) return false
+            if (normalized.isBlank() || normalized in fillers || hesitationOnly(normalized)) return false
             seen.entries.removeAll { now - it.value !in 0L until DUPLICATE_MS }
             if (normalized in seen) return false
             seen[normalized] = now

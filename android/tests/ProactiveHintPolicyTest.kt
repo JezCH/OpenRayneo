@@ -38,5 +38,19 @@ fun main() {
     verify(input.accept("ALWAYS_ON", "s", "계약 일정", 30102))
     input.clear()
     verify(input.accept("ALWAYS_ON", "s", "계약 일정", 30103))
+    input.clear()
+    // Repeated hesitation may be split into multiple ASR tokens or joined.
+    for (filler in listOf("음음음", "으음", "음, 음", "음… 어", "um uh", "hmm", "erm, um", "음。음")) {
+        verify(!input.accept("REALTIME", "coach", filler, 40000))
+        verify(!input.accept("ALWAYS_ON", "coach", filler, 40001))
+    }
+    // Do not discard short substantive utterances or question cues.
+    for (meaningful in listOf("왜", "안 돼", "싫어", "보류", "삼일", "5억", "아아", "어어!", "음?", "어?", "음 음?", "음, 안 돼", "um, no", "hmm?", "네?")) {
+        verify(input.accept("REALTIME", "coach", meaningful, 40002))
+        verify(input.accept("ALWAYS_ON", "coach", meaningful, 40003))
+    }
+    verify(input.accept("REALTIME", "coach", "음, 계약 일정은요?", 40004))
+    verify(!input.accept("REALTIME", "coach", "음, 계약 일정은요?", 40005))
+    verify(input.accept("REALTIME", "coach", "음 계약 일정은요?", 40006))
     println("$n assertions passed")
 }
