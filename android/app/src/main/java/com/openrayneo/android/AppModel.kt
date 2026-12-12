@@ -202,6 +202,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     var state by mutableStateOf(CompanionState())
         private set
+    var replyCoachChoice by mutableStateOf<ReplyCoachPolicy.ChoiceView?>(null)
+        private set
 
     var config by mutableStateOf(JSONObject())
         private set
@@ -866,6 +868,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
             override fun onServiceDisconnected(name: ComponentName) {
                 bridge = null
+                replyCoachChoice = null
                 state = CompanionState()
             }
         }
@@ -929,6 +932,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
         val s = bridge ?: return
+        replyCoachChoice = s.replyCoachChoiceView()
         state =
             CompanionState(
                 available = true,
@@ -1079,6 +1083,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
         listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        values[ReplyCoachPolicy.SCENE_KEY]?.let { require(ReplyCoachPolicy.Scene.entries.any { scene -> scene.id == it }) { "대화 상황을 선택하세요." } }
+        values[ReplyCoachPolicy.COUNT_KEY]?.let { require(it in setOf("2", "3")) { "응답 초안 수를 선택하세요." } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
             require(it.isBlank() || SpeechEnginePolicy.nativeOverride(it) != null) { "안경 AI 호출용 한국어 모델을 선택하세요" }
         }
@@ -1135,11 +1141,14 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         config = committed
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
-        if (mobileChanged) bridge?.clearAgent(resetContext = false)
+        if (mobileChanged) {
+            bridge?.clearReplyCoachContext()
+            bridge?.clearAgent(resetContext = false)
+        }
         if (listOf("ambientWakeEnabled", "ambientWakeContext", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "fastRealtimeHints", "nativeAutoAnswer", "mobileAgentBackend", "answerLanguage").any { old.optString(it) != updated.optString(it) }) bridge?.resetAmbientWake()
         if (listOf("voiceAlwaysOnStart", "nativeAutoAnswer", "audioRetention", "asrEngine", "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey").any { old.optString(it) != updated.optString(it) }) bridge?.cancelVoiceAlwaysOnStart()
-        if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, "answerLanguage", "answerMaxChars")
-                .any { old.optString(it) != updated.optString(it) }) bridge?.cancelRealtimeStream()
+        if (listOf("fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "answerLanguage", "answerMaxChars")
+                .any { old.optString(it) != updated.optString(it) }) bridge?.clearReplyCoachContext()
         if (listOf("audioRetention", "asrEngine").any { old.optString(it) != updated.optString(it) }) bridge?.cancelAlwaysOnRecovery()
         if (mobileChanged) phoneHistory = emptyList()
         if (computerChanged) {
@@ -1165,6 +1174,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 "memorySuggestionLimit" -> config.optString(it).toIntOrNull()?.takeIf { n -> n in AutomaticMemoryPolicy.limits }?.toString() ?: "3"
                 "ttsOutput" -> config.optString(it).takeIf { value -> value in setOf("headphones", "media") } ?: "headphones"
                 "ttsRate", "ttsPitch" -> config.optString(it).ifBlank { "1.0" }
+                ReplyCoachPolicy.SCENE_KEY -> ReplyCoachPolicy.scene(config.optString(it)).id
+                ReplyCoachPolicy.COUNT_KEY -> ReplyCoachPolicy.optionCount(config.optString(it)).toString()
                 else -> config.optString(it)
             }
         }
@@ -1177,7 +1188,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 

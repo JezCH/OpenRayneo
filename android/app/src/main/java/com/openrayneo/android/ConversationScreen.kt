@@ -214,6 +214,14 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 } else {
                     Text(if (state.reprocessing) "저장된 원본 재전사 중 · 새 녹음 아님" else recording(s).label + " · " + state.mode.title + " · 오디오 ${state.decodedSeconds.toInt()}초 수신")
+                    val coachRecord = state.activeRecord?.id
+                    if (s.available && state.running && !state.stopping && !state.reprocessing &&
+                        state.source == ConversationSource.REALTIME && coachRecord != null &&
+                        model.config.optBoolean(ReplyCoachPolicy.KEY) && !AiModelSelection.legacy(model.config) &&
+                        AiModelSelection.direct(model.config) != null) {
+                        ReplyCoachChoicePanel(model, coachRecord)
+                        ReplyCoachContextEditor(model, coachRecord)
+                    }
                     if (state.activeRecord?.transcriptOnly == true) Note("기기 내장 전사 · 원본 음성 미보존")
                     if (state.voiceGate.isNotEmpty()) Text(state.voiceGate)
                 }
@@ -891,4 +899,54 @@ internal fun HistoricalSpeakerDialog(
         dismiss()
     }, enabled = count > 0 && (!split || name.isNotBlank())) { Text("${count}개 ${if (split) "분리" else "수정"} 확인") } },
         dismissButton = { OpticalDialogDismiss(onClick = dismiss) { Text("취소") } })
+}
+
+
+/** A context note belongs to the live record, never to saved memory or a later session. */
+@Composable
+private fun ReplyCoachContextEditor(model: AppModel, recordId: String) {
+    // Re-read the authoritative service after any explicit apply, even if the
+    // live record's published state did not otherwise change.
+    var refresh by remember(recordId) { mutableIntStateOf(0) }
+    val active = remember(recordId, refresh, model.state, model.config) {
+        runCatching { model.service().replyCoachContextFor(recordId) }.getOrDefault("")
+    }
+    var draft by remember(recordId, active) { mutableStateOf(active) }
+    val valid = remember(draft) { runCatching { ReplyCoachPolicy.validateContext(draft) }.isSuccess }
+    SectionLabel("이번 대화의 상황 메모")
+    OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(),
+        label = { Text("회의 목표·합의 범위 등") }, minLines = 2, maxLines = 4,
+        isError = !valid, supportingText = { Text("${draft.length}/${ReplyCoachPolicy.CONTEXT_MAX_CHARS}자") },
+        shape = OpticalControlShape)
+    Note("적용하면 이후 응답 제안 요청에 현재 선택한 AI로 메모를 보냅니다. 다른 모델로 자동 전환하지 않습니다. 메모 자체는 앱에 저장하지 않지만 AI 서비스가 처리하며 생성된 응답 제안은 기존 기록 정책에 따라 남을 수 있습니다. 민감정보는 입력하지 마세요.")
+    ToolButton(onClick = {
+        model.attempt {
+            model.service().setReplyCoachContext(recordId, draft)
+            refresh++
+            model.notice = if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 상황 메모 적용"
+        }
+    }, enabled = valid && draft.trim() != active, modifier = Modifier.fillMaxWidth()) {
+        Text(if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 적용")
+    }
+}
+
+
+@Composable
+private fun ReplyCoachChoicePanel(model: AppModel, recordId: String) {
+    val view = model.replyCoachChoice?.takeIf { it.recordId == recordId } ?: return
+    SectionLabel("응답 초안 선택")
+    val cardId = view.cardId
+    if (cardId != null) {
+        for (option in view.options) {
+            ToolOutlinedButton(onClick = { model.attempt {
+                model.service().selectReplyCoachOption(recordId, cardId, option.key)
+            } }, enabled = view.selected == null, modifier = Modifier.fillMaxWidth()) {
+                Text(option.key + ": " + option.text)
+            }
+        }
+        Note("직접 선택한 초안은 60초 내 다음 응답 제안 한 번에 현재 선택한 AI로 전달됩니다. 다른 모델로 자동 전환하지 않고, 발화나 합의로 간주하지 않으며 음성 출력·업무 실행을 하지 않습니다.")
+    }
+    view.selected?.let { Note("직접 선택: $it") }
+    view.observed?.let { Note("채널 1 전사 문구 일치: $it · 실제 화자·선택 여부 미확인") }
+    Note("자동 문구 일치는 화면에서만 확인합니다. 현재 대화에만 표시되며 원본 전사·화자·저장 기록을 변경하지 않습니다.")
 }

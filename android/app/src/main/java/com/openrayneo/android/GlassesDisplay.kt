@@ -348,7 +348,8 @@ internal class GlassesDisplay(
         val payload = if (active.mode == PageMode.NAVIGATION) NavigationFrame.result(id, text)
             else if (active.nativeSubtitle != null) JSONObject().put("sid", id).put("mode", 3).put("status", if (content.final) 1 else 0)
                 .put("content", JSONObject().put("source_transcript", text).apply { if (!active.nativeSubtitle.captions && !content.answer.isNullOrBlank()) put("target_translation", content.answer) })
-            else JSONObject().put("sid", id).put("mode", 4).put("status", 1).put("content", JSONObject()
+            else JSONObject().put("sid", id).put("mode", 4)
+                .put("status", if (active.nativeHint != null && !content.final) 0 else 1).put("content", JSONObject()
                 .put("source_transcript", text).put("target_translation", content.answer.orEmpty()).put("keyword_info", JSONObject.NULL).put("label", 0))
         val revision = liveContentRevision
         // Ambient already has a bounded latest-content mailbox. Do not cancel
