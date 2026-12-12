@@ -44,8 +44,12 @@ internal object KoreanRewriteStructure {
         Regex("""로\s*평가(?:된다|받|되)"""), Regex("주목받"), Regex("""크게\s*기여"""),
         Regex("""중요한\s*역할을\s*(?:한다|했다|할)"""), Regex("""시사하는\s*바가\s*크"""), Regex("""의미가\s*크다""")
     )
-    private val fencedCode = Regex("(?m)^ {0,3}(`{3,}|~{3,})[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1[ \\t]*$|\\z)")
-    private val inlineCode = Regex("(?<!`)`[^`\\n]+`(?!`)")
+    // A closing fence may be longer, but must use the same character.
+    private val fencedCode = Regex("(?m)^ {0,3}((`|~)\\2{2,})[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1\\2*[ \\t]*$|\\z)")
+    // Match the same complete backtick run, including spans containing shorter runs.
+    private val inlineCode = Regex("(?<!`)(`+)(?!`)[\\s\\S]*?(?<!`)\\1(?!`)")
+    // Upstream CLI finalizer appends this metadata; phone edits return only prose.
+    private val summaryBlock = Regex("""<!--\s*HUMANIZE-SUMMARY\b[\s\S]*?(?:-->|\z)""")
     private val quotes = Regex(""""[^"]+"|“[^”]+”|‘[^’]+’|「[^」]+」|『[^』]+』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9])""")
 
     private fun norm(text: String) = whitespace.replace(text.trim(), " ")
@@ -68,6 +72,9 @@ internal object KoreanRewriteStructure {
 
     fun assess(source: String, edited: String): Verdict {
         if (codes(source) != codes(edited)) return Verdict.REJECT
+        // Preserve an existing literal summary, but reject newly injected metadata.
+        if (summaryBlock.findAll(withoutCode(source)).map { it.value }.toList() !=
+            summaryBlock.findAll(withoutCode(edited)).map { it.value }.toList()) return Verdict.REJECT
         // Preserve all original quotations, including single-quote forms.
         // Code is already protected exactly; exclude it from quote matching.
         val oldQuotes = quoteCounts(source)
