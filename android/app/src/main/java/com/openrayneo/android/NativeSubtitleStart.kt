@@ -37,8 +37,11 @@ private object NativeStartShape {
 }
 private class NativeStartRejected(val field: String) : IllegalArgumentException(field)
 private fun rejectNative(field: String): Nothing = throw NativeStartRejected(field)
+// All rejection sites supply fixed field names, never a peer value.
+internal fun nativeStartRejectedField(error: Throwable?): String =
+    if (error is NativeStartRejected) error.field else "envelope decode"
 internal fun nativeStartRejection(frame: ProtocolCodec.Frame, error: Throwable?): String =
-    (if (error is NativeStartRejected) error.field else "envelope decode") + " · " + NativeStartShape.describe(frame)
+    nativeStartRejectedField(error) + " · " + NativeStartShape.describe(frame)
 
 /** Stock local start waits for type 2. Upstream documents SID/code/final_settings.
  * Exact device-originated behavior on 1.0.7.11 needs hardware verification.
