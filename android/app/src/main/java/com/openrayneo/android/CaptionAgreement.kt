@@ -12,6 +12,13 @@ package com.openrayneo.android
  *
  * 둘 다 순수 Kotlin이므로 JVM 단위테스트로 고정한다.
  */
+// A fixed-language SenseVoice playback round can reuse the existing ordered
+// asynchronous correction path without changing auto language or two-pass models.
+internal object CaptionSenseVoiceScheduling {
+    fun fixedMediaAsync(media: Boolean, interim: Boolean, fixedLanguage: Boolean, twoPass: Boolean): Boolean =
+        media && interim && fixedLanguage && !twoPass
+}
+
 internal class SourceAgreement {
     val committed = ArrayList<String>()
     var pending: List<String> = emptyList()
