@@ -195,7 +195,13 @@ internal class DirectModelInference(
 
     /**
      * One remote answer, moving to the next free candidate only when the provider refused on
-     * quota. No paid path exists and a failure that is not about quota keeps its original message.
+     * quota or said the selected model is gone. No paid path exists and a failure that is neither
+     * keeps its original message.
+     *
+     * A gone model (404/410) is moved away from instead of ending the turn: the provider answered
+     * that it does not serve that model, so nothing was generated, charged or effected on the
+     * attempt, and another free model the user already configured can still complete the request.
+     * A refused payment, an auth failure or a rejected payload still ends the turn as before.
      *
      * Each candidate is measured against its own free ceiling before anything is spent: an
      * alternate whose published (or learned) ceiling is smaller than the first model's receives the

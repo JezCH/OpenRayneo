@@ -331,4 +331,77 @@ class FreeModelAdmissionTest {
         // it beforehand; the fixed-model rule keeps it out.
         assertEquals(FreeModelAdmission.Kind.BLOCKED, openRouter(admission(), "openrouter/free").kind)
     }
+
+    // OpenRouter charges every :free model to one 50-request day, but "this model is gone" and
+    // "this payload is too large for this model" are answers about one model, not about the pool.
+    // Closing the pool for them would refuse models that still answer (2026-12-12 control
+    // boundary: an approval-level stop must not outlive the fact that justified it).
+    @Test fun aGoneModelDoesNotCloseItsSiblingsInASharedPool() {
+        val a = admission()
+        val gone = openRouter(a, "meta/llama-3.3-70b:free")
+        val alive = openRouter(a, "nvidia/nemotron-3.5-lightning:free")
+        assertEquals("retired", a.noteFailure(gone, 404))
+        assertEquals("retired", (a.admit(gone, "hi") as FreeModelAdmission.Outcome.Refused).code)
+        assertEquals("retired", a.quota("openrouter", "meta/llama-3.3-70b:free")?.ineligible)
+        // The pool's other models still answer, and the day they spend stays one shared day.
+        assertNull(a.quota("openrouter", "nvidia/nemotron-3.5-lightning:free")?.ineligible)
+        assertTrue(a.admit(alive, "hi") is FreeModelAdmission.Outcome.Managed)
+        assertEquals(1, a.snapshot("openrouter").dayRequests)
+    }
+
+    @Test fun aRejectedPayloadNarrowsOnlyTheModelThatSentIt() {
+        val a = admission()
+        val refused = openRouter(a, "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free")
+        val sibling = openRouter(a, "meta/llama-3.3-70b:free")
+        assertEquals("too-large", a.noteFailure(refused, 413))
+        // OpenRouter publishes no per-minute token number, so this learned ceiling is the only
+        // in-app size bound, and it belongs to the model the provider refused.
+        assertEquals("too-large",
+            (a.admit(refused, "a".repeat(9_000)) as FreeModelAdmission.Outcome.Refused).code)
+        assertTrue(a.admit(sibling, "a".repeat(9_000)) is FreeModelAdmission.Outcome.Managed)
+    }
+
+    @Test fun anAccountLevelRefusalStillClosesEveryModelOfThePool() {
+        val a = admission()
+        val first = openRouter(a, "meta/llama-3.3-70b:free")
+        val sibling = openRouter(a, "nvidia/nemotron-3.5-lightning:free")
+        assertEquals("payment", a.noteFailure(first, 402))
+        // A refused payment is about the account, so every model behind it is refused the same way.
+        assertEquals("payment", (a.admit(first, "hi") as FreeModelAdmission.Outcome.Refused).code)
+        assertEquals("payment", (a.admit(sibling, "hi") as FreeModelAdmission.Outcome.Refused).code)
+    }
+
+    @Test fun aModelNameTheLedgerCannotHoldIsStillRecordedSafely() {
+        // A custom profile's model field is arbitrary text; the ledger takes no comma, '=' or line
+        // break, and a key that threw there would fail every later admission closed.
+        val stored = StringBuilder()
+        val store = object : DurableTextStore {
+            override fun read(): String? = stored.toString().ifEmpty { null }
+            override fun write(payload: String) {
+                stored.setLength(0)
+                stored.append(payload)
+            }
+        }
+        val a = FreeModelAdmission({ now }, store = store)
+        val odd = a.route(custom, "https://openrouter.ai/api/v1", "vendor/model, beta:free")
+        assertEquals("retired", a.noteFailure(odd, 404))
+        assertTrue(stored.toString().contains("ineligible=openrouter/vendor/model_ beta:free,retired"))
+        // The write landed, so the pool's other models keep working instead of failing closed.
+        assertTrue(a.admit(a.route(custom, "https://openrouter.ai/api/v1", "vendor/other:free"), "hi")
+            is FreeModelAdmission.Outcome.Managed)
+    }
+
+    @Test fun aPerModelProviderRecordsTheGoneModelOnItsOwnBucket() {
+        val a = admission()
+        val gone = groq(a)
+        val alias = a.route(custom, "https://api.groq.com/openai/v1", "gpt-oss-20b")
+        // 410 is the provider's own "gone"; the alias must resolve to the sheet's model row so a
+        // later request under either spelling is refused from the same record.
+        assertEquals("retired", a.noteFailure(gone, 410))
+        assertEquals("retired", (a.admit(gone, "hi") as FreeModelAdmission.Outcome.Refused).code)
+        assertTrue(a.admit(alias, "hi") is FreeModelAdmission.Outcome.Managed)
+        // Reconnecting the provider clears it, as it clears every other learned failure.
+        a.clearFailures("groq")
+        assertTrue(a.admit(gone, "hi") is FreeModelAdmission.Outcome.Managed)
+    }
 }

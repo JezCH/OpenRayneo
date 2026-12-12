@@ -19,10 +19,16 @@ import java.net.URI
  *  - a known blocked host is refused before any legacy or custom profile exception.
  * Known free providers use the same budget and model rules for legacy and custom profiles.
  *
- * Every budget, cooldown, learned input ceiling and fail-closed state is keyed by
- * [QuotaScope], never by the provider alone: the free bucket a provider hands out is per model
- * (or per shared pool) and resets on the provider's own clock, so one model running out must not
- * stop its sibling and one model's one oversized request must not narrow another's.
+ * Every budget, cooldown and learned limit is keyed by [QuotaScope], never by the provider alone:
+ * the free bucket a provider hands out is per model (or per shared pool) and resets on the
+ * provider's own clock, so one model running out must not stop its sibling and one model's one
+ * oversized request must not narrow another's.
+ *
+ * A fail-closed state is keyed by what actually stopped answering. An account-level refusal
+ * (payment, auth, an unreadable ledger) belongs to the bucket, because every model of that
+ * account is refused with it. A model-level refusal — the provider says *this model* is gone
+ * (404/410) or rejected *this model's* payload (413) — belongs to the model, even when the
+ * bucket is shared: one retired id in a shared pool must not close the models that still answer.
  *
  * The separate ChatGPT subscription route and remaining unknown endpoints are unmanaged:
  * that is not proof of a free or verified supply chain (GT-02/05).
@@ -102,6 +108,11 @@ internal class FreeModelAdmission(
         val outputCapParam: String? = null,
         /** True when the refusal is the non-Chinese rule, not the free-model rule. */
         val supplyChainBlocked: Boolean = false,
+        /**
+         * The model this route asks for, in the sheet's own spelling when it lists one. Null for a
+         * route built without a model (a host-only lookup), which then has no model-level state.
+         */
+        val model: String? = null,
         /**
          * The bucket this request is charged to. Null only for a route built by hand (tests, or a
          * model-less host lookup); [admit] then uses a provider-wide scope with [limit].
@@ -267,8 +278,8 @@ internal class FreeModelAdmission(
             // a provider that shares one pool keeps all its models in that pool.
             return if (provider.accepts(name))
                 Route(provider.id, Kind.FREE, scopeOf(provider, name).limit, provider.note,
-                    provider.answerCeiling, provider.outputCapParam,
-                    scope = scopeOf(provider, name))
+                    provider.answerCeiling, provider.outputCapParam, scope = scopeOf(provider, name),
+                    model = canonicalModel(provider, name))
             else Route(provider.id, Kind.BLOCKED, null,
                 "이 무료 공급자에서는 무료 모델만 실행합니다. 유료 모델은 0원 원칙상 호출하지 않습니다")
         }
@@ -288,6 +299,48 @@ internal class FreeModelAdmission(
             QuotaScope("${provider.id}#$group", provider.id, null, entry.limit, entry.dayWindow, shared = true)
         else QuotaScope("${provider.id}/${entry.model}", provider.id, entry.model,
             entry.limit, entry.dayWindow)
+    }
+
+    /**
+     * The sheet's spelling of [model] when this provider lists it, else the request's own name.
+     * One model must answer to one key however the app spells it (an alias, a `~` version prefix).
+     */
+    private fun canonicalModel(provider: Provider, model: String): String =
+        provider.modelEntry(model)?.model ?: model.trim().lowercase().removePrefix("~")
+
+    /**
+     * The bucket a *model-specific* fact belongs to: `provider/model`, whoever shares the budget.
+     *
+     * The key is written into the durable ledger, which accepts no comma, `=` or line break and
+     * caps a key's length, while a custom profile's model field is arbitrary text. Those four
+     * characters are replaced and the model part is capped, so an odd name records a slightly
+     * different key instead of making `persist` throw and every later admission fail closed.
+     */
+    private fun modelKey(provider: String, model: String?): String? {
+        val name = model?.trim()?.lowercase()?.removePrefix("~")?.takeIf { it.isNotEmpty() } ?: return null
+        val safe = name.map { if (it == ',' || it == '=' || it == '\n' || it == '\r') '_' else it }
+            .joinToString("").take(MAX_MODEL_KEY_CHARS)
+        return "$provider/$safe"
+    }
+
+    /** A route's own model key; null for a route built without a model. */
+    private fun modelKeyOf(route: Route): String? = modelKey(route.provider, route.model)
+
+    /**
+     * The fail-closed code that governs this request: the bucket's own (account-level) state
+     * first, then the model's. For a per-model scope both keys are the same string.
+     */
+    private fun failClosed(key: String, route: Route?): String? {
+        ineligible[key]?.let { return it }
+        val model = route?.let { modelKeyOf(it) } ?: return null
+        return if (model == key) null else ineligible[model]
+    }
+
+    /** The learned input ceiling for this request: the model's own, else its bucket's. */
+    private fun ceilingFor(key: String, route: Route): Int? {
+        val model = modelKeyOf(route)
+        val own = if (model == null || model == key) null else inputCeiling[model]
+        return own ?: inputCeiling[key]
     }
 
     /** The hosted provider behind a response URL, for failure accounting. */
@@ -316,11 +369,11 @@ internal class FreeModelAdmission(
         val now = clock()
         synchronized(lock) {
             if (ledgerBroken) return Outcome.Refused("ledger", LEDGER_MESSAGE)
-            ineligible[key]?.let { code -> return Outcome.Refused(code, ineligibleMessage(code)) }
+            failClosed(key, route)?.let { code -> return Outcome.Refused(code, ineligibleMessage(code)) }
             coolingUntil[key]?.let { until ->
                 if (until > now) return Outcome.Refused("cooling-down", coolingMessage(until - now))
             }
-            inputCeiling[key]?.let { ceiling ->
+            ceilingFor(key, route)?.let { ceiling ->
                 if (input > ceiling) return Outcome.Refused("too-large",
                     "무료 모델이 이전에 거절한 요청 크기입니다(예상 $input 토큰 / 상한 $ceiling). 문맥을 줄여 다시 시도하세요")
             }
@@ -441,8 +494,11 @@ internal class FreeModelAdmission(
                 // ceiling belongs to one model: another model's request is a different size.
                 ProviderFailureSignals.Kind.REQUEST_TOO_LARGE -> {
                     val budget = limit.tokensPerMinute.takeIf { it > 0 } ?: MIN_TOKENS_PER_MINUTE
-                    val known = inputCeiling[key] ?: budget
-                    inputCeiling[key] = maxOf(MIN_INPUT_CEILING, minOf(known, budget) / 2)
+                    // A payload this provider refused is a fact about the model that sent it. In a
+                    // shared pool the pool key would narrow every sibling's request too.
+                    val ceiling = modelKeyOf(route) ?: key
+                    val known = inputCeiling[ceiling] ?: inputCeiling[key] ?: budget
+                    inputCeiling[ceiling] = maxOf(MIN_INPUT_CEILING, minOf(known, budget) / 2)
                 }
                 ProviderFailureSignals.Kind.RATE_MINUTE -> cool(key,
                     now + (signal.retryAfterSeconds ?: 60L).coerceIn(1L, MAX_COOLDOWN / 1_000L) * 1_000L)
@@ -451,7 +507,9 @@ internal class FreeModelAdmission(
                     now + (signal.retryAfterSeconds ?: 30L).coerceIn(1L, MAX_UNAVAILABLE_COOLDOWN / 1_000L) * 1_000L)
                 ProviderFailureSignals.Kind.PAYMENT -> ineligible[key] = "payment"
                 ProviderFailureSignals.Kind.AUTH -> ineligible[key] = "auth"
-                ProviderFailureSignals.Kind.RETIRED -> ineligible[key] = "retired"
+                // "This model is gone" is about the model, not the bucket: closing a shared pool
+                // here would refuse models that still answer. Account-level codes stay on the key.
+                ProviderFailureSignals.Kind.RETIRED -> ineligible[modelKeyOf(route) ?: key] = "retired"
                 ProviderFailureSignals.Kind.UNKNOWN -> Unit
             }
             // The cooldown and the learned failure state survive a restart: a new process must
@@ -671,8 +729,8 @@ internal class FreeModelAdmission(
         val now = clock()
         synchronized(lock) {
             if (ledgerBroken) return Long.MAX_VALUE
-            if (ineligible[key] != null) return Long.MAX_VALUE
-            inputCeiling[key]?.let { ceiling -> if (inputTokens > ceiling) return Long.MAX_VALUE }
+            if (failClosed(key, route) != null) return Long.MAX_VALUE
+            ceilingFor(key, route)?.let { ceiling -> if (inputTokens > ceiling) return Long.MAX_VALUE }
             coolingUntil[key]?.let { until -> if (until > now) return until - now }
             val tokensPerMinute = minuteTokens(key, limit)
             val requestsPerMinute = minuteRequests(key, limit)
@@ -730,7 +788,7 @@ internal class FreeModelAdmission(
         val tokensPerMinute = synchronized(lock) { minuteTokens(key, limit) }
         if (tokensPerMinute <= 0) return null
         val published = (tokensPerMinute - route.answerBudget(answerTokens)).coerceAtLeast(0)
-        val learned = synchronized(lock) { inputCeiling[key] }
+        val learned = synchronized(lock) { ceilingFor(key, route) }
         return if (learned == null) published else minOf(published, learned)
     }
 
@@ -752,8 +810,10 @@ internal class FreeModelAdmission(
                 tokensPerMinute = minuteTokens(scope.id, it),
                 requestsPerDay = dailyRequests(scope.id, it))
         }
+        val modelState = modelKey(row.id, canonicalModel(row, model))?.let { ineligible[it] }
         Quota(row.id, limit, spend.minuteTokens, spend.minuteRequests, spend.dayTokens,
-            spend.dayRequests, cooling, if (ledgerBroken) "ledger" else ineligible[scope.id],
+            spend.dayRequests, cooling,
+            if (ledgerBroken) "ledger" else ineligible[scope.id] ?: modelState,
             scope.id, scope.model, scope.dayWindowLabel, scope.nextReset(now))
     }
 
@@ -954,6 +1014,8 @@ internal class FreeModelAdmission(
         private const val MIN_INPUT_CEILING = 2_000
         private const val MAX_CHARGES = 4_096
         private const val MAX_SETTLED = 4_096
+        /** A model part of a stored key; the ledger itself caps a whole key at 196 characters. */
+        private const val MAX_MODEL_KEY_CHARS = 128
         private const val MAX_COOLDOWN = 3_600_000L
         private const val MAX_UNAVAILABLE_COOLDOWN = 300_000L
         /** Re-probe interval for a rolling day bucket, which publishes no reset instant. */
