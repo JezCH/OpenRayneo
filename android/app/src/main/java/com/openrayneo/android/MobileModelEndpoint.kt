@@ -18,6 +18,15 @@ internal object MobileModelEndpoint {
     fun isConfigured(address: String, model: String, apiKey: String): Boolean =
         address.isNotBlank() && model.isNotBlank() && (apiKey.isNotBlank() || isLocalAddress(address))
 
+    /** The new protocol is explicit; do not reinterpret existing Chat URLs. */
+    fun resolveResponses(address: String, apiKey: String): String {
+        val base = address.trim().trimEnd('/')
+        require(!base.endsWith("/chat/completions") && !base.endsWith("/responses")) {
+            "Responses API의 기본 서비스 주소를 입력하세요."
+        }
+        return resolve(base, apiKey).removeSuffix("/chat/completions") + "/responses"
+    }
+
     fun resolve(address: String, apiKey: String): String {
         val base = address.trim().trimEnd('/')
         val uri = URI(base)

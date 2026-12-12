@@ -5,6 +5,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ArrowDropDown
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,11 +41,11 @@ internal fun rememberTopicState(): TopicUiState {
     return remember(context) { TopicUiState(TopicStore(context)) }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?) -> Unit) {
-    SectionLabel("주제별 기록 · Topics")
-    Note("주제는 기존 기록의 연결 모음입니다. 한 기록을 여러 주제에 넣을 수 있습니다.")
     if (!state.ready) {
+        SectionLabel("주제별 기록")
         Note(state.error)
         return
     }
@@ -52,25 +54,42 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<TopicPolicy.Topic?>(null) }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilterChip(current == null, { select(null) }, label = { Text("날짜별 전체") })
-        state.topics.forEach { topic ->
-            FilterChip(current?.id == topic.id, { select(topic.id) }, label = { Text(topic.title) })
+    var choosing by remember { mutableStateOf(false) }
+    // The selected scope must remain visible even with many saved topics.
+    // The menu scrolls independently instead of pushing records below the viewport.
+    Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(Modifier.weight(1f)) {
+            ToolOutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(current?.title ?: "날짜별 전체", modifier = Modifier.weight(1f))
+                    Icon(Icons.Outlined.ArrowDropDown, "기록 주제 선택")
+                }
+            }
+            DropdownMenu(expanded = choosing, onDismissRequest = { choosing = false },
+                modifier = Modifier.heightIn(max = 360.dp)) {
+                DropdownMenuItem(text = { Text("날짜별 전체") },
+                    onClick = { select(null); choosing = false })
+                state.topics.forEach { topic ->
+                    DropdownMenuItem(text = { Text(topic.title) },
+                        onClick = { select(topic.id); choosing = false })
+                }
+            }
         }
-    }
-    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         TextButton(onClick = { editingId = null; title = ""; edit = true },
+            modifier = Modifier.heightIn(min = 48.dp),
             enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
-        if (current != null) {
-            TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
-            TextButton(onClick = { delete = current }) { Text("주제 삭제") }
-        }
+    }
+    if (current != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
+        TextButton(onClick = { delete = current }) { Text("주제 삭제") }
     }
     if (state.error.isNotBlank()) Note(state.error)
     if (edit) AlertDialog(onDismissRequest = { edit = false },
         title = { Text(if (editingId == null) "새 주제" else "주제 이름 변경") },
         text = {
             Column {
+                UiDetails("주제 사용 방법", "한 기록을 여러 주제에 연결할 수 있습니다.")
                 OutlinedTextField(title, { title = it }, label = { Text("주제 이름") }, singleLine = true)
                 if (state.error.isNotBlank()) Note(state.error)
             }
@@ -87,7 +106,7 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     delete?.let { topic ->
         AlertDialog(onDismissRequest = { delete = null },
             title = { Text("주제를 삭제할까요?") },
-            text = { Text("'${topic.title}' 주제의 연결만 지웁니다. 원래 기록과 음성, 다른 주제는 유지됩니다.") },
+            text = { Text("'${topic.title}' 주제의 연결 ${topic.recordIds.size}개만 지웁니다. 원래 기록과 음성, 다른 주제는 유지됩니다.") },
             confirmButton = { TextButton(onClick = {
                 if (state.update { TopicPolicy.remove(it, topic.id) }) { select(null); delete = null }
             }) { Text("주제 삭제") } },
@@ -106,7 +125,6 @@ internal fun TopicMembership(state: TopicUiState, recordId: String) {
         Note("기록 목록에서 새 주제를 먼저 만들어 주세요.")
         return
     }
-    Note("주제를 누르면 이 기록의 연결만 추가하거나 해제합니다.")
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         state.topics.forEach { topic ->
             val linked = recordId in topic.recordIds

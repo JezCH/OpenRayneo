@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+/** ASR sentence endpoints are not authorization to execute a native turn.
+ * Use monotonic times and keep waiting while actual speech or interim text is unresolved. */
+internal object NativeSpeechEndpoint {
+    /**
+     * Native questions use the exact ASR wording, not whitespace manufactured
+     * by the archive's word-level speaker attribution. drainSentences assigns
+     * each attributed word group originalSentenceId:firstWordIndex and keeps
+     * the original word texts. Rejoin only consecutive groups of that exact
+     * sentence/wake/channel; distinct sentences keep their existing separator.
+     * Speaker evidence and authorization still use the unmodified segments.
+     */
+    fun questionText(segments: List<SpeechSegment>, recordId: String?): String {
+        data class Fragment(val parent: String, val index: Int, val count: Int)
+        fun fragment(segment: SpeechSegment): Fragment? {
+            if (recordId == null || segment.words.isEmpty() ||
+                segment.words.joinToString("") { it.text } != segment.text) return null
+            val prefix = "$recordId:c${segment.sourceChannel}:"
+            if (!segment.id.startsWith(prefix)) return null
+            val suffix = segment.id.removePrefix(prefix).split(':')
+            if (suffix.size != 3 || suffix[0].toLongOrNull() == null ||
+                suffix[1].toLongOrNull() == null) return null
+            val index = suffix[2].toIntOrNull()?.takeIf { it >= 0 } ?: return null
+            return Fragment(segment.id.substringBeforeLast(':'), index, segment.words.size)
+        }
+        return buildString {
+            var previous: SpeechSegment? = null
+            var prior: Fragment? = null
+            segments.forEach { segment ->
+                val current = fragment(segment)
+                val before = previous
+                val p = prior
+                val contiguous = before != null && p != null && current != null &&
+                    before.roundId != null && before.roundId == segment.roundId &&
+                    before.sourceChannel == segment.sourceChannel && p.parent == current.parent &&
+                    p.index.toLong() + p.count == current.index.toLong()
+                if (before != null && !contiguous) append(' ')
+                append(segment.text)
+                previous = segment
+                prior = current
+            }
+        }
+    }
+
+    /** The native streaming models already have a 15-second rule3 endpoint.
+     * Preserve that bound even if VAD remains active. Otherwise corroborate a
+     * model blank-run endpoint with the existing speech detector before reset.
+     * This is a sentence boundary only, never permission to execute a turn. */
+    fun streamBoundary(modelEndpoint: Boolean, speaking: Boolean, segmentFrames: Long): Boolean =
+        modelEndpoint && (!speaking || segmentFrames >= 15L * 16_000L)
+
+    data class Decision(val readyAt: Long, val expired: Boolean)
+    fun decide(now: Long, start: Long, change: Long, partial: Boolean, partialAt: Long,
+               speaking: Boolean, speechAt: Long, finalHold: Long,
+               attributionPending: Boolean = false): Decision {
+        // A recognized final is still unresolved for execution until its
+        // speaker attribution and durable transcript commit are ready.
+        val unresolved = speaking || partial || attributionPending
+        val deadline = if (speaking || attributionPending) start + 60_000L
+            else minOf(maxOf(partialAt, speechAt) + 8_000L, start + 60_000L)
+        return if (unresolved) Decision(deadline, now >= deadline)
+        else Decision(maxOf(change + 1_100L, finalHold), false)
+    }
+}

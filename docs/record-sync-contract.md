@@ -6,12 +6,14 @@
 
 ## 1. 监听面与权限
 
-手机相遇同步默认 `http://<phone>:8767`，必须携带 `Authorization: Bearer <sync-token>`。
-只开放本页的 exchange/audio 两路由；与本机 Agent token 分开，可独立启停和轮换凭据。
-本机 Agent 控制入口仍为 loopback（手机默认 8766），Mac 设备控制 API 也只绑定 loopback。
-不因开启同步而把眼镜控制或人物编辑接口暴露到 LAN。
-当前使用显式可达地址、无云中转；HTTP 凭据只应通过可信本地网络传输。
-手机持久保存两个监听面的启用设置，进程重启恢复此前启用项。
+手机相遇同步默认只绑定 loopback `http://127.0.0.1:8767`，必须携带 `Authorization: Bearer <sync-token>`；
+电脑通过 USB 转发访问（`adb forward tcp:8767 tcp:8767`，与 8766 本机 Agent 相同），与 Mac 端 `peerURL` 的 `http://127.0.0.1:8767` 相容。
+明文 LAN 监听不是默认路径：只在用户在「DSH Go 与外部 Agent → 近距同步」里当次显式开启时绑定 `0.0.0.0`，30 分钟后自动关闭，服务停止或进程结束也随之消失，保存的启用值重启后只恢复 loopback。
+开启和结束 LAN 窗口都会轮换 sync token（窗口内用过的凭据不保留），所以窗口前后都要把新 token 输入 Mac；本机 Agent token 与 sync token 分开，两者可独立启停。轮换发生在监听面切换之前：旧 token 在 LAN 上一刻也不生效，绑定失败则恢复原 token（没有暴露任何东西）；窗口内单独重设 token 不延长 30 分钟期限，到期就回 loopback。切换监听面时在同一端口重新绑定，并在 bind 前开启地址复用，旧的客户端连接还在关闭时也能绑成功。
+只开放本页的 exchange/audio 两路由。本机 Agent 控制入口仍为 loopback（手机默认 8766），Mac 设备控制 API 也只绑定 loopback。
+不因开启同步而把眼镜控制或人物编辑接口暴露到 LAN。当前使用显式可达地址、无云中转。
+
+手机同步接受连接与请求执行分离：最多 3 个同时处理的客户端，无应用层等待队列；满载时直接关闭新连接，客户端按既有重试策略恢复。完整请求（含正文）须在 30 秒内接收，单次读超时仍为 10 秒；响应阶段连续 60 秒无成功写入/flush 则关闭连接，持续传输的 WAV 不受总时长限制。监听切换关闭旧连接；已开始的存储操作不保证撤销，交换继续依照原游标和派生项身份合同。
 
 ## 2. 增量交换
 
@@ -49,6 +51,8 @@
 - Mac 原子落盘记录、人物、派生、outbox 和新 cursor 后才更新内存进度；写失败保留旧状态重取。
 - Mac 保留完整对象中的未知 JSON 字段，重复页按 id/revision 合并，不新增重复记录。
 - 空页/列表缺项不表示删除。当前协议无通用跨端删除墓碑或远端清库指令。
+- 手机记录与 Agent outbox 共用的加密 key 只在无现有密文的初次写入时生成；读旧文件只查询现有 key。明确的 key 不可用不按文件损坏隔离，不覆盖本次未读出的原件；已有恢复副本、`.enc.bak` / `.enc.new` 也阻止自动补建 key。错误 key 不可由新 key 修复，需原 key 与原文件对应。
+- 同一手机应用进程中的 Service 重建共享一个记录库和 change sequence；前一个记录控制器完成 terminal save / teardown 后，新控制器才开始恢复与记录编辑，不在主线程等待。Agent outbox 每个新 relay 从持久快照重开，旧 relay 不再有写权限。不同进程仍按持久恢复合同处理；进程内记录库的 key/recovery verdict 在进程重启后重新读取。
 
 ## 3. 源对象与时间
 
@@ -62,10 +66,12 @@
 | `createdAt,endedAt` | Unix 毫秒，endedAt 可空；不是音频样本 offset |
 | `title,segments,summary,summaryStale` | 原文及旧版汇总兼容字段 |
 | `summaries,memories,derived` | 总结快照、记忆与派生 |
-| `processingPending,audioPending` | 尚待处理 / 尚在写原音频，不能因 ASR/模型失败清空进度 |
+| `processingPending,audioPending` | 尚待处理 / 尚在写原音频或待确认恢复，不能因 ASR/模型失败清空进度；audioPending 不代表音频已完整保存 |
 | `audioId,audioSamples,audioChannels` | 音频身份、每声道 16k frames、实际存储声道数 |
+| `audioIncomplete` | 可选 true：已知原音频写入失败，恢复后的可用前缀也不代表完整原音频；旧对象缺字段默认 false（不证明完整） |
 | `speakerPeople,channelPolicy,processingCursors` | 记录内身份映射、声道策略、每路处理游标 |
 | `audioAnchors` | 各收音轮次 PCM offset 与手机接收墙钟映射 |
+| `nativeMarkers`（可选） | Android 原生录音标记：id、positionSeconds（相对整秒）、content、source（phone/glasses）、timeBasis、createdAt（Unix ms）；不是转写，不保证 Mac 客户端显示或往返保留 |
 
 `audioAnchors` 形如 `[{"offsetMS":20000,"receivedAt":1794800000000,"timeBasis":"received"}]`。
 它保存实际接收时刻，不声称眼镜提供了可证实的原始发声时间。
@@ -134,11 +140,12 @@ Mac 不写源转写或源人物；编辑同 id 时取本地索引和记录内 de
 peer 地址变化需要显式 `resetCursor:true` 并从 0 全量取；旧副本保留。
 旧 peer 请求的结果/游标不能应用到新 peer；当前同一串行队列保证切换不插入在途交换中。
 源账户/手机更换并不授权隐式删除旧副本，当前没有自动跨手机身份合并。
+Mac 更换已配置的 peer 地址时，不自动继承旧 token；有待回写派生则拒绝切换并保留原设置及队列。切换成功后旧记录保留为本地只读副本，当前 peer 在交换中返回同一记录 ID 且有效 revision 不低于本地版本后才允许新派生回写和未缓存音频请求。已缓存音频仍可本地读取。未确认 ID 与游标在同一副本持久化，出站队列也过滤未确认/缺失记录，状态返回 `unconfirmedPeerRecordCount`。同地址正常 token 轮换及离线写入合同不变；旧版本已切换的历史无法自动追溯，记录 ID/revision 确认也不等于物理设备身份认证。
 
 ## 6. 按需音频
 
 `GET /v1/sync/audio?recordId=<URL-encoded UUID>` 返回 `audio/wav`。
-无可用音频 404；仍在写音频 409；只按已知 recordId 解析，不能读取任意文件路径。
+无可用音频 404；仍在写音频或待确认恢复 409；只按已知 recordId 解析，不能读取任意文件路径。
 
 WAV 为 16 kHz PCM16、实际 mono/stereo，双路按 frame 交错：
 `Content-Length = 44 + audioSamples * audioChannels * 2`。

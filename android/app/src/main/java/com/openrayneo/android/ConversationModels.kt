@@ -89,6 +89,21 @@ internal data class AttributedMemory(
             v.getString("subject"), v.getString("text"), v.optString("kind", "陈述"), v.getLong("updatedAt"))
     }
 }
+/** Relative audio bookmark, not a transcript or wall-clock start estimate. */
+internal data class NativeRecordingMarker(
+    val id: String = UUID.randomUUID().toString(), val positionSeconds: Long,
+    val content: String = "", val source: String, val timeBasis: String,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    init { require(positionSeconds >= 0 && id.isNotBlank() && source in setOf("phone", "glasses")) }
+    fun json() = JSONObject().put("id", id).put("positionSeconds", positionSeconds)
+        .put("content", content).put("source", source).put("timeBasis", timeBasis).put("createdAt", createdAt)
+    companion object {
+        fun parse(v: JSONObject) = NativeRecordingMarker(v.getString("id"), v.getLong("positionSeconds"),
+            v.optString("content"), v.getString("source"), v.getString("timeBasis"), v.getLong("createdAt"))
+        fun parseList(a: JSONArray) = List(a.length()) { parse(a.getJSONObject(it)) }
+    }
+}
 internal data class ConversationRecord(
     val id: String = UUID.randomUUID().toString(), val mode: ConversationMode,
     val createdAt: Long = System.currentTimeMillis(), val title: String = mode.title + " 기록",
@@ -102,6 +117,12 @@ internal data class ConversationRecord(
     val audioAnchors: List<AudioAnchor> = emptyList(), val audioChannels: Int = 1,
     val channelPolicy: String = "legacy_selected_mono", val processingCursors: Map<String, Long> = emptyMap(),
     val transcriptOnly: Boolean = false, val transcriptIncomplete: Boolean = false,
+    // A known input loss or audio write failure may leave only a partial recording.
+    val audioIncomplete: Boolean = false,
+    // The end of the last utterance the running summary covered ([SummaryCoverage]); 0 covers none,
+    // so a first pass reads the whole record exactly as before.
+    val summaryCoveredThrough: Long = 0L,
+    val nativeMarkers: List<NativeRecordingMarker> = emptyList(),
 ) {
     fun completedFrames(channel: Int): Long = processingCursors[channel.toString()] ?: segments.filter { it.sourceChannel == channel }.maxOfOrNull { it.endMS * 16 } ?: 0L
     fun anchorAt(offsetMS: Long): AudioAnchor? = audioAnchors.filter { it.offsetMS <= offsetMS }.maxByOrNull { it.offsetMS }
@@ -118,7 +139,8 @@ internal data class ConversationRecord(
         .put("derived", JSONArray(derived.map { it.json() })).put("summaries", JSONArray(summaries.map { it.json() }))
         .put("audioAnchors", JSONArray(audioAnchors.map { it.json() })).put("audioChannels", audioChannels)
         .put("channelPolicy", channelPolicy).put("processingCursors", JSONObject(processingCursors))
-        .apply { if (transcriptOnly) put("transcriptOnly", true); if (transcriptIncomplete) put("transcriptIncomplete", true) }
+        .apply { if (transcriptOnly) put("transcriptOnly", true); if (transcriptIncomplete) put("transcriptIncomplete", true); if (audioIncomplete) put("audioIncomplete", true); if (summaryCoveredThrough > 0) put("summaryCoveredThrough", summaryCoveredThrough) }
+        .apply { if (nativeMarkers.isNotEmpty()) put("nativeMarkers", JSONArray(nativeMarkers.map { it.json() })) }
         .put("speakerSamples", JSONObject().apply { speakerSamples.forEach { (id, samples) -> put(id, JSONArray(samples.map { JSONArray(it.toList()) })) } })
     companion object {
         fun parse(v: JSONObject) = ConversationRecord(v.getString("id"), ConversationMode.valueOf(v.getString("mode")), v.getLong("createdAt"), v.getString("title"),
@@ -135,7 +157,9 @@ internal data class ConversationRecord(
             v.optJSONArray("summaries")?.let { a -> List(a.length()) { RecordSummary.parse(a.getJSONObject(it)) } } ?: emptyList(),
             v.optJSONArray("audioAnchors")?.let { a -> List(a.length()) { AudioAnchor.parse(a.getJSONObject(it)) } } ?: emptyList(), v.optInt("audioChannels", 1), v.optString("channelPolicy", "legacy_selected_mono"),
             v.optJSONObject("processingCursors")?.let { rows -> rows.keys().asSequence().associateWith { rows.getLong(it) } } ?: emptyMap(),
-            v.optBoolean("transcriptOnly"), v.optBoolean("transcriptIncomplete"))
+            v.optBoolean("transcriptOnly"), v.optBoolean("transcriptIncomplete"), v.optBoolean("audioIncomplete"),
+            v.optLong("summaryCoveredThrough"),
+            v.optJSONArray("nativeMarkers")?.let { NativeRecordingMarker.parseList(it) } ?: emptyList())
     }
 }
 internal data class ConversationState(
@@ -148,7 +172,26 @@ internal data class ConversationState(
     val enrollmentSeconds: Float = 0f, val enrollmentReady: Boolean = false, val enrollmentCanConfirm: Boolean = false, val enrollmentTotalSeconds: Float = 0f, val decodedSeconds: Double = 0.0,
     val voiceGate: String = "",
     val modelReady: Boolean = false, val summarizing: Boolean = false, val stopping: Boolean = false,
+    // How far the summary the user is waiting for has got, in parts of one pass (SummaryPacing).
+    val summaryProgress: SummaryProgress? = null,
+    // Why a record's own summary is still stale and whether the app will finish it (SummaryRetryLedger).
+    val recordSummaryNotes: Map<String, String> = emptyMap(),
     // Runtime purpose, not inferred from running or from the presence of an old record.
     val reprocessing: Boolean = false,
     val liveTranscriptOnly: Boolean = false,
+    // What the last open of the encrypted archive had to set aside; empty on a healthy folder.
+    val recovery: ConversationRecovery = ConversationRecovery(),
 )
+
+/**
+ * One summary pass's advance through its parts.
+ *
+ * A record longer than a free request is summarized in parts ([ConversationSummarizer.coverTail]),
+ * and a pass can legitimately sit on a free minute window for minutes. The screen said only
+ * "기록 요약 중" for that whole time, so the user could not tell a pass that was moving from one
+ * that was stuck. A single-part pass is not a progress bar, so it keeps the plain wording.
+ */
+internal data class SummaryProgress(val kind: String, val part: Int = 0, val total: Int = 0) {
+    val measurable: Boolean get() = total > 1 && part > 0
+    val label: String get() = if (measurable) "정리 중… $part/$total" else "정리 중…"
+}

@@ -2,11 +2,18 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -14,8 +21,18 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.openrayneo.android.SystemStatusPolicy.Phase
 import com.openrayneo.android.SystemStatusPolicy.Status
@@ -32,7 +49,7 @@ private fun SystemRow.priority() = when {
     else -> 4
 }
 private fun SystemRow.working() = status.phase in setOf(Phase.ACTIVE, Phase.BUSY)
-private fun connection(s: CompanionState) = when {
+internal fun deviceConnectionStatus(s: CompanionState) = when {
     !s.available -> status(Phase.UNKNOWN, "서비스 대기")
     s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting -> when (s.deviceSettings.readback) {
         DeviceReadback.VERIFIED -> status(Phase.READY, "기기 응답 확인")
@@ -45,15 +62,18 @@ internal fun recording(s: CompanionState) = if (!s.available) status(Phase.UNKNO
     SystemStatusPolicy.capture(running, stopping, reprocessing, liveTranscriptOnly, s.alwaysOnResumePending,
         s.audioLevels.coordinatorState().phase.name, mode == ConversationMode.ENROLL)
 }
-private fun receiver(s: CompanionState) = if (!s.available) status(Phase.UNKNOWN, "미확인")
-    else SystemStatusPolicy.receiver(s.agentServer.enabled, s.agentServer.pollRecent)
+internal fun selectedAiStatus(model: AppModel) = SystemStatusPolicy.selectedAi(
+    model.state.available, model.aiLegacy, model.aiConfigured, model.state.agentServer.pollRecent,
+    recentAnswer = model.state.phoneAnswer.isNotBlank() &&
+        model.state.phoneStatus.startsWith("AI 답변 완료") && !model.state.phoneRunning,
+)
 private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
     val s = model.state; val c = s.conversation; val cfg = model.config
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
+    val linked = s.hasFullLink
     val audio = s.audioLevels.coordinatorState()
     val rec = recording(s)
     val live = c.running && !c.reprocessing && !c.stopping
-    val ai = s.agentServer.enabled && s.agentServer.pollRecent
+    val ai = model.aiReady
     val mic = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") else null
     val firmware = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") else null
     val firmwareAI = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled") else null
@@ -79,7 +99,7 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             add(SystemRow(g, title, if (!s.available && g != "유지관리" && title != "휴대폰 마이크") unknown else st,
                 if (!s.available && g != "유지관리" && title != "휴대폰 마이크") "서비스 상태 확인 대기" else detail, route, permit, s.available && needsAction))
         }
-        addRow("기기", "안경 연결", connection(s), if (linked) {
+        addRow("기기", "안경 연결", deviceConnectionStatus(s), if (linked) {
             val battery = if (s.deviceSettings.loaded) s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } else null
             "BLE·SPP 연결 · " + s.deviceSettings.readback.label + if (battery != null) " · 배터리 $battery%" else ""
         } else when {
@@ -116,12 +136,20 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             live -> c.mode.title + " · " + if(c.liveTranscriptOnly) "원본 미보존" else if(c.mode == ConversationMode.ENROLL) "목소리 등록" else "원본 보존 설정"
             else -> "직접 시작한 기록만 실행"
         }, "records")
-        addRow("음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-settings", needsAction = !model.speechConfigured)
+        addRow("음성·기록", "음성 인식 설정", if(model.speechConfigured) status(Phase.READY,"설정됨") else status(Phase.BLOCKED,"설정 필요"), "모델 확보 또는 외부 설정 · 인식 성공과 별도", "voice-asr", needsAction = !model.speechConfigured)
         addRow("음성·기록", "기록·화자 엔진", if(c.modelReady) status(Phase.READY,"초기화 완료") else if(c.error != null) status(Phase.ERROR,"초기화 실패") else status(Phase.WAITING,"초기화 대기"), "실제 화자 식별 품질은 별도", "voice-profiles")
         addRow("음성·기록", "기록 요약", if(c.summarizing) status(Phase.ACTIVE,"요약 중") else off, "저장된 기록 처리", "records")
+        if (c.recovery.needsAttention) addRow("음성·기록", "기록 보관", SystemStatusPolicy.archive(c.recovery), c.recovery.notice(), "records")
         addRow("음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
-        addRow("AI·기억", "AI 연결", receiver(s), if(s.agentServer.enabled && !ai) "외부 Agent 요청 수신 대기 · 실행 환경 확인" else "최근 요청 수신 기준 · 모델 응답 별도", "agent-api", s.agentServer.enabled, s.agentServer.enabled && !ai)
-        addRow("AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending), if(s.voiceAiPending) "안경 호출 질문 응답 대기" else "휴대폰 AI 처리", "ai")
+        addRow("AI·기억", "AI 연결", selectedAiStatus(model), model.aiStatus, "model", model.aiConfigured, !ai)
+        addRow("AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending || s.assistantQuestion != null),
+            when {
+                s.assistantQuestion?.fromVoice == true -> "EDITH · 안경 음성 질문 응답 중"
+                s.assistantQuestion != null -> "EDITH · 휴대폰 질문 응답 중"
+                s.phoneRunning -> "EDITH · 업무 처리 중"
+                s.voiceAiPending -> "EDITH · 음성 응답 정리 중"
+                else -> "EDITH · 대기"
+            }, "ai")
         addRow("AI·기억", "안경 AI 자체 활성화", when (firmwareAI) {
             true -> status(Phase.READY,"기기 설정 켜짐"); false -> off; null -> unknown
         }, "펌웨어 보고값 · 실제 호출과 별도", "korean-wake", firmwareAI, firmwareAI == false)
@@ -137,19 +165,23 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             false, s.focusMode || !s.appNotificationsEnabled || mic == false), "활성 설정 · 실제 힌트 생성은 별도", "feature-controls", fast)
         addRow("AI·기억", "기억 추천", allowed(cfg.optBoolean("memorySuggestOnSend"), !s.migration.busy, blocked = s.migration.busy), "질문 작성 시 기기 내 검색", "feature-controls", cfg.optBoolean("memorySuggestOnSend"))
         addRow("AI·기억", "대화 이어가기", if(s.chatContinuityError.isNotBlank()) status(Phase.ERROR,"오류") else allowed(s.chatContinuity.enabled, ai, s.chatContinuityBusy), "일반 대화 맥락 저장", "ai", s.chatContinuity.enabled)
+        if (s.outboxRecovery.needsAttention) addRow("AI·기억", "AI 작업 대기열", SystemStatusPolicy.outbox(s.outboxRecovery), s.outboxRecovery.notice(), "ai")
         addRow("업무", "PC 연결", if(s.computerConnected) status(Phase.READY,"연결됨") else status(Phase.OFF,"미연결"), "Codex 연결", "computer")
         addRow("업무", "PC 작업", active(s.computerRunning), "PC 작업 처리", "ai")
-        val pending = s.approvals.size + s.agentReviews.size
-        addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai", needsAction = pending > 0)
-        addRow("번역·도구", "주변 통역", active(s.translationActive && !s.captionActive && !s.mediaCaption.busy && !s.wakeActive && !s.wakePending), "통역 세션 · HUD 실표시는 별도", "translation")
-        addRow("번역·도구", "주변 자막", active(s.captionActive), "안경 음성 자막 세션", "captions")
-        addRow("번역·도구", "영상 자막", when(s.mediaCaption.phase) {
-            MediaCapturePhase.IDLE -> off
-            MediaCapturePhase.STARTING -> status(Phase.BUSY,"준비 중")
-            MediaCapturePhase.CAPTURING -> status(Phase.ACTIVE,"수집 중")
-            MediaCapturePhase.STOPPING -> status(Phase.BUSY,"종료 중")
-            MediaCapturePhase.ERROR -> status(Phase.ERROR,"오류")
-        }, "휴대폰 재생음 · 안경 마이크와 별도", "media-captions")
+        val pending = s.aiApprovalCount
+        addRow("업무", "작업 승인", if(pending > 0) status(Phase.WAITING,"${pending}건 대기") else off, "명시적 확인 필요", "ai-work", needsAction = pending > 0)
+        if (s.aiActiveToolCount > 0 || s.aiAttentionCount > 0)
+            addRow("업무", "AI 작업 관리", if (s.aiActiveToolCount > 0) status(Phase.ACTIVE, "${s.aiActiveToolCount}건 실행 중")
+                else status(Phase.WAITING, "${s.aiAttentionCount}건 대기·재확인"),
+                "실행 ${s.aiActiveToolCount}건 · 대기·재확인 ${s.aiAttentionCount}건 · 실제 효과 별도 확인",
+                "ai-work", needsAction = s.aiAttentionCount > 0)
+        val caption = s.realtimeCaptionStatus
+        addRow("번역·도구", "실시간 자막", caption, when {
+            s.realtimeCaptionActive && s.mediaCaption.busy -> s.mediaCaption.detail + " · 확정 인식 및 실제 안경 표시 별도 확인"
+            s.realtimeCaptionActive -> s.realtimeCaptionLabel
+            caption.phase == Phase.ERROR -> s.mediaCaption.detail
+            else -> "안경 마이크·YouTube·재생음 / 원문·번역"
+        }, s.captionWorkspace, needsAction = s.captionNeedsAudioCheck)
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
         addRow("번역·도구", "길 안내", when {
             s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
@@ -178,54 +210,266 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
         addRow("자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
         addRow("자동 기능", "기록 동기화", allowed(s.recordSync.enabled,true), "연결 서버 활성 여부 · 전송 성공 별도", "agent-api", s.recordSync.enabled)
-        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", if(s.mediaTranslation.language == MediaTranslationRoute.BILINGUAL || s.offlinePreparing) "translation" else "media-captions")
+        addRow("유지관리", "번역 모델 준비", if(s.mediaTranslation.preparing || s.offlinePreparing) status(Phase.BUSY,"준비 중") else off, "필요할 때 내장 모델 준비", "captions")
         addRow("유지관리", "기록 이전", if(!s.available) unknown else if(s.migration.busy) status(Phase.BUSY,"이전 중") else off, "기존 앱 기록 가져오기", "record-migration")
         if(AppUpdate.supported) addRow("유지관리", "앱 업데이트", when {
-            AppUpdateInstall.sessionId != null -> status(Phase.BUSY,"설치 준비")
+            AppUpdateInstall.state.busy -> status(Phase.BUSY, AppUpdateInstall.view.headline)
+            AppUpdateInstall.stage == UpdateInstallStage.INSTALLED -> status(Phase.READY, "설치 완료")
+            AppUpdateInstall.stage == UpdateInstallStage.FAILED -> status(Phase.ERROR, "설치 실패")
             updates.downloading -> status(Phase.BUSY, "다운로드·검증")
             updates.checking -> status(Phase.BUSY,"확인 중")
             updates.error.isNotBlank() -> status(Phase.ERROR,"확인 실패")
             updates.candidate != null -> status(Phase.READY,"새 버전 있음")
             else -> status(Phase.READY,"대기")
-        }, if(updates.downloading && updates.downloadTotal > 0) "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도" else "서명 검증 후 사용자 승인", "app-update")
+        }, when {
+            AppUpdateInstall.state.busy && AppUpdateInstall.view.detail.isNotBlank() -> AppUpdateInstall.view.detail
+            updates.downloading && updates.downloadTotal > 0 -> "전송 ${(updates.downloadProgress * 100 / updates.downloadTotal).coerceIn(0,100)}% · 복원 별도"
+            else -> "서명 검증 후 사용자 승인"
+        }, "app-update")
     }
 }
-@Composable private fun statusColor(phase: Phase): Color = when(phase) {
-    Phase.ERROR -> MaterialTheme.colorScheme.error
-    Phase.BLOCKED -> MaterialTheme.colorScheme.tertiary
-    Phase.ACTIVE, Phase.READY -> MaterialTheme.colorScheme.primary
-    Phase.BUSY -> MaterialTheme.colorScheme.secondary
-    else -> MaterialTheme.colorScheme.onSurfaceVariant
+/** Bound the clipboard while retaining each comparison and evidence section. */
+internal fun compactDiagnosticEvidence(report: String, budget: Int = 150_000): String {
+    fun bytes(text: String) = text.toByteArray(Charsets.UTF_8).size
+    if (bytes(report) <= budget) return report
+    val blocks = mutableListOf<MutableList<String>>()
+    report.lineSequence().forEach { line ->
+        if (blocks.isEmpty() || line.startsWith("condition=") ||
+            line.startsWith("[Recent feature timeline") || line.startsWith("[Diagnostic window]") ||
+            line.startsWith("[NAVER walking") || line.startsWith("[AI request states") ||
+            line.startsWith("[Kakao independent") || line.startsWith("[TMAP independent")) {
+            blocks.add(mutableListOf())
+        }
+        blocks.last().add(line)
+    }
+    val total = blocks.sumOf { bytes(it.joinToString("\n")) }
+    val minimum = minOf(4_000, budget / (2 * blocks.size))
+    val remaining = (budget - (minimum + 150) * blocks.size - 200).coerceAtLeast(0)
+    return buildString {
+        appendLine("[Clipboard bound: some evidence rows omitted; local history not deleted]")
+        for (block in blocks) {
+            val full = block.joinToString("\n")
+            val allowance = minimum + (remaining.toLong() * bytes(full) / total.coerceAtLeast(1)).toInt()
+            if (bytes(full) <= allowance) { appendLine(full); continue }
+            val chosen = sortedSetOf<Int>()
+            var used = 0
+            fun keep(index: Int) {
+                if (index !in block.indices || index in chosen) return
+                val cost = bytes(block[index]) + 1
+                if (used + cost <= allowance) { chosen.add(index); used += cost }
+            }
+            block.indices.filter { i -> i == 0 || block[i].startsWith("[") ||
+                block[i].startsWith("feature=") || " | link-user-observation | " in block[i] }.forEach(::keep)
+            var left = 0
+            var right = block.lastIndex
+            while (left <= right) {
+                keep(left++)
+                if (left <= right) keep(right--)
+            }
+            chosen.forEach { appendLine(block[it]) }
+            appendLine("[Clipboard omitted ${block.size - chosen.size} lines in this section]")
+        }
+    }
 }
-@Composable internal fun SystemStatusStrip(model: AppModel, phoneInput: String?, open: () -> Unit) {
+
+/** Read-only current state plus existing privacy-minimized diagnostic history. */
+internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null,
+    includeDetails: Boolean = false, includeAi: Boolean = false, compact: Boolean = true): String = buildString {
+    require(!compact || (!includeDetails && !includeAi)) { "민감한 내용은 미리보기 후 파일로만 저장하세요." }
+    val s = model.state
+    appendLine("OpenRayneo unified status v1")
+    appendLine("version=${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE}) commit=${BuildConfig.GIT_COMMIT}")
+    appendLine("capturedAt=${System.currentTimeMillis()} Android=${android.os.Build.VERSION.SDK_INT} serviceAvailable=${s.available}")
+    appendLine("Phone-side observations only; physical HUD results require user observation.")
+    val update = model.updateCheck
+    appendLine("[Current permissions and update]")
+    val app = model.getApplication<android.app.Application>()
+    fun permitted(permission: String) = app.checkSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED
+    // Only the validation package declares REQUEST_INSTALL_PACKAGES. A read-only
+    // report must remain available in debug/release, without adding that permission.
+    val installPackages = if (!AppUpdate.supported) "n/a" else try {
+        app.packageManager.canRequestPackageInstalls().toString()
+    } catch (_: SecurityException) {
+        "unknown"
+    }
+    appendLine("microphone=${permitted(android.Manifest.permission.RECORD_AUDIO)} preciseLocation=${permitted(android.Manifest.permission.ACCESS_FINE_LOCATION)} coarseLocation=${permitted(android.Manifest.permission.ACCESS_COARSE_LOCATION)} installPackages=$installPackages")
+    appendLine("bluetooth=${model.bluetoothAllowed} notificationAccess=${model.notificationAllowed} backgroundNotifications=${model.backgroundNotifications} shizuku=${ShizukuPlayback.status().name}")
+    appendLine("updateSupported=${AppUpdate.supported} checking=${update.checking} candidate=${update.candidate?.code ?: "none"} downloading=${update.downloading} bytes=${update.downloadProgress}/${update.downloadTotal} installStage=${AppUpdateInstall.stage} checkError=${update.error.isNotBlank()}")
+    val ai = when (AiModelSelection.selected(model.config)) {
+        AiModelSelection.LEGACY -> "legacy"
+        AiModelSelection.GPT -> "gpt"
+        AiModelSelection.CHATGPT_PLAN -> "chatgpt-plan"
+        AiModelSelection.RAYNEO -> "rayneo"
+        else -> "custom"
+    }
+    appendLine("aiProvider=$ai configured=${model.aiConfigured} ready=${model.aiReady} subscriptionBusy=${model.subscriptionBusy}")
+    appendLine("[Current feature status — all rows, independent of screen filter]")
+    rows(model, phoneInput).forEach { row ->
+        appendLine("${row.group}/${row.title}: phase=${row.status.phase.name} permitted=${row.permitted ?: "n/a"} attention=${row.attention()}")
+    }
+    if (s.available) {
+        val g = s.glasses
+        val init = s.deviceSettings.initialization
+        val firmware = init.firmwareVersion?.takeIf { it.matches(Regex("[0-9]{1,4}(\\.[0-9]{1,4}){1,4}")) }
+        appendLine("[Current device and session]")
+        val scope = runCatching { model.service().connection.diagnosticScope }.getOrNull()
+        appendLine("transportScope=${scope ?: "unavailable"}")
+        appendLine("link=${g.link.phase} reconnectWaiting=${g.link.reconnectWaiting} disconnecting=${g.disconnecting} failurePresent=${g.link.lastFailure != null} readback=${s.deviceSettings.readback}")
+        appendLine("firmware=${firmware ?: "unknown"} battery=${s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } ?: "unknown"} clockSent=${init.clockSent} recorder=${init.recorder}")
+        appendLine("hudOwnership=${g.ownership} pageMode=${g.session?.mode} pagePhase=${g.session?.phase} paused=${g.session?.nativePaused} writeMatches=${g.session?.let { it.writtenContent == it.content }} hudError=${g.error != null} nativeNavigation=${g.intent == DisplayIntent.NativeNavigation}")
+        appendLine("audio=${g.audio.phase} nativeWakeObserved=${s.nativeWakeObserved} captionActive=${s.captionActive} translationActive=${s.translationActive} offlineReady=${s.offlineReady} offlinePreparing=${s.offlinePreparing}")
+        val media = s.mediaCaption
+        appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${if (media.id != null) s.mediaFinalCount else -1}")
+        appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} routePending=${s.nativeRoutePending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        s.navigationEvidence.forEach { e ->
+            appendLine("navigationSource=${if (e.packageName == NavigationFeed.PACKAGE) "naver" else "other"} observed=${e.observed} recognized=${e.recognized} unrecognized=${e.unrecognized} walkSteps=${e.walkSteps} nowBarSteps=${e.nowBarSteps} nowBarProgress=${e.nowBarProgress}")
+        }
+        appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
+        appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
+        appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
+        appendLine("sharedChatEnabled=${s.chatContinuity.enabled} sharedTurns=${s.chatContinuity.turns.size} wakeArchiveEnabled=${s.chatContinuity.wakeArchiveEnabled} wakeArchiveTurns=${s.chatContinuity.wakeTurns.size} sharedChatError=${s.chatContinuityError.isNotBlank()}")
+        appendLine("activeLinkTrial=${s.activeLinkTrial ?: "none"} rawLogCount=${s.logs.size} uiErrorPresent=${model.error != null}")
+    } else appendLine("Service unavailable: live device facts unknown; retained evidence follows.")
+    appendLine("[Recent diagnostic evidence / labelled comparisons]")
+    val evidence = model.diagnosticReport(includeDetails, includeAi)
+    append(if (compact) compactDiagnosticEvidence(evidence) else evidence)
+    appendLine()
+    appendLine("[Export scope] details=$includeDetails ai=$includeAi compact=$compact. Only retained evidence; unavailable and expired history cannot be reconstructed.")
+    if (includeDetails || includeAi) appendLine("[Privacy] Optional text may contain private or sensitive information. Review before sharing. No new recording or automatic upload.")
+    else appendLine("[Privacy] Raw logs, free-text errors, conversation/recording contents, route coordinates and credentials are not requested by this export.")
+}
+
+internal fun statusTone(phase: Phase): OpticalStatusTone = when(phase) {
+    Phase.ERROR -> OpticalStatusTone.ERROR
+    Phase.BLOCKED -> OpticalStatusTone.ACTION
+    Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+    Phase.READY -> OpticalStatusTone.READY
+    Phase.BUSY, Phase.WAITING -> OpticalStatusTone.WAITING
+    else -> OpticalStatusTone.NEUTRAL
+}
+@Composable private fun statusColor(phase: Phase): Color = opticalStatusInk(statusTone(phase))
+/** The ordinary frame exposes one accessible status destination. Only
+ * attention and real ongoing capture use the separate text surface below. */
+@Composable
+internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact: Boolean, open: () -> Unit) {
     val s = model.state
     val rec = recording(s)
+    val caption = s.realtimeCaptionStatus
     val capture = when {
-        phoneInput != null -> phoneInput
-        !s.available -> "기록 미확인"
-        s.mediaCaption.busy -> "영상 자막"
-        s.wakeActive || s.wakePending -> "호출 대기"
-        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec.label
-        s.captionActive -> "주변 자막"
-        s.translationActive -> "통역 세션"
-        s.audioLevels.active -> "음성 수신 세션"
-        else -> "기록 꺼짐"
+        phoneInput != null -> status(if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY, phoneInput)
+        !s.available -> status(Phase.UNKNOWN, "기록 미확인")
+        s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending -> rec
+        s.realtimeCaptionActive -> status(caption.phase, s.realtimeCaptionLabel)
+        s.wakeActive || s.wakePending -> status(Phase.WAITING, "호출 대기")
+        s.audioLevels.active -> status(Phase.ACTIVE, "음성 수신 세션")
+        caption.phase in setOf(Phase.BUSY, Phase.ERROR) -> caption
+        else -> rec
     }
-    Surface(onClick = open, color = MaterialTheme.colorScheme.surfaceContainerLow) {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(connection(s).label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = statusColor(connection(s).phase), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(capture, Modifier.weight(1.35f), style = MaterialTheme.typography.labelMedium,
-                color = if (capture == "녹음 중" || capture == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(rec.phase),
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text("AI " + receiver(s).label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = statusColor(receiver(s).phase), maxLines = 1, overflow = TextOverflow.Ellipsis)
-            val pending = s.approvals.size + s.agentReviews.size
-            if (pending > 0) Text("승인 $pending", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.tertiary)
-            Icon(Icons.Outlined.ChevronRight, "시스템 현황 열기")
+    val link = deviceConnectionStatus(s)
+    val ai = selectedAiStatus(model)
+    val pending = s.aiApprovalCount
+    val description = "안경 · ${link.label}; 기록·입력 · ${capture.label}; AI · ${ai.label}" +
+        if (pending > 0) "; 승인 대기 ${pending}건" else ""
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    Surface(onClick = open, color = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh),
+        shape = OpticalControlShape,
+        modifier = Modifier.semantics {
+            contentDescription = "시스템 현황 열기"
+            stateDescription = description
+        },
+        border = if (focused) androidx.compose.foundation.BorderStroke(2.dp, colors.primary) else null,
+        interactionSource = interaction) {
+        Row(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)) {
+            if (compact) {
+                val tone = when {
+                    link.phase == Phase.ERROR || capture.phase == Phase.ERROR || ai.phase == Phase.ERROR -> Phase.ERROR
+                    pending > 0 -> Phase.WAITING
+                    capture.phase == Phase.ACTIVE -> Phase.ACTIVE
+                    else -> Phase.UNKNOWN
+                }
+                OpticalHeaderStatus(tone, glyphSize = 24) { ink ->
+                    Icon(Icons.Outlined.Info, null, Modifier.size(24.dp), tint = ink)
+                }
+            } else {
+                OpticalHeaderStatus(link.phase) { ink ->
+                    OpticalFrameGlyph(4, ink, Modifier.size(20.dp))
+                }
+                OpticalHeaderStatus(capture.phase) { ink ->
+                    Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = ink)
+                }
+                OpticalHeaderStatus(ai.phase) { ink ->
+                    OpticalFrameGlyph(1, ink, Modifier.size(20.dp))
+                }
+            }
+        }
+    }
+}
+
+/** Domain glyph above its state silhouette; the parent owns the single action and semantics. */
+@Composable
+private fun OpticalHeaderStatus(phase: Phase, glyphSize: Int = 20, glyph: @Composable (Color) -> Unit) {
+    val ink = statusColor(phase)
+    Column(Modifier.width(glyphSize.dp), horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        glyph(ink)
+        OpticalStatusMarker(statusTone(phase), ink)
+    }
+}
+
+/** Never suppress active recording/input, approvals or actual errors to gain space.
+ * Ordinary disconnected/off/unconfirmed setup is available in the header action. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
+    val s = model.state
+    val rec = recording(s)
+    val caption = s.realtimeCaptionStatus
+    val link = deviceConnectionStatus(s)
+    val ai = selectedAiStatus(model)
+    val pending = s.aiApprovalCount
+    val attention = buildList<Pair<String, Phase>> {
+        if (phoneInput != null) add(phoneInput to if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY)
+        if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending || s.conversation.reprocessing)
+            add(rec.label to rec.phase)
+        if (s.realtimeCaptionActive || caption.phase in setOf(Phase.BUSY, Phase.ERROR))
+            add((if (s.realtimeCaptionActive) s.realtimeCaptionLabel else caption.label) to caption.phase)
+        if (s.wakeActive || s.wakePending) add("호출 대기" to Phase.WAITING)
+        if (s.audioLevels.active && none { it.second == Phase.ACTIVE }) add("음성 수신 세션" to Phase.ACTIVE)
+        if (link.phase in setOf(Phase.ERROR, Phase.BLOCKED)) add("안경 · ${link.label}" to link.phase)
+        if (ai.phase == Phase.ERROR) add("AI · ${ai.label}" to ai.phase)
+        if (pending > 0) add("승인 대기 ${pending}건" to Phase.WAITING)
+    }.distinctBy { it.first }
+    if (attention.isNotEmpty()) {
+        FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            attention.forEach { (label, phase) ->
+                val labelStyle = MaterialTheme.typography.labelMedium
+                val ink = if (label == "녹음 중" || label == "마이크 입력 중") MaterialTheme.colorScheme.error else statusColor(phase)
+                val markerTop = ((with(LocalDensity.current) { labelStyle.lineHeight.toDp() } - 10.dp) / 2).coerceAtLeast(0.dp)
+                Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    OpticalStatusMarker(statusTone(phase), ink, Modifier.padding(top = markerTop))
+                    Text(label, style = labelStyle, color = ink, modifier = Modifier.weight(1f, fill = false))
+                }
+            }
         }
     }
 }
 @Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
     var filter by rememberSaveable { mutableStateOf("전체") }
+    val listState = rememberLazyListState()
+    fun selectFilter(value: String) {
+        if (filter != value) {
+            filter = value
+            // Return to the filter/result boundary on deliberate selection,
+            // not on every incoming status update or configuration change.
+            listState.requestScrollToItem(0)
+        }
+    }
     val data = rows(model, phoneInput)
     val active = data.count { it.working() }; val attention = data.count { it.attention() }
     val visible = data.filter { filter == "전체" || filter == "작동 중" && it.working() || filter == "확인 필요" && it.attention() }
@@ -237,48 +481,143 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         remaining.groupBy { it.group }.forEach { (group, entries) -> add(group to entries) }
     }
     fun go(route: String) { when(route) {
-        "device" -> if(model.state.glasses.link.phase == LinkPhase.DISCONNECTED) connect() else navigate(4)
+        "device" -> if(model.state.hasFullLink || model.state.linkRecoveryInProgress) navigate(4) else connect()
         "ai" -> navigate(1)
+        "ai-work" -> { model.aiWorkOpenRequested = true; navigate(1) }
         "records" -> navigate(2)
         else -> open(route)
     } }
-    LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            ContentCard {
-                Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge)
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Text("작동·처리 $active", color = MaterialTheme.colorScheme.primary)
-                    Text("확인 필요 $attention", color = if(attention > 0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant)
+    LazyColumn(state = listState, contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        item(key = "status-filter-header") {
+            OpticalHeroPanel {
+                Text("현재 시스템 상태", style = MaterialTheme.typography.titleLarge,
+                    modifier = Modifier.semantics { heading() })
+                UnifiedDiagnosticCopyButton(model, phoneInput)
+                ToolOutlinedButton(onClick = { open("diagnostics") }, modifier = Modifier.fillMaxWidth()) {
+                    Text("진단 파일·상세 이력")
                 }
-                Note("켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
-                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("전체","작동 중","확인 필요").forEach { FilterChip(filter == it, { filter = it }, label = { Text(it) }) }
+                StatusFilterBank(data.size, active, attention, filter, ::selectFilter)
+                if (visible.isEmpty()) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    OpticalStateLine("해당 상태의 항목이 없습니다.", OpticalStatusTone.NEUTRAL)
+                    if (filter != "전체") ToolOutlinedButton(onClick = { selectFilter("전체") },
+                        modifier = Modifier.fillMaxWidth()) { Text("전체 상태 보기") }
                 }
                 val s = model.state
                 if(s.conversation.running || s.alwaysOnResumePending)
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
-                if(s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopMediaCaption() } }, enabled = s.mediaCaption.phase != MediaCapturePhase.STOPPING) { Text("영상 자막 종료") }
+                if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
-                else if(s.captionActive || s.translationActive && !s.mediaCaption.busy) ToolOutlinedButton(onClick = { model.attempt { model.service().stopTranslation() } }) { Text("통역·자막 종료") }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
+                UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }
         }
-        if(visible.isEmpty()) item { Note("해당 상태의 항목이 없습니다.") }
         sections.forEach { (group, entries) ->
             item(key = "group:"+group) { SectionLabel(group) }
             items(entries, key = { it.title }) { row ->
-                OutlinedCard(onClick = { go(row.route) }, modifier = Modifier.fillMaxWidth()) {
-                    ListItem(headlineContent = { Text(row.title) }, supportingContent = {
-                        Column {
-                            Text(row.status.label, color = statusColor(row.status.phase), style = MaterialTheme.typography.labelLarge)
-                            Text(row.detail)
-                            row.permitted?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐", style = MaterialTheme.typography.labelSmall) }
+                Column {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    val interaction = remember { MutableInteractionSource() }
+                    val focused by interaction.collectIsFocusedAsState()
+                    val pressed by interaction.collectIsPressedAsState()
+                    val colors = MaterialTheme.colorScheme
+                    Row(Modifier.fillMaxWidth().heightIn(min = 64.dp)
+                        .clip(OpticalControlShape)
+                        .background(if (pressed) colors.surfaceContainerHighest else Color.Transparent)
+                        .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+                        .clickable(role = Role.Button, interactionSource = interaction,
+                            indication = LocalIndication.current, onClick = { go(row.route) })
+                        .padding(vertical = 10.dp, horizontal = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(row.title, style = MaterialTheme.typography.titleSmall)
+                            OpticalStateLine(row.status.label, statusTone(row.status.phase))
+                            if (row.detail.isNotBlank() && row.detail != row.status.label) Note(row.detail)
+                            row.permitted?.takeUnless { (it && row.status.label == "켜짐") || (!it && row.status.label == "꺼짐") }?.let { Text(if(it) "허용 설정 켜짐" else "허용 설정 꺼짐",
+                                style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
-                    }, trailingContent = { Icon(Icons.Outlined.ChevronRight,"관리") },
-                    colors = ListItemDefaults.colors(containerColor = Color.Transparent))
+                        Icon(Icons.Outlined.ChevronRight, null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
                 }
             }
         }
         item { ToolOutlinedButton(onClick = { open("feature-controls") }, modifier = Modifier.fillMaxWidth()) { Text("자동 기능 허용 설정 관리") } }
+    }
+}
+
+/** Metrics are the actual filters, rather than separate counters and duplicate chips. */
+@OptIn(ExperimentalComposeUiApi::class)
+@Composable
+private fun StatusFilterBank(total: Int, active: Int, attention: Int, filter: String, select: (String) -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val items = listOf(
+        "all" to Triple("전체", total, colors.onSurface),
+        "active" to Triple("작동 중", active, if (active > 0) OpticalActiveInk() else colors.onSurfaceVariant),
+        "attention" to Triple("확인 필요", attention, if (attention > 0) colors.tertiary else colors.onSurfaceVariant),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().selectableGroup().semantics { testTagsAsResourceId = true }) {
+        if (maxWidth >= 300.dp && LocalDensity.current.fontScale <= 1.3f) {
+            Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, true,
+                        Modifier.weight(1f).fillMaxHeight()) { select(title) }
+                }
+            }
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                items.forEach { (key, item) ->
+                    val (title, count, ink) = item
+                    StatusFilterTile(key, title, count, ink, filter == title, false, Modifier.fillMaxWidth()) { select(title) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusFilterTile(key: String, title: String, count: Int, ink: Color, selected: Boolean,
+                             wide: Boolean, modifier: Modifier, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val surface = modifier.heightIn(min = 48.dp).clip(OpticalControlShape)
+        .background(when {
+            pressed -> colors.surfaceContainerHighest
+            selected -> colors.surfaceContainerHigh
+            else -> colors.surfaceContainerLowest
+        })
+        .border(if (focused) 2.dp else 1.dp, if (selected || focused) colors.primary else colors.outline, OpticalControlShape)
+        // Expose the visible name and live count once on the actual control.
+        // Leave selected-state wording to Compose, rather than replacing it
+        // with a count. Stable IDs identify the clickable node in UIAutomator
+        // even if its legacy class name is exposed on a virtual child.
+        .selectable(selected = selected, role = Role.RadioButton, interactionSource = interaction,
+            indication = LocalIndication.current, onClick = onClick)
+        .testTag("system-status-filter-$key")
+        .semantics { contentDescription = "$title, ${count}개" }
+        .padding(horizontal = 8.dp, vertical = 10.dp)
+    if (wide) {
+        Column(surface, verticalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(title, style = MaterialTheme.typography.labelMedium,
+                    modifier = Modifier.weight(1f).clearAndSetSemantics {})
+                if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+                else Spacer(Modifier.size(16.dp))
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(count.toString(), style = MaterialTheme.typography.headlineMedium.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+        }
+    } else {
+        Row(surface, horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.weight(1f).clearAndSetSemantics {})
+            Text(count.toString(), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"), color = ink,
+                modifier = Modifier.clearAndSetSemantics {})
+            if (selected) Icon(Icons.Outlined.Check, null, tint = colors.primary, modifier = Modifier.size(16.dp))
+            else Spacer(Modifier.size(16.dp))
+        }
     }
 }

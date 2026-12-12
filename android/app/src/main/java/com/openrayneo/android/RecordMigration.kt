@@ -30,7 +30,7 @@ internal class RecordMigration(private val main: Handler, private val repository
     @Volatile private var cancelled = false
     @Volatile private var closed = false
     @Volatile private var activeCall: Call? = null
-    var state = MigrationState(); private set
+    @Volatile var state = MigrationState(); private set
 
     private fun publish(next: MigrationState) { if (!closed) { state = next; changed() } }
     private fun onMain(action: () -> Unit) { main.post { if (!closed) action() } }

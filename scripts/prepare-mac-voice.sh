@@ -8,8 +8,27 @@ if [ -s "$voice_dir/lib/libsherpa-onnx-c-api.dylib" ] && [ -s "$voice_dir/lib/li
 case $(uname -m) in arm64) voice_arch=arm64 ;; x86_64) voice_arch=x64 ;; *) exit 1 ;; esac
 archive="sherpa-onnx-v2.0.1-osx-$voice_arch-shared-no-tts"
 mkdir -p "$voice_dir/lib"
-curl -fL --silent --show-error "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$archive.tar.bz2" -o "$voice_dir/runtime.tar.bz2.part"
-mv "$voice_dir/runtime.tar.bz2.part" "$voice_dir/runtime.tar.bz2"
+url="https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.1/$archive.tar.bz2"
+attempt=1
+while :; do
+    request="$url"
+    if [ "$attempt" -gt 1 ]; then
+        request="$url?openrayneo_retry=$(date +%s)-$$-$attempt"
+    fi
+    printf 'Fetching %s (attempt %s/3)\n' "$archive" "$attempt" >&2
+    rm -f "$voice_dir/runtime.tar.bz2.part"
+    if curl -fL --silent --show-error --connect-timeout 30 --max-time 300 "$request" -o "$voice_dir/runtime.tar.bz2.part" && [ -s "$voice_dir/runtime.tar.bz2.part" ]; then
+        mv "$voice_dir/runtime.tar.bz2.part" "$voice_dir/runtime.tar.bz2"
+        break
+    fi
+    rm -f "$voice_dir/runtime.tar.bz2.part"
+    if [ "$attempt" -ge 3 ]; then
+        printf 'Failed to fetch %s from pinned release URL\n' "$archive" >&2
+        exit 1
+    fi
+    sleep "$attempt"
+    attempt=$((attempt + 1))
+done
 tar -xjf "$voice_dir/runtime.tar.bz2" -C "$voice_dir"
 cp "$voice_dir/$archive/lib/libsherpa-onnx-c-api.dylib" "$voice_dir/lib/"
 cp -L "$voice_dir/$archive/lib/libonnxruntime.dylib" "$voice_dir/lib/"

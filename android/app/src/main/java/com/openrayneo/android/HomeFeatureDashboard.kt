@@ -4,8 +4,9 @@ package com.openrayneo.android
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
 
 @Composable
@@ -19,29 +20,52 @@ internal fun RecommendedSettingsCard(model: AppModel) {
             modifier = Modifier.fillMaxWidth()) { Text("권장 설정 적용") }
         Note("녹음 또는 AI 요청을 지금 시작하지 않습니다. 장기 대화 공유는 AI 화면에서 별도 동의합니다.")
     }
-    if (confirm) AlertDialog(onDismissRequest = { confirm = false },
+    if (confirm) OpticalDecisionDialog(onDismissRequest = { confirm = false },
         title = { Text("권장 설정을 적용할까요?") },
         text = { Text("미설정 항목에 한해 안경 기본 호출 자동 응답, 기록 중 한국어 호출, 명시 호출의 짧은 대화 맥락 및 빠른 힌트를 허용합니다. 연결된 AI에 질문이나 힌트가 전송될 수 있으며 이용량이 발생할 수 있습니다. 실제 녹음은 직접 시작해야 하고 업무 승인은 유지됩니다.") },
-        confirmButton = { TextButton(enabled = model.recommendedEditable, onClick = { confirm = false; model.applyRecommendedSettings() }) { Text("동의하고 적용") } },
-        dismissButton = { TextButton(onClick = { confirm = false }) { Text("나중에") } })
+        confirmButton = { OpticalDialogConfirm(enabled = model.recommendedEditable, onClick = { confirm = false; model.applyRecommendedSettings() }) { Text("동의하고 적용") } },
+        dismissButton = { OpticalDialogDismiss(onClick = { confirm = false }) { Text("나중에") } })
 }
 
 @Composable
 private fun FeatureStateRow(title: String, status: FeatureStatusPolicy.Status, action: String, onAction: () -> Unit,
                             checked: Boolean? = null, enabled: Boolean = true, change: ((Boolean) -> Unit)? = null) {
     val phase = status.phase
-    val color = when (phase) {
-        FeatureStatusPolicy.Phase.ERROR -> MaterialTheme.colorScheme.error
-        FeatureStatusPolicy.Phase.ACTIVE, FeatureStatusPolicy.Phase.READY -> MaterialTheme.colorScheme.primary
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    val tone = when (phase) {
+        FeatureStatusPolicy.Phase.ERROR -> OpticalStatusTone.ERROR
+        FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP -> OpticalStatusTone.ACTION
+        FeatureStatusPolicy.Phase.ACTIVE -> OpticalStatusTone.ACTIVE
+        FeatureStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+        FeatureStatusPolicy.Phase.WAITING, FeatureStatusPolicy.Phase.STOPPING -> OpticalStatusTone.WAITING
+        FeatureStatusPolicy.Phase.OFF -> OpticalStatusTone.NEUTRAL
     }
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.titleSmall)
-            Text(phase.label + " · " + status.detail, color = color, style = MaterialTheme.typography.bodySmall)
-            TextButton(onClick = onAction, contentPadding = PaddingValues(horizontal = 0.dp)) { Text(action) }
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (checked != null && change != null) {
+            OpticalSwitchRow(checked = checked, enabled = enabled, onCheckedChange = change) {
+                Text("$title 허용", style = MaterialTheme.typography.titleSmall)
+                // A switch is permission, not proof that a session is running.
+            }
+        } else {
+            Text(title, style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.padding(horizontal = 8.dp))
         }
-        if (checked != null && change != null) Switch(checked, change, enabled = enabled)
+        val detail = status.detail.trim()
+        val duplicate = detail == phase.label || (phase == FeatureStatusPolicy.Phase.OFF && detail == "사용 허용 안 됨") ||
+            (phase == FeatureStatusPolicy.Phase.ACTIVE && detail == "실행 중") ||
+            (phase == FeatureStatusPolicy.Phase.READY && detail == "사용 가능")
+        val label = if (duplicate || detail.isBlank()) phase.label else "${phase.label} · $detail"
+        val recovery = phase in setOf(FeatureStatusPolicy.Phase.ERROR, FeatureStatusPolicy.Phase.BLOCKED, FeatureStatusPolicy.Phase.SETUP)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+            val stack = recovery || maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
+            if (stack) Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                OpticalStateLine(label, tone)
+                if (recovery) ToolOutlinedButton(onClick = onAction, modifier = Modifier.fillMaxWidth()) { Text(action) }
+                else TextButton(onClick = onAction) { Text(action) }
+            } else Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Box(Modifier.weight(1f)) { OpticalStateLine(label, tone) }
+                TextButton(onClick = onAction, modifier = Modifier.weight(0.8f)) { Text(action) }
+            }
+        }
     }
 }
 
@@ -50,24 +74,26 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
     val s = model.state
     val c = s.conversation
     val cfg = model.config
-    val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
-    val mic = s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")
-    val firmwareWake = s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup")
+    val linked = s.hasFullLink
+    // Do not present cached device flags from a disconnected or not-yet-read device.
+    val mic = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") else null
+    val firmwareWake = if (linked && s.deviceSettings.loaded) s.deviceSettings.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") else null
     val speechReady = c.modelReady && model.speechConfigured
-    val ai = s.agentServer.enabled
-    val receiver = s.agentServer.pollRecent
-    val aiSetup = if (!ai) "AI 연결 설정 필요" else s.agentServer.receiverStatus
+    val ai = model.aiConfigured
+    val receiver = model.aiReady
+    val aiSetup = model.aiStatus
+    val aiRoute = if (model.aiLegacy) "agent-api" else "model"
+    val connectionInProgress = s.linkRecoveryInProgress
+    val connectionAction = if (connectionInProgress) "연결 상태·복구 확인" else "안경 연결"
+    fun resolveConnection() { if (connectionInProgress) navigate(4) else connect() }
     val ambient = cfg.optBoolean("ambientWakeEnabled")
     val fast = cfg.optBoolean("fastRealtimeHints")
     val native = cfg.optBoolean("nativeAutoAnswer")
     val receiving = s.audioLevels.coordinatorState().phase == AudioPhase.RECEIVING
     val capturesAmbient = c.running && !c.reprocessing && !c.stopping && c.mode != ConversationMode.ENROLL &&
         (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && fast))
-    val captureBusy = c.running || c.stopping || s.alwaysOnResumePending || s.wakeActive || s.wakePending ||
-        s.nativeWakeAvailable || s.translationActive || s.captionActive || s.mediaCaption.busy || s.teleprompter.busy || s.teleprompter.active != null ||
-        s.glasses.intent != DisplayIntent.Idle || s.glasses.session != null || s.glasses.navigation.enabled ||
-        s.phoneRunning || s.computerRunning
-    val editing = s.available && !captureBusy && !s.migration.busy
+    val captureBusy = s.recordingConflictRoute != null
+    val editing = s.available && !captureBusy
     var pending by remember { mutableStateOf<Pair<String, String>?>(null) }
     fun toggle(key: String, label: String, value: Boolean, external: Boolean = false) {
         if (value && external) pending = key to label
@@ -80,32 +106,36 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
             mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정 확인"
             !speechReady -> "기록 엔진·음성 인식 설정 확인"
             else -> aiSetup
-        }, activeDetail = "안경 기본 호출 음성 처리 · " + s.agentServer.receiverStatus, waitingDetail = "기본 펌웨어 호출 대기")
+        }, activeDetail = "안경 기본 호출 음성 처리 · " + model.aiStatus, waitingDetail = "호출 대기")
     val ambientStatus = FeatureStatusPolicy.resolve(ambient, linked && speechReady && ai && receiver && mic != false,
         active = ambient && capturesAmbient && speechReady && ai && receiver && mic != false && c.error == null && receiving,
         waiting = true, blocker = if (mic == false) "안경 마이크 꺼짐" else null,
         error = if (ambient && capturesAmbient) c.error else null,
         setupDetail = when { !linked -> "안경 연결 필요"; !speechReady -> "기록 엔진·음성 인식 설정 확인"; else -> aiSetup },
-        activeDetail = "기록 중 호출 검사 · " + s.ambientWakeStatus + " · " + s.agentServer.receiverStatus,
+        activeDetail = "기록 중 호출 검사 · " + s.ambientWakeStatus + " · " + model.aiStatus,
         waitingDetail = if (capturesAmbient) "전사/음성 수신 대기" else "종일 또는 빠른 실시간 기록 시작 필요")
     val hintStatus = FeatureStatusPolicy.resolve(fast, linked && speechReady && ai && receiver,
         active = fast && c.running && !c.reprocessing && c.mode != ConversationMode.ENROLL && c.source == ConversationSource.REALTIME && !c.stopping && !s.focusMode && s.appNotificationsEnabled && speechReady && ai && receiver && mic != false && c.error == null && s.glasses.audio.phase == AudioPhase.RECEIVING,
         waiting = true, blocker = when { s.focusMode -> "집중 모드"; !s.appNotificationsEnabled -> "앱 알림 꺼짐"; mic == false -> "안경 마이크 꺼짐"; else -> null },
         setupDetail = when { !linked -> "안경 연결 필요"; !speechReady -> "기록 엔진·음성 인식 설정 확인"; else -> aiSetup },
-        activeDetail = "빠른 실시간 힌트 경로 · " + s.agentServer.receiverStatus, waitingDetail = "실시간 기록 시작 필요")
-    ContentCard {
+        activeDetail = "빠른 실시간 힌트 경로 · " + model.aiStatus, waitingDetail = "실시간 기록 시작 필요")
+    OpticalPanel {
         Text("기능 제어판", style = MaterialTheme.typography.titleMedium)
-        Note("스위치는 사용 허용 설정입니다. 실제 실행 여부와 필요한 준비는 아래 상태에서 확인하세요.")
-        if (!editing && captureBusy) Note("음성 기능을 사용 중입니다. 호출·힌트 설정을 바꾸려면 먼저 종료하세요.")
+        Note("선택 AI: " + AiModelSelection.label(cfg) + " · " + selectedAiStatus(model).label)
+        if (!editing && captureBusy) Note("진행 중인 기능을 종료한 뒤 설정을 변경하세요.")
         FeatureStateRow("기본 AI 호출", nativeStatus,
-            if (!linked) "안경 연결" else if (!speechReady) "음성 설정" else if (!ai || !receiver) "AI 연결 상태" else "기기·호출 설정",
-            { if (!linked) connect() else if (!speechReady) open("voice-settings") else if (!ai || !receiver) open("agent-api") else open("korean-wake") },
+            when { !linked -> connectionAction; mic != true || firmwareWake != true -> "안경 마이크·기본 호출 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출 설정" },
+            { when { !linked -> resolveConnection(); mic != true || firmwareWake != true -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },
             native, editing) { toggle("nativeAutoAnswer", "기본 AI 호출", it, true) }
         HorizontalDivider()
-        FeatureStateRow("한국어 호출", ambientStatus, "호출·기록 제어", { open("korean-wake") },
+        FeatureStateRow("한국어 호출", ambientStatus,
+            when { !linked -> connectionAction; mic == false -> "안경 마이크 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "호출·기록 제어" },
+            { when { !linked -> resolveConnection(); mic == false -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> open("korean-wake") } },
             ambient, editing) { toggle("ambientWakeEnabled", "기록 중 한국어 호출", it, true) }
         HorizontalDivider()
-        FeatureStateRow("빠른 AI 힌트", hintStatus, "기록 제어", { navigate(2) },
+        FeatureStateRow("빠른 AI 힌트", hintStatus,
+            when { !linked -> connectionAction; s.focusMode -> "집중 모드 확인"; !s.appNotificationsEnabled -> "알림 설정"; mic == false -> "안경 마이크 설정"; !speechReady -> "음성 설정"; !ai || !receiver -> "AI 연결 상태"; else -> "기록 제어" },
+            { when { !linked -> resolveConnection(); s.focusMode -> navigate(0); !s.appNotificationsEnabled -> open("phone-notifications"); mic == false -> open("device-settings"); !speechReady -> open("voice-asr"); !ai || !receiver -> open(aiRoute); else -> navigate(2) } },
             fast, editing) { toggle("fastRealtimeHints", "빠른 AI 힌트", it, true) }
         HorizontalDivider()
         FeatureStateRow("기억 추천", FeatureStatusPolicy.resolve(cfg.optBoolean("memorySuggestOnSend"), s.available,
@@ -114,7 +144,7 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
             toggle("memorySuggestOnSend", "기억 추천", it)
         }
         HorizontalDivider()
-        FeatureStateRow("대화 이어가기", FeatureStatusPolicy.resolve(s.chatContinuity.enabled, s.available && ai,
+        FeatureStateRow("대화 이어가기", FeatureStatusPolicy.resolve(s.chatContinuity.enabled, s.available && receiver,
             error = s.chatContinuityError.takeIf { it.isNotBlank() }, readyDetail = "저장된 일반 대화 " + s.chatContinuity.turns.size + "턴",
             setupDetail = "AI 연결 필요"), "공유·기억 관리", { navigate(1) })
         HorizontalDivider()
@@ -141,9 +171,9 @@ internal fun HomeFeatureDashboard(model: AppModel, navigate: (Int) -> Unit, open
         }
     }
     pending?.let { (key, label) ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text(label + " 허용") },
+        OpticalDecisionDialog(onDismissRequest = { pending = null }, title = { Text(label + " 허용") },
             text = { Text("실제 사용 조건이 충족되면 설정한 AI에 질문 또는 힌트가 전송될 수 있습니다. 이용량이 발생할 수 있으며 녹음 시작과 업무 승인은 별도입니다.") },
-            confirmButton = { TextButton(enabled = editing, onClick = { pending = null; model.saveConfig(mapOf(key to "true")) }) { Text("동의하고 켜기") } },
-            dismissButton = { TextButton(onClick = { pending = null }) { Text("취소") } })
+            confirmButton = { OpticalDialogConfirm(enabled = editing, onClick = { pending = null; model.saveConfig(mapOf(key to "true")) }) { Text("동의하고 켜기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { pending = null }) { Text("취소") } })
     }
 }

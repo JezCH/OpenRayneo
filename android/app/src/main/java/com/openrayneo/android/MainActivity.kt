@@ -29,10 +29,27 @@ internal class MainActivity : ComponentActivity() {
             statusOpenRequest++
         }
     }
+    private fun receiveExternalHudText(incoming: Intent) {
+        if (!AppUpdate.supported || incoming.action != Intent.ACTION_SEND || incoming.type != "text/plain") return
+        // Exported activity: never open URIs, attachments, tools or AI. Share is preview only.
+        model.attempt {
+            val raw = incoming.getCharSequenceExtra(Intent.EXTRA_TEXT)
+            require(raw != null && raw.length in 1..ExternalHudText.MAX_INPUT) {
+                "공유할 일반 텍스트는 4000자 이하로 선택하거나 복사해 주세요."
+            }
+            val text = raw.toString()
+            require(ExternalHudText.pages(text).isNotEmpty()) { "표시할 일반 텍스트가 없습니다." }
+            check(model.externalHudIncoming == null) { "이전에 공유한 텍스트를 먼저 확인하세요." }
+            model.externalHudIncoming = text
+            model.externalHudOpen = true
+        }
+        setIntent(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN))
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         acceptStatusIntent(intent)
+        receiveExternalHudText(intent)
     }
     private var exportRecord: String? = null
     private val exportAudio = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
@@ -42,6 +59,7 @@ internal class MainActivity : ComponentActivity() {
     private var dictation by mutableStateOf<PhoneDictation?>(null)
     private var pendingVoice: AnswerSource? = null
     private var visible = false
+    private var reportHostVisible by mutableStateOf(false)
     private val voicePermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (!granted) {
             pendingVoice = null
@@ -107,7 +125,11 @@ internal class MainActivity : ComponentActivity() {
             }
         }
     private val locationPermission = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (PhoneLocation.allowed(this)) model.attempt { model.service().enableLocationWhileVisible() }
+        if (PhoneLocation.allowed(this)) model.attempt {
+            val service = model.service()
+            service.enableLocationWhileVisible()
+            service.content.onLocationPermissionGranted()
+        }
     }
     private val importFile =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -124,13 +146,9 @@ internal class MainActivity : ComponentActivity() {
         pendingMediaCaption = null
         val data = result.data
         if (options != null && result.resultCode == RESULT_OK && data != null)
-            model.attempt { model.service().startMediaCaption(options, result.resultCode, data) }
+            model.attempt { model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options), result.resultCode, data) }
         else if (result.resultCode == RESULT_OK) model.error = "미디어 자막 요청이 변경되었습니다. 다시 시작하세요."
         else model.notice = "미디어 캡처 승인이 취소되었습니다."
-    }
-    private val mediaRecordPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted && pendingMediaCaption != null) launchMediaConsent()
-        else { pendingMediaCaption = null; model.error = "내부 재생음 수집에는 Android 오디오 권한이 필요합니다." }
     }
     private fun launchMediaConsent() {
         try {
@@ -140,12 +158,18 @@ internal class MainActivity : ComponentActivity() {
     }
     private fun requestMediaCaption(options: MediaCaptionOptions) = model.attempt {
         check(pendingMediaCaption == null) { "시스템 캡처 승인 대기 중입니다." }
-        model.service().checkMediaCaption(options)
+        model.service().checkRealtimeCaption(RealtimeCaptionRequest.Media(options))
+        check(checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            "실시간 자막에서 오디오 권한을 먼저 별도로 허용하세요."
+        }
+        if (options.backend == MediaCaptionBackend.SHIZUKU) {
+            check(ShizukuPlayback.status() == ShizukuPlayback.Status.READY) { ShizukuPlayback.status().detail }
+            model.service().startRealtimeCaption(RealtimeCaptionRequest.Media(options))
+            return@attempt
+        }
         pendingMediaCaption = options
-        try {
-            if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == android.content.pm.PackageManager.PERMISSION_GRANTED) launchMediaConsent()
-            else mediaRecordPermission.launch(Manifest.permission.RECORD_AUDIO)
-        } catch (failure: Exception) { pendingMediaCaption = null; throw failure }
+        try { launchMediaConsent() }
+        catch (failure: Exception) { pendingMediaCaption = null; throw failure }
     }
 
     private var naverAssociationPending = false
@@ -201,6 +225,7 @@ internal class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         acceptStatusIntent(intent)
+        if (savedInstanceState == null) receiveExternalHudText(intent)
         enableEdgeToEdge()
         setContent {
             CompanionTheme(model.appearance) {
@@ -269,6 +294,9 @@ internal class MainActivity : ComponentActivity() {
                         if (session.listening) "마이크 입력 중" else session.status
                     },
                 )
+                DiagnosticExportPanel(model, visible = false,
+                    directRequest = if (reportHostVisible) model.state.developmentReportRequest else null,
+                    phoneInput = dictation?.let { if (it.listening) "마이크 입력 중" else it.status })
                 val activeVoice = dictation
                 val busy = voiceBusy()
                 LaunchedEffect(activeVoice, busy) {
@@ -288,9 +316,20 @@ internal class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        model.setUiVisible(true)
+    }
+
+    override fun onStop() {
+        model.setUiVisible(false)
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         visible = true
+        reportHostVisible = true
         model.setHostVisible(true)
         NaverVoiceLaunch.resumed(this)
         startPendingVoice()
@@ -300,6 +339,7 @@ internal class MainActivity : ComponentActivity() {
 
     override fun onPause() {
         visible = false
+        reportHostVisible = false
         model.setHostVisible(false)
         NaverVoiceLaunch.paused(this)
         cancelVoice()

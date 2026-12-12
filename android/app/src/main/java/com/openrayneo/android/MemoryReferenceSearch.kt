@@ -23,7 +23,8 @@ internal object MemoryReferenceSearch {
         } else null
         return MemoryReferencePolicy.Scope(string(args, "query").orEmpty(), integer(args, "from", 253402300799999L),
             integer(args, "to", 253402300799999L), ids, string(args, "personId"),
-            integer(args, "limit", MemoryReferencePolicy.MAX_RESULTS.toLong())?.toInt() ?: 4)
+            integer(args, "limit", MemoryReferencePolicy.MAX_RESULTS.toLong())?.toInt() ?: 4,
+            string(args, "matchMode") ?: "exact")
     }
     fun search(scope: MemoryReferencePolicy.Scope, records: List<ConversationRecord>): MemoryReferencePolicy.Result {
         val sources = records.asSequence().filter { scope.recordIds == null || it.id in scope.recordIds }
@@ -40,7 +41,10 @@ internal object MemoryReferenceSearch {
                 MemoryReferencePolicy.Source(row.id, row.revision, segment.id, row.timeOf(segment), row.endTimeOf(segment),
                     segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
             } }
-        return AutomaticMemoryPolicy.related(query, MemoryReferencePolicy.MAX_RESULTS, sources)
+        val scope = MemoryTimeScope.resolve(query, System.currentTimeMillis())
+        require(scope != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 확인할 수 없습니다. 한 날짜 또는 한 주·달과 검색어를 지정하세요" }
+        return AutomaticMemoryPolicy.related(scope?.query ?: query, MemoryReferencePolicy.MAX_RESULTS,
+            if (scope == null) sources else sources.filter { scope.contains(it.start, it.end) })
     }
     fun automatic(question: String, options: AutomaticMemoryPolicy.Options, now: Long, records: List<ConversationRecord>): MemoryReferencePolicy.Result {
         val sources = records.asSequence().filter { it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
@@ -54,6 +58,24 @@ internal object MemoryReferenceSearch {
         result.hits.all { hit -> records.any { row -> row.id == hit.source.recordId && row.revision == hit.source.recordRevision &&
             row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
                 segment.text.contains(hit.excerpt) } } }
+
+    /** Revalidate the exact bounded tool result before a subsequent model call or delivery.
+     * This uses the repository snapshot, never a new search or a wider reference scope. */
+    fun currentPayload(payload: JSONObject, records: List<ConversationRecord>): Boolean {
+        if (payload.opt("sourceType") != "transcript") return false
+        val items = payload.optJSONArray("items") ?: return false
+        if (items.length() > MemoryReferencePolicy.MAX_RESULTS) return false
+        return (0 until items.length()).all { index ->
+            val item = items.optJSONObject(index) ?: return@all false
+            val id = item.opt("recordId") as? String ?: return@all false
+            val revision = item.opt("recordRevision") as? Int ?: return@all false
+            val segmentId = item.opt("segmentId") as? String ?: return@all false
+            val excerpt = item.opt("text") as? String ?: return@all false
+            if (excerpt.isBlank() || excerpt.length > MemoryReferencePolicy.MAX_TEXT) return@all false
+            records.any { row -> row.id == id && row.revision == revision &&
+                row.segments.any { segment -> segment.id == segmentId && segment.text.contains(excerpt) } }
+        }
+    }
 
     /** Retain resolvable original IDs and distinguish a transcription from an established fact. */
     fun json(result: MemoryReferencePolicy.Result): JSONObject {
@@ -76,6 +98,6 @@ internal object MemoryReferenceSearch {
             items.put(row)
         }
         return JSONObject().put("items", items).put("more", more).put("sourceType", "transcript")
-            .put("notice", "원문 전사 검색 결과입니다. 발화가 사실임을 보장하지 않으며 화자와 시각은 추정일 수 있습니다. more=true이면 검색 범위를 좁히세요.")
+            .put("notice", "원문 전사 검색 결과입니다. 발화가 사실임을 보장하지 않으며 화자와 시각은 추정일 수 있습니다. 발화 시각은 사실의 효력 발생일이 아닙니다. 정정·변경이 근거에 명시된 경우에만 기존 내용을 대체하고 충돌이 해소되지 않으면 양쪽 날짜와 근거를 밝히세요. more=true이면 검색 범위를 좁히세요.")
     }
 }

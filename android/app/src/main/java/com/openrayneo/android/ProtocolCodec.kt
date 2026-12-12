@@ -8,6 +8,12 @@ internal object ProtocolCodec {
     data class Frame(val protocol: Int, val sequence: Int, val payload: ByteArray,
                      val flags: Int = 0, val acknowledgement: Boolean = false) {
         val requiresAcknowledgement: Boolean get() = !acknowledgement && (flags and 1 != 0)
+
+        // The received frame owns its payload. Diagnostics, request routing and
+        // audio/display consumers read the same immutable envelope; do not
+        // decode/copy the Opus field independently for each consumer.
+        // Raw non-Protobuf protocols never access this lazy value.
+        val decodedMessage: Message by lazy { message(payload) }
     }
 
     fun crc16(bytes: ByteArray): Int {
@@ -53,6 +59,18 @@ internal object ProtocolCodec {
 
     fun pairingStatus(payload: ByteArray): Int? = pairingStatusBytes(payload)?.firstOrNull()
 
+    /** Official APK 1.0.30 sc/b.k 488..520 -> sc/d.e: empty or
+     * nonzero first byte is rejection; zero is positive. Only the known
+     * raw cmd22 shapes are interpreted. cmd23 registration is independent. */
+    fun initialPairingAccepted(payload: ByteArray): Boolean? {
+        if (payload.firstOrNull()?.toInt() != 22) return null
+        if (payload.contentEquals(byteArrayOf(22, 0, 0))) return false
+        return pairingStatusBytes(payload)?.firstOrNull()?.let { it == 0 }
+    }
+
+    fun shouldRejectInitialPairing(accepted: Boolean?, ble: Boolean, pairingStarted: Boolean, ready: Boolean) =
+        accepted == false && ble && pairingStarted && !ready
+
     fun isCapabilityRequest(frame: Frame): Boolean =
         frame.protocol == 6 && !frame.acknowledgement && frame.payload.size in 1..8192 &&
             runCatching { org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).opt("type") == 1 }.getOrDefault(false)
@@ -84,10 +102,19 @@ internal object ProtocolCodec {
     fun hostVisibility(sequence: Int, visible: Boolean): ByteArray =
         frame(0x10, sequence, byteArrayOf(0x1f, 0, 1, if (visible) 2 else 1))
 
-    /** 0x06 uses raw JSON, not the protobuf business envelope. No unsupported
-     * capabilities are advertised. Reference: upstream CapabilityController.swift. */
+    /** Reciprocal stock phone feature registration, separate from navigation
+     * business 0x20 capability query. Stock 1.0.7.15 admission table 0x10404D90,
+     * matcher call 0x10742A9E; official Android APK 0x2075048..0x2075064.
+     * Upstream CapabilityController uses [name, version] pairs and type 3 for
+     * changed local registrations. Caller must establish actual source support. */
+    fun navigationHostCapabilities(sequence: Int, reply: Boolean, supported: Boolean): ByteArray {
+        val items = if (supported) """[{"app.navigation.main":"1.0.0.0"}]""" else "[]"
+        val json = if (reply) """{"type":2,"ret":"OK","capabilities":$items}"""
+            else """{"type":3,"capabilities":$items}"""
+        return frame(0x06, sequence, json.toByteArray(Charsets.UTF_8))
+    }
     fun emptyCapabilityReply(sequence: Int): ByteArray =
-        frame(0x06, sequence, """{"type":2,"ret":"OK","capabilities":[]}""".toByteArray(Charsets.UTF_8))
+        navigationHostCapabilities(sequence, reply = true, supported = false)
 
     /** Upstream CapabilityController's read-only peer capability request. */
     fun capabilityQuery(sequence: Int): ByteArray =
@@ -135,7 +162,39 @@ internal object ProtocolCodec {
         return frame(protocol, sequence, byteArrayOf(8, 1, 16) + varint(type) + byteArrayOf(26) + varint(bytes.size) + bytes + (binary?.let { byteArrayOf(34) + varint(it.size) + it } ?: byteArrayOf()))
     }
 
-    data class Message(val type: Int, val json: String?, val audio: ByteArray?)
+    /** Navigation uses the full recovered six-field PbMsg envelope. Keep
+     * its inner sequence separate from the transport's 16-bit sequence. */
+    fun navigationCapabilityQuery(sequence: Int, querySequence: Int, requestId: String): ByteArray {
+        require(querySequence > 0)
+        // UUID-style ASCII identifier, safe to embed without escaping.
+        require(requestId.length in 1..64 && requestId.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' })
+        val json = """{"request_id":"$requestId","required_protocol_version":1}""".toByteArray(Charsets.UTF_8)
+        val payload = byteArrayOf(8, 1, 16, 0x30, 26) + varint(json.size) + json +
+            byteArrayOf(40) + varint(querySequence) + byteArrayOf(48, 1)
+        return frame(0x20, sequence, payload)
+    }
+
+    /** Stock PRESET_SYNC: mode=1, positive inner sequence, no binary.
+     * Addresses remain in the phone; IDs are 16 ASCII characters. */
+    fun navigationPresetSync(sequence: Int, querySequence: Int, requestId: String,
+                             revision: Int, homeId: String, companyId: String): ByteArray {
+        require(querySequence > 0 && revision >= 0)
+        require(requestId.length in 1..64 && requestId.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' })
+        require(homeId.matches(Regex("[0-9a-f]{16}")) && companyId.matches(Regex("[0-9a-f]{16}")) && homeId != companyId)
+        val json = """{"request_id":"$requestId","revision":$revision,"home":{"available":true,"preset_id":"$homeId"},"company":{"available":true,"preset_id":"$companyId"}}""".toByteArray(Charsets.UTF_8)
+        val payload = byteArrayOf(8, 1, 16, 0x10, 26) + varint(json.size) + json +
+            byteArrayOf(40) + varint(querySequence) + byteArrayOf(48, 1)
+        return frame(0x20, sequence, payload)
+    }
+
+    /** Stock 0x3C is a mode=0/inner sequence=0 binary message. Zero fields are omitted. */
+    fun navigationSceneFragment(sequence: Int, header: String, binary: ByteArray): ByteArray {
+        require(binary.size in 1..4096)
+        return display(0x20, sequence, 0x3c, header, binary)
+    }
+
+    data class Message(val type: Int, val json: String?, val audio: ByteArray?,
+                       val version: Int = 0, val sequence: Long = 0, val mode: Long = 0)
 
     fun message(payload: ByteArray): Message {
         var offset = 0
@@ -150,12 +209,23 @@ internal object ProtocolCodec {
             error("Protobuf 필드가 너무 김")
         }
         var type = -1
+        var version = 0
+        var sequence = 0L
+        var mode = 0L
         var json: String? = null
         var audio: ByteArray? = null
         while (offset < payload.size) {
             val tag = variable()
             when (tag and 7) {
-                0 -> { val value = variable(); if (tag ushr 3 == 2) type = value }
+                0 -> {
+                    val value = variable()
+                    when (tag ushr 3) {
+                        1 -> version = value
+                        2 -> type = value
+                        5 -> sequence = value.toLong() and 0xffffffffL
+                        6 -> mode = value.toLong() and 0xffffffffL
+                    }
+                }
                 2 -> {
                     val size = variable()
                     require(size >= 0 && size <= payload.size - offset) { "Protobuf 내용이 불완전함" }
@@ -168,7 +238,7 @@ internal object ProtocolCodec {
                 else -> error("지원하지 않는 Protobuf 타입")
             }
         }
-        return Message(type, json, audio)
+        return Message(type, json, audio, version, sequence, mode)
     }
 
     private fun varint(value: Int): ByteArray {
@@ -186,10 +256,32 @@ internal object ProtocolCodec {
     private fun u16(bytes: ByteArray, offset: Int) =
         ((bytes[offset].toInt() and 255) shl 8) or (bytes[offset + 1].toInt() and 255)
 
-    class StreamDecoder {
+    class StreamDecoder(private val monotonicMs: () -> Long = { System.nanoTime() / 1_000_000L }) {
         private var pending = byteArrayOf()
+        private var incompleteSince: Long? = null
+        private var discardedBytes = 0L
+        private var invalidLengths = 0L
+        private var invalidCrc = 0L
+        private var invalidOffsets = 0L
+        private var staleResets = 0L
+        var diagnostic: ((String) -> Unit)? = null
+        val pendingBytes: Int get() = pending.size
+        val diagnosticState: String get() = "pending=${pending.size} discarded=$discardedBytes invalidLength=$invalidLengths crcFailure=$invalidCrc invalidOffset=$invalidOffsets staleReset=$staleResets"
 
         fun append(bytes: ByteArray): List<Frame> {
+            if (bytes.isEmpty()) return emptyList()
+            val now = monotonicMs()
+            val before = discardedBytes + invalidLengths + invalidCrc + invalidOffsets + staleResets
+            // Stock SDK pc/h has a 30-second incomplete-buffer reset. A stale
+            // truncated header must not swallow later independent messages.
+            // Bound the age of an incomplete prefix, not the gap between reads:
+            // continuous subsequent input must not indefinitely renew it.
+            if (incompleteSince?.let { now - it >= 30_000L } == true) {
+                discardedBytes += pending.size
+                staleResets++
+                pending = byteArrayOf()
+                incompleteSince = null
+            }
             pending += bytes
             val frames = mutableListOf<Frame>()
             while (pending.size >= 4) {
@@ -198,21 +290,28 @@ internal object ProtocolCodec {
                         (pending[it] == 0x55.toByte() && pending[it + 1] == 0xaa.toByte())
                 }
                 if (start == null) {
+                    discardedBytes += pending.size - 1
                     pending = pending.takeLast(1).toByteArray()
+                    incompleteSince = null
                     break
                 }
+                if (start > 0) { incompleteSince = null; discardedBytes += start }
                 pending = pending.copyOfRange(start, pending.size)
                 if (pending.size < 4) break
                 val length = u16(pending, 2)
                 if (length < 4) {
+                    invalidLengths++; discardedBytes++
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val total = length + 6
                 if (pending.size < total) break
                 val body = pending.copyOfRange(4, 4 + length)
                 if (crc16(body) != u16(pending, 4 + length)) {
+                    invalidCrc++; discardedBytes++
                     pending = pending.copyOfRange(1, pending.size)
+                    incompleteSince = null
                     continue
                 }
                 val flags = body[2].toInt() and 255
@@ -220,8 +319,13 @@ internal object ProtocolCodec {
                 if (protocolOffset < body.size) {
                     frames += Frame(body[protocolOffset].toInt() and 255, u16(body, 0),
                         body.copyOfRange(protocolOffset + 1, body.size), flags, pending[0] == 0x55.toByte())
-                }
+                } else { invalidOffsets++; discardedBytes += total }
                 pending = pending.copyOfRange(total, pending.size)
+                incompleteSince = null
+            }
+            incompleteSince = if (pending.isEmpty()) null else incompleteSince ?: now
+            if (before != discardedBytes + invalidLengths + invalidCrc + invalidOffsets + staleResets) {
+                diagnostic?.let { callback -> runCatching { callback(diagnosticState) } }
             }
             return frames
         }

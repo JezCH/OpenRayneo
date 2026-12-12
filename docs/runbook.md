@@ -69,7 +69,7 @@ Mac GUI退出会停止自己持有的后台服务；“重启连接服务”仅�
 | --- | --- | --- |
 | Mac设备／Agent API | loopback `8765`，GUI可选备用端口 | 当前Mac token |
 | Android本机Agent API | loopback `8766`，设置中启用 | 手机本机token |
-| 手机与Mac记录同步 | 手机LAN `8767`，独立启用 | 专用sync token |
+| 手机与Mac记录同步 | 手机 loopback `8767`（USB转发）默认；LAN需当次显式开启，30分钟自动关闭 | 专用sync token，开关LAN窗口时轮换 |
 
 接口与会话参数见 [API技能](../.agents/skills/openrayneo-api/SKILL.md)。请求脚本使用 `OPENRAYNEO_API_URL` / `OPENRAYNEO_API_TOKEN` 的本机安全配置，勿打印凭据；`GET /health`无需token，其他路由使用Bearer。
 

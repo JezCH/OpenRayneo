@@ -3,8 +3,10 @@ package com.openrayneo.android
 
 internal object MediaTranslationRoute {
     const val BILINGUAL = "ko-en-bidi"
+    const val AUTO = "auto"
     fun steps(language: String): List<String> = when (language) {
         BILINGUAL -> listOf("en-ko", "ko-en")
+        AUTO -> listOf("en-ko", "ja-en", "zh-en")
         "ko" -> emptyList()
         "en" -> listOf("en-ko")
         "ja" -> listOf("ja-en", "en-ko")
@@ -25,6 +27,8 @@ internal data class LocalMediaTranslationState(
     val completed: Long = 0,
     val skipped: Long = 0,
     val lastMs: Long? = null,
+    val lastQueueMs: Long? = null,
+    val lastTotalMs: Long? = null,
 ) {
     val preparing get() = phase in setOf(LocalMediaTranslationPhase.VERIFYING, LocalMediaTranslationPhase.DOWNLOADING,
         LocalMediaTranslationPhase.LOADING, LocalMediaTranslationPhase.CANCELLING)

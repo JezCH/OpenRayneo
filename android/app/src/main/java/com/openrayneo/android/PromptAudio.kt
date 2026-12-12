@@ -10,7 +10,6 @@ import android.os.HandlerThread
 import android.os.SystemClock
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.log10
 import kotlin.math.sqrt
 
@@ -24,7 +23,14 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         // Monotonic phone-side observations only; not physical speech timestamps.
         val startedAt: Long = 0L, val firstPacketAt: Long = 0L, val firstPcmAt: Long = 0L,
         val lastPacketAt: Long = 0L, val maxPacketGapMs: Long = 0L,
+        val packetRunStartedAt: Long = 0L,
     ) {
+        /** Stable milestones, suitable for bounded diagnostic exports; no speech or device identifiers. */
+        fun diagnosticTiming(): String {
+            val receive = if (startedAt > 0L && firstPacketAt >= startedAt) firstPacketAt - startedAt else -1L
+            val decode = if (firstPacketAt > 0L && firstPcmAt >= firstPacketAt) firstPcmAt - firstPacketAt else -1L
+            return "startToPacketMs=$receive packetToPcmMs=$decode maxPacketGapMs=${if (receivedPackets > 1L) maxPacketGapMs else -1L}"
+        }
         fun timingSummary(): String {
             if (startedAt == 0L) return "현재 디코더 측정 없음"
             val receive = if (firstPacketAt >= startedAt) "${firstPacketAt - startedAt}ms" else "대기"
@@ -32,33 +38,45 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             val gap = if (receivedPackets > 1) "${maxPacketGapMs}ms" else "측정 전"
             return "디코더 시작→첫 패킷: $receive · 첫 패킷→첫 PCM: $decode · 최대 수신 간격: $gap"
         }
-        fun summary(): String {
-            if (!active) return "안경 음성 수신이 중지됨"
-            if (error != null) return "안경 오디오: $error"
-            if (receivedPackets == 0L) return "오디오 세션 확인됨, 첫 안경 오디오 패킷 대기"
-            if (lastAudio == 0L) return "수신: ${receivedPackets}개 오디오 패킷, 디코딩 출력 대기"
-            if (SystemClock.elapsedRealtime() - lastAudio > 3_000) return "안경 오디오가 중단됨, 내비게이션 표시는 계속 가능"
+        /** Phone-side evidence only. A quiet/packet-suppressed interval is
+         * not proof of a disconnected microphone or a failed decoder. */
+        fun phaseAt(now: Long): AudioPhase = when {
+            !active -> AudioPhase.STOPPED
+            error != null -> AudioPhase.FAILED
+            receivedPackets == 0L || lastPacketAt <= 0L -> AudioPhase.WAITING_PACKET
+            now - lastPacketAt > 3_000L && (lastAudio == 0L || now - lastAudio > 3_000L) -> AudioPhase.WAITING_PACKET
+            // A resumed packet after a quiet interval gets its own PCM wait
+            // window; time spent without packets is not decoder delay.
+            now - maxOf(lastAudio, packetRunStartedAt.takeIf { it > 0L } ?: firstPacketAt) > 3_000L -> AudioPhase.STALLED
+            lastAudio == 0L || lastAudio < packetRunStartedAt -> AudioPhase.WAITING_PCM
+            else -> AudioPhase.RECEIVING
+        }
+        fun summary(now: Long = SystemClock.elapsedRealtime()): String {
+            when (phaseAt(now)) {
+                AudioPhase.STOPPED -> return "안경 음성 수신이 중지됨"
+                AudioPhase.FAILED -> return "안경 오디오: $error"
+                AudioPhase.WAITING_PACKET -> return if (receivedPackets == 0L) "오디오 세션 확인됨, 첫 안경 오디오 패킷 대기"
+                    else "최근 오디오 패킷 없음 · 무음/송신 대기 또는 연결 상태 확인 필요"
+                AudioPhase.WAITING_PCM -> return "수신: ${receivedPackets}개 오디오 패킷, 디코딩 출력 대기"
+                AudioPhase.STALLED -> return "최근 오디오 패킷 수신 · PCM 출력 지연 (원인 미확정)"
+                AudioPhase.RECEIVING -> Unit
+            }
             fun db(value: Double) = if (value <= 0.00001) "무음" else "${(20 * log10(value)).toInt()} dBFS"
             val levels = if (channels == 1) "안경 모노 · ${db(left)}" else "안경 스테레오 · 채널 1 ${db(left)} · 채널 2 ${db(right)}"
             return "$levels\n디코딩됨 ${samples / 48_000}초 · 버림 ${dropped}개 패킷"
         }
         fun coordinatorState(): AudioState {
-            val phase = when {
-                !active -> AudioPhase.STOPPED
-                error != null -> AudioPhase.FAILED
-                receivedPackets == 0L -> AudioPhase.WAITING_PACKET
-                lastAudio == 0L -> AudioPhase.WAITING_PCM
-                SystemClock.elapsedRealtime() - lastAudio > 3_000 -> AudioPhase.STALLED
-                else -> AudioPhase.RECEIVING
-            }
-            return AudioState(phase, summary())
+            val now = SystemClock.elapsedRealtime()
+            return AudioState(phaseAt(now), summary(now))
         }
 
     }
     private val thread = HandlerThread("glasses-opus").apply { start() }
     private val worker = Handler(thread.looper)
-    private val queued = AtomicInteger()
-    private val dropped = AtomicInteger()
+    private var budget = DecoderQueueBudget()
+    /** Called only once for the current generation, before stop can reset the state.
+     * Consumers may latch loss, but must not do I/O or restart the decoder here. */
+    var onLoss: ((String) -> Unit)? = null
     @Volatile private var generation = 0
     @Volatile var state = State(); private set
     private var codec: MediaCodec? = null
@@ -71,67 +89,83 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
 
     @Synchronized fun start(channels: Int = 2) {
         val current = ++generation
+        worker.removeCallbacksAndMessages(budget)
+        budget = DecoderQueueBudget()
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
-        dropped.set(0)
         worker.post {
             release()
             if (current != generation) return@post
             try {
                 decodeChannels = channels
-                val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-                    .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
-                    .putInt(48_000).putShort(0).put(0).array()
-                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
-                    setByteBuffer("csd-0", ByteBuffer.wrap(header))
-                    setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
-                    setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
-                    setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                }
+                val format = glassesOpusFormat(channels)
                 val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
                 codec = decoder
                 decoder.configure(format, null, null, 0); decoder.start()
                 timestamp = 0; outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
             } catch (error: Exception) {
                 release()
-                publish(current) { it.copy(error = "디코더 시작 실패: ${error.message}") }
+                signalLoss(current, "디코더 시작 실패: ${error.message}", dropped = false)
             }
         }
     }
 
     @Synchronized fun accept(packet: ByteArray) {
-        if (!state.active || packet.isEmpty()) return
+        if (!state.active || packet.isEmpty() || state.error != null) return
         val current = generation
         val now = SystemClock.elapsedRealtime()
         state = state.copy(receivedPackets = state.receivedPackets + 1,
             firstPacketAt = if (state.firstPacketAt == 0L) now else state.firstPacketAt,
             lastPacketAt = now, maxPacketGapMs = if (state.lastPacketAt == 0L) 0L else
-                maxOf(state.maxPacketGapMs, now - state.lastPacketAt))
-        if (queued.incrementAndGet() > 256) { queued.decrementAndGet(); dropped.incrementAndGet(); return }
-        worker.post {
+                maxOf(state.maxPacketGapMs, now - state.lastPacketAt),
+            packetRunStartedAt = if (state.lastPacketAt == 0L || now - state.lastPacketAt > 3_000L) now else state.packetRunStartedAt)
+        val duration = try { opusPacketDurationUs(packet).also { require(it in 2500L..120000L) } } catch (_: Exception) {
+            signalLoss(current, "잘못된 Opus 패킷 · 음성 누락 가능"); return
+        }
+        val reservation = budget
+        if (!reservation.reserve(duration)) {
+            signalLoss(current, "오디오 디코더 대기 한도 초과 · 음성 누락"); return
+        }
+        val copy = packet.copyOf()
+        val submitted = worker.postAtTime({
             try {
-                if (current != generation) return@post
-                val decoder = codec ?: return@post
+                if (current != generation || state.error != null) return@postAtTime
+                val decoder = codec ?: run { signalLoss(current, "오디오 디코더 없음 · 음성 누락"); return@postAtTime }
                 // RFC 6716 §2.1.2 permits mono-coded frames inside a stereo input stream.
-                // Do not drop or infer physical channel roles from the packet's TOC stereo bit.
-                val duration = packetDurationUs(packet)
-                drain(decoder, current)
-                val index = decoder.dequeueInputBuffer(5_000)
-                if (index < 0) { dropped.incrementAndGet(); return@post }
-                decoder.getInputBuffer(index)!!.apply { clear(); put(packet) }
-                decoder.queueInputBuffer(index, 0, packet.size, timestamp, 0)
+                // Do not infer physical channel roles from the packet's TOC stereo bit.
+                // A single MediaCodec TRY_AGAIN_LATER is backpressure, not
+                // lost audio. Give the same not-yet-submitted packet a bounded
+                // chance to acquire an input buffer without replaying a write.
+                val deadline = SystemClock.elapsedRealtime() + 100L
+                var index = -1
+                do {
+                    if (current != generation || state.error != null) return@postAtTime
+                    // Before input, drain immediately available output only.
+                    // Waiting for output that needs this very packet adds latency.
+                    drain(decoder, current, outputWaitUs = 0L)
+                    if (current != generation || state.error != null) return@postAtTime
+                    index = decoder.dequeueInputBuffer(5_000)
+                } while (index < 0 && SystemClock.elapsedRealtime() < deadline)
+                if (index < 0) { signalLoss(current, "디코더 입력 지연 · 음성 누락"); return@postAtTime }
+                if (current != generation || state.error != null) return@postAtTime
+                decoder.getInputBuffer(index)!!.apply { clear(); put(copy) }
+                decoder.queueInputBuffer(index, 0, copy.size, timestamp, 0)
                 timestamp += duration
-                publish(current) { it.copy(packets = it.packets + 1, dropped = dropped.get()) }
+                publish(current) { it.copy(packets = it.packets + 1) }
                 drain(decoder, current)
             } catch (error: Exception) {
                 release()
-                publish(current) { it.copy(error = "오디오 디코딩 실패, 오디오 디코딩을 다시 시작하세요: ${error.message}") }
-            } finally { queued.decrementAndGet() }
+                signalLoss(current, "오디오 디코딩 실패 · 음성 누락: ${error.message}")
+            } finally { reservation.release(duration) }
+        }, reservation, SystemClock.uptimeMillis())
+        if (!submitted) {
+            reservation.release(duration)
+            signalLoss(current, "오디오 처리 작업 등록 실패 · 음성 누락")
         }
     }
 
-    private fun drain(decoder: MediaCodec, current: Int) {
-        while (current == generation) {
-            val index = decoder.dequeueOutputBuffer(info, 1_000)
+    private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L) {
+        while (current == generation && state.error == null) {
+            val index = decoder.dequeueOutputBuffer(info, outputWaitUs)
             if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat
@@ -158,12 +192,13 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                     }
                     if (current != generation || count == 0) continue
                     publish(current) {
+                        if (it.error != null) return@publish it
                         val now = SystemClock.elapsedRealtime()
                         consume(left, right)
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
                             right = sqrt(rightPower / count) / 32768, lastAudio = now,
                             firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
-                            dropped = dropped.get(), error = null)
+                            error = null)
                     }
                 } finally { decoder.releaseOutputBuffer(index, false) }
             }
@@ -172,23 +207,56 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
 
     @Synchronized fun stop() {
         ++generation
+        worker.removeCallbacksAndMessages(budget)
+        budget = DecoderQueueBudget()
         state = State()
         worker.post { release() }
     }
     fun close() { stop(); thread.quitSafely() }
+    // Never silently compress a lost audio interval into later PCM. Halt
+    // this generation and expose the loss before its consumer finalizes.
+    @Synchronized private fun signalLoss(current: Int, message: String, dropped: Boolean = true) {
+        if (current != generation || !state.active || state.error != null) return
+        state = state.copy(error = message, dropped = state.dropped + if (dropped) 1 else 0)
+        worker.removeCallbacksAndMessages(budget)
+        // Release on the decoder's serial worker, never from the ingress
+        // callback. A later generation owns its own start/release sequence.
+        worker.post { if (current == generation) release() }
+        onLoss?.invoke(message)
+    }
     @Synchronized private fun publish(current: Int, update: (State) -> State) {
         if (current == generation) state = update(state)
     }
     private fun release() { codec?.let { runCatching { it.stop() }; runCatching { it.release() } }; codec = null }
 
-    private fun packetDurationUs(packet: ByteArray): Long {
-        val toc = packet[0].toInt() and 255
-        val frameUs = when {
-            toc and 128 != 0 -> 2_500L shl ((toc ushr 3) and 3)
-            toc and 96 == 96 -> if (toc and 8 != 0) 20_000L else 10_000L
-            else -> (10_000L shl ((toc ushr 3) and 3)).coerceAtMost(60_000L)
-        }
-        val count = when (toc and 3) { 0 -> 1; 3 -> packet[1].toInt() and 63; else -> 2 }
-        return frameUs * count
+}
+
+internal fun glassesOpusFormat(channels: Int): MediaFormat {
+    require(channels in 1..2)
+    val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+        .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
+        .putInt(48_000).putShort(0).put(0).array()
+    return MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
+        setByteBuffer("csd-0", ByteBuffer.wrap(header))
+        setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
+        setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
+        setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
     }
+}
+
+/** RFC 6716 TOC duration shared by live and archive decoders. */
+internal fun opusPacketDurationUs(packet: ByteArray, offset: Int = 0, length: Int = packet.size - offset): Long {
+    require(offset >= 0 && length > 0 && offset <= packet.size - length)
+    val toc = packet[offset].toInt() and 255
+    val frameUs = when {
+        toc and 128 != 0 -> 2_500L shl ((toc ushr 3) and 3)
+        toc and 96 == 96 -> if (toc and 8 != 0) 20_000L else 10_000L
+        else -> (10_000L shl ((toc ushr 3) and 3)).coerceAtMost(60_000L)
+    }
+    val count = when (toc and 3) {
+        0 -> 1
+        3 -> { require(length >= 2); packet[offset + 1].toInt() and 63 }
+        else -> 2
+    }
+    return frameUs * count
 }

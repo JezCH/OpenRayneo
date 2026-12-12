@@ -5,6 +5,796 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun singingCanJoinTwoExactCurrentCueFinalsWithoutSearchingOtherSongs() {
+        val timeline = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐")
+        val start = timeline.singingCues[0].byteOffset
+        val next = timeline.singingCues[1].byteOffset
+        fun tracker() = TimedLyrics.SingingTracker(timeline, start)
+        val split = tracker()
+        assertNull(split.matchFinal("푸른 하늘", 100L))
+        assertEquals(next, split.matchFinal("위로 날아가", 1_200L)?.byteOffset)
+        assertEquals(timeline.singingCues[2].byteOffset, split.matchFinal("새로운 아침을 기다려", 2_000L)?.byteOffset)
+        val stale = tracker()
+        assertNull(stale.matchFinal("푸른 하늘", 100L))
+        assertNull(stale.matchFinal("위로 날아가", 4_101L))
+        val unrelated = tracker()
+        assertNull(unrelated.matchFinal("푸른 하늘", 100L))
+        assertNull(unrelated.matchFinal("일상 대화", 200L))
+        assertNull(unrelated.matchFinal("위로 날아가", 300L))
+        val seek = tracker()
+        assertNull(seek.matchFinal("푸른 하늘", 100L))
+        seek.seek(start)
+        assertNull(seek.matchFinal("위로 날아가", 200L))
+        val duplicate = tracker()
+        assertNull(duplicate.matchFinal("푸른 하늘", 100L))
+        assertNull(duplicate.matchFinal("푸른 하늘", 200L))
+        assertNull(duplicate.matchFinal("위로 날아가", 300L))
+        val reversed = tracker()
+        assertNull(reversed.matchFinal("푸른 하늘", 200L))
+        assertNull(reversed.matchFinal("위로 날아가", 100L))
+        val repeated = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 푸른 하늘 위로 날아가\n[00:03] 새로운 아침을 기다려")
+        val ambiguous = TimedLyrics.SingingTracker(repeated, repeated.singingCues[0].byteOffset)
+        assertNull(ambiguous.matchFinal("푸른 하늘", 100L))
+        assertNull(ambiguous.matchFinal("위로 날아가", 200L))
+        val joined = tracker()
+        assertEquals(timeline.singingCues[2].byteOffset,
+            joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L)?.byteOffset)
+        assertNull(joined.matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 200L))
+        val repeatedPair = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 다른 노래를 부르는 밤\n[00:04] 푸른 하늘 위로 날아가\n[00:05] 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(repeatedPair, repeatedPair.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
+        val wrongAnchor = tracker()
+        assertNull(wrongAnchor.matchFinal("새로운 아침을 기다려 멀리 있는 별을 바라봐", 100L))
+        val oneCueConflict = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐\n[00:04] 푸른 하늘 위로 날아가 새로운 아침을 기다려")
+        assertNull(TimedLyrics.SingingTracker(oneCueConflict, oneCueConflict.singingCues[0].byteOffset)
+            .matchFinal("푸른 하늘 위로 날아가 새로운 아침을 기다려", 100L))
+        val bundle = TimedLyrics.bundle("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려",
+            TimedLyrics.Mode.TRANSLATED, "[00:01] blue sky and fly away\n[00:02] wait for morning").timeline
+        val translated = TimedLyrics.SingingTracker(bundle, bundle.singingCues[0].byteOffset)
+        assertNull(translated.matchFinal("blue sky", 100L))
+        assertNull(translated.matchFinal("and fly away", 200L))
+    }
+
+
+    @Test fun multilingualLyricsKeepPrimaryTimeAndExactUtf8Offsets() {
+        val raw = "[00:01.00] 첫 번째\n[00:02.00] 두 번째\n[00:03.00] 세 번째"
+        val translation = "[00:01.00] first\n[00:02.20] second\n[00:08.00] unmatched"
+        val pronunciation = "[00:01.00] cheot\n[00:03.00] se"
+        val bundle = TimedLyrics.bundle(raw, TimedLyrics.Mode.ALL, translation, pronunciation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 1), bundle.translation)
+        assertEquals(TimedLyrics.Coverage(2, 3, 0), bundle.pronunciation)
+        assertEquals("·", bundle.timeline.cueAt(999).text)
+        assertEquals("첫 번째\ncheot\nfirst", bundle.timeline.cueAt(1000).text)
+        assertEquals("두 번째\nsecond", bundle.timeline.cueAt(2200).text)
+        assertEquals("세 번째\nse", bundle.timeline.cueAt(3000).text)
+        for (cue in bundle.timeline.cues) {
+            val bytes = bundle.timeline.text.toByteArray(Charsets.UTF_8)
+            assertEquals(cue.text, bytes.copyOfRange(cue.byteOffset,
+                cue.byteOffset + cue.text.toByteArray(Charsets.UTF_8).size).toString(Charsets.UTF_8))
+        }
+        val ambiguous = TimedLyrics.bundle("[00:01.00] A\n[00:01.40] B\n[00:03.00] C",
+            TimedLyrics.Mode.TRANSLATED, "[00:01.20] unclear\n[00:03.00] clear")
+        assertEquals(TimedLyrics.Coverage(1, 3, 1), ambiguous.translation)
+        assertEquals("A", ambiguous.timeline.cueAt(1000).text)
+        assertEquals("B", ambiguous.timeline.cueAt(1400).text)
+        assertTrue(runCatching { TimedLyrics.bundle(raw, TimedLyrics.Mode.TRANSLATED, "[00:08.00] no match") }.isFailure)
+        assertEquals(TimedLyrics.parse(raw).text, TimedLyrics.bundle(raw, TimedLyrics.Mode.ORIGINAL, "ignored").timeline.text)
+    }
+
+    @Test fun mediaSearchPreservesLiteralQueriesAndOnlyStructuresExplicitLabels() {
+        val p = LocalMediaPolicy
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유의 밤편지"), p.searchSpec("아이유의 밤편지"))
+        assertEquals(LocalMediaPolicy.SearchSpec("A / B (Live)"), p.searchSpec("A / B (Live)"))
+        assertEquals(LocalMediaPolicy.SearchSpec("아이유", artist = "아이유"), p.searchSpec("가수: 아이유"))
+        assertEquals(LocalMediaPolicy.SearchSpec("밤편지 (Live)", title = "밤편지 (Live)"), p.searchSpec("곡: 밤편지 (Live)"))
+        val exact = LocalMediaPolicy.SearchSpec("아이유 밤편지", artist = "아이유", title = "밤편지")
+        assertEquals(exact, p.searchSpec("가수: 아이유 / 곡: 밤편지"))
+        assertEquals(exact, p.searchSpec("가수：아이유/곡：밤편지"))
+        assertEquals(exact, p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지")?.let(p::searchSpec))
+        assertNull(p.searchSpec("가수: "))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: "))
+        assertNull(p.searchSpec("곡: 밤편지 / 가수: 아이유"))
+        assertNull(p.searchSpec("가수: 아이유 / 곡: 밤편지 / 곡: 다른곡"))
+        assertNull(p.searchTarget("음악 검색 재생 가수: 아이유 / 곡: 밤편지 하지 마"))
+        assertNull(p.parse("음악 검색 재생 가수: 아이유 / 곡: "))
+        assertNull(p.parse("아이유의 밤편지"))
+    }
+
+    @Test fun mediaClockNeverRewindsToAnExpiredOrInvalidPlayingSample() {
+        fun position(base: Long = 1_000L, duration: Long = 600_000L, playing: Boolean = true,
+                     observedAt: Long = 10_000L, now: Long = 12_000L, speed: Float = 1f) =
+            LocalMediaPolicy.playbackPosition(base, duration, playing, observedAt, now, speed)
+        assertEquals(3_000L, position())
+        assertEquals(5_000L, position(speed = 2f))
+        assertEquals(1_000L, position(playing = false, now = 310_001L))
+        assertEquals(1_000L, position(speed = 0f))
+        assertEquals(2_500L, position(duration = 2_500L))
+        assertEquals(301_000L, position(now = 310_000L))
+        assertEquals(-1L, position(now = 310_001L))
+        assertEquals(-1L, position(observedAt = 0L))
+        assertEquals(-1L, position(now = 9_999L))
+        assertEquals(-1L, position(speed = Float.NaN))
+        assertEquals(-1L, position(speed = Float.POSITIVE_INFINITY))
+        assertEquals(-1L, position(speed = -1f))
+        assertEquals(-1L, position(base = -1L))
+        // A fresh seek is authoritative even when it moves backward.
+        assertEquals(100L, position(base = 100L, observedAt = 12_000L))
+    }
+
+
+    @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
+        val p = NativeAnswerTurnPolicy
+        assertTrue(p.acceptAudio(true, "wake1", null, null, null))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", null, null))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", "answer1", null))
+        assertFalse(p.acceptAudio(true, "wake1", null, "answer1", null))
+        assertFalse(p.advance(true, "answer1", null, "old-answer"))
+        assertTrue(p.advance(true, "answer1", null, "answer1"))
+        assertTrue(p.advance(true, "answer1", null, ""))
+        assertFalse(p.advance(true, "answer1", "answer1", "answer1"))
+        assertFalse(p.advance(false, "answer1", null, ""))
+        assertTrue(p.acceptAudio(true, "wake2", null, "answer1", "answer1"))
+        assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
+        assertFalse(p.acceptAudio(true, null, null, null, null))
+    }
+    @Test fun nativeReplyCompletionNeedsAllWritesAndOnePeerSignal() {
+        val reply = NativeReplyCompletion("wake-1")
+        assertFalse(reply.peerCompleted("old"))
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.allWritten)
+        for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
+        assertFalse(reply.allWritten)
+        assertFalse(reply.written(12, true)) // premature same-SID signal was not latched
+        assertTrue(reply.allWritten)
+        assertTrue(reply.peerCompleted("wake1"))
+        assertFalse(reply.peerCompleted("wake1"))
+        assertFalse(reply.written(12, true))
+        val legacy = NativeReplyCompletion("wake-2")
+        for (type in listOf(2, 9, 32, 12)) assertFalse(legacy.written(type, true))
+        assertTrue(legacy.peerCompleted(""))
+        assertFalse(legacy.peerCompleted(""))
+    }
+    @Test fun nativePeerExitBeforeCaptureClosesWakeWithoutStoppingOtherAudio() {
+        val ledger = NativeWakeOwnership()
+        var uncaptured = 0
+        var nativeEnds = 0
+        lateinit var transport: GlassesVoiceTransport
+        transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { ledger.arrive(transport.wakeId!!, 100L) }, {}, { if (it) nativeEnds++ }, {}, {}, { fail(it) },
+            uncapturedPeerExit = { uncaptured++; ledger.peerExit() })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val first = transport.wakeId!!
+        assertTrue(ledger.beginOpening(first, 110L))
+        peer(8)
+        assertEquals(1, uncaptured)
+        assertFalse(ledger.capture(first, 120L))
+        assertFalse(transport.peerVoiceOpen)
+        peer(8)
+        assertEquals(1, uncaptured)
+        transport.start(ConversationSource.ALWAYS_ON)
+        peer(1, """{"rc":1}""")
+        peer(8)
+        assertEquals(2, uncaptured)
+        assertEquals(0, nativeEnds)
+        assertEquals(ConversationSource.ALWAYS_ON, transport.source)
+    }
+    @Test fun refusedNewWakeCanReleaseClaimWhileOldNativeCaptureDrains() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        }
+        wake()
+        val old = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(old))
+        wake()
+        val refused = transport.wakeId!!
+        assertFalse(transport.releaseUnclaimedWake(old))
+        assertTrue(transport.releaseUnclaimedWake(refused))
+        assertFalse(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen) // local refusal is not physical exit
+        assertNull(transport.wakeId)
+        val before = writes.toList()
+        transport.stop()
+        assertEquals(before, writes) // retired local teardown sends no stop to peer
+        assertNull(transport.source)
+        wake()
+        val current = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        assertFalse(transport.releaseUnclaimedWake(refused))
+        assertTrue(transport.ownsCurrentNativeCapture())
+        assertEquals(current, transport.wakeId)
+    }
+    @Test fun stockSharedCaptionWakeDoesNotReplaceOrdinaryAssistantOrMatchingHeldMenu() {
+        fun request(code: Int, mode: Int) = StockAssistantWake.decode(
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 1,
+                """{"rc":$code,"mode":$mode}""")).single().decodedMessage)!!
+        for (code in 1..6) {
+            assertTrue(request(code, 2).admitsExistingAssistant)
+            assertFalse(request(code, 2).preservesHeldMenu(0x13))
+        }
+        assertFalse(request(7, 2).admitsExistingAssistant)
+        assertTrue(request(7, 2).preservesHeldMenu(0x13))
+        assertFalse(request(7, 2).preservesHeldMenu(0x17))
+        assertFalse(request(7, 2).preservesHeldMenu(null))
+        for (mode in listOf(0, 1, 3, 99)) assertFalse(request(7, mode).preservesHeldMenu(0x13))
+        assertFalse(request(8, 2).admitsExistingAssistant)
+    }
+
+    @Test fun nativeTypeThreeUsesBinaryWithoutJsonButStillRequiresCurrentCapture() {
+        var wakes = 0
+        val packets = mutableListOf<ByteArray>()
+        val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { wakes++ }, {}, {}, { packets.add(it) }, {}, { fail(it) })
+        fun peer(type: Int, json: String, bytes: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, json, bytes)).single())
+        }
+        val packet = byteArrayOf(1, 2, 3)
+        peer(3, "", packet)
+        assertTrue(packets.isEmpty())
+        peer(1, """{"rc":1}""")
+        val id = checkNotNull(transport.wakeId)
+        transport.start(ConversationSource.NATIVE)
+        peer(1, """{"rc":7,"mode":2}""")
+        assertEquals(1, wakes)
+        assertEquals(id, transport.wakeId)
+        peer(3, "", packet)
+        peer(3, "{}", packet)
+        peer(3, "opaque metadata", packet)
+        peer(3, "", byteArrayOf())
+        assertEquals(3, packets.size)
+        packets.forEach { assertArrayEquals(packet, it) }
+        transport.asr("finished", id)
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+        peer(8, "{}")
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+    }
+
+    @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        var exits = 0
+        var packets = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                done(Result.success(Unit))
+            }
+        }, {}, {}, { if (it) exits++ }, { packets++ }, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}", audio: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json, audio)).single())
+        }
+        peer(1, """{"rc":1}""")
+        val oldWake = transport.wakeId
+        transport.start(ConversationSource.NATIVE)
+        peer(8)
+        assertEquals(1, exits)
+        peer(1, """{"rc":1}""")
+        val newWake = transport.wakeId
+        assertNotEquals(oldWake, newWake)
+        peer(3, audio = byteArrayOf(1))
+        assertEquals("new wake cannot feed the old decoder", 0, packets)
+        val before = writes.toList()
+        transport.stop() // deferred teardown of the old capture
+        assertEquals(before, writes)
+        assertEquals(newWake, transport.wakeId)
+        assertTrue(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen)
+        assertNull(transport.source)
+        transport.start(ConversationSource.NATIVE)
+        assertTrue(transport.ownsCurrentNativeCapture())
+        peer(3, audio = byteArrayOf(1))
+        assertEquals(1, packets)
+        transport.stop()
+        assertEquals(2 to 2, writes.last()) // actual current owner can still stop
+    }
+    @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        var wakes = 0
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            writes.addLast(Pending(m.type, claim, done))
+        }, { wakes++ }, {}, {}, {}, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        fun take(type: Int): Pending {
+            val pending = writes.removeFirst()
+            assertEquals(type, pending.type)
+            assertTrue(pending.claim())
+            return pending
+        }
+        peer(1, """{"rc":1}""")
+        val wake = transport.wakeId!!
+        transport.start(ConversationSource.NATIVE)
+        take(2).done(Result.success(Unit))
+        take(9).done(Result.success(Unit))
+        assertTrue(transport.reply("answer", "question", wake))
+        assertEquals(1, writes.size)
+        take(2).done(Result.success(Unit))
+        assertEquals(1, writes.size)
+        take(9).done(Result.success(Unit))
+        val payload = take(32) // serial writer starts answer; callback not yet posted
+        assertTrue(writes.isEmpty()) // finish is not yet admitted
+        peer(11, "") // real empty protobuf message field, not a JSON object
+        assertEquals(1, wakes)
+        payload.done(Result.success(Unit))
+        assertEquals(1, wakes)
+        take(12).done(Result.success(Unit))
+        assertEquals(2, wakes)
+        assertNotEquals(wake, transport.wakeId)
+        peer(11)
+        assertEquals(2, wakes)
+        assertTrue(writes.isEmpty())
+    }
+    @Test fun nativeCompletionAcceptsOnlyAbsentOrValidOptionalSidAfterAnswerAdmission() {
+        val valid = listOf<String?>(null, "", "{}", """{"sid":""}""")
+        val invalid = listOf("opaque", " ", """{"sid":null}""", """{"sid":7}""",
+            """{"sid":true}""", """{"sid":" "}""", """{"sid":"old"}""")
+        for (legacy in valid + listOf("exact")) {
+            var wakes = 0
+            val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+                { wakes++ }, {}, {}, {}, {}, { fail(it) })
+            fun peer(json: String?) {
+                val bytes = if (json == null) ProtocolCodec.frame(0x0d, 1, byteArrayOf(8, 1, 16, 11))
+                    else ProtocolCodec.display(0x0d, 1, 11, json)
+                transport.receive(ProtocolCodec.StreamDecoder().append(bytes).single())
+            }
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+            val wake = checkNotNull(transport.wakeId)
+            val exact = org.json.JSONObject().put("sid", wake.replace("-", "").lowercase()).toString()
+            peer(exact)
+            assertEquals(1, wakes)
+            assertTrue(transport.reply("answer", "question", wake))
+            invalid.forEach { peer(it); assertEquals(1, wakes) }
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+        }
+    }
+
+    @Test fun stockPrompterAudioDoesNotRequireJsonOrAuthorizeAnUnownedDocument() {
+        val owned = TeleprompterState(active = "script-a", smartFollow = true)
+        val packet = byteArrayOf(1, 2, 3)
+        fun frame(json: String, data: ByteArray = packet) = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x14, 1, 9, json, data)).single()
+        val absent = ProtocolCodec.StreamDecoder().append(ProtocolCodec.frame(0x14, 1,
+            WireFields.integer(1, 1) + WireFields.integer(2, 9) + WireFields.bytes(4, packet))).single()
+        val valid = listOf(absent, frame(""), frame("{}"), frame("""{"did":""}"""), frame("""{"did":"script-a"}"""))
+        val invalid = listOf(frame("opaque"), frame(" "), frame("""{"did":"script-b"}"""),
+            frame("""{"did":null}"""), frame("""{"did":5}"""), frame("""{"did":true}"""))
+        val inactive = listOf(owned.copy(active = null), owned.copy(smartFollow = false),
+            owned.copy(paused = true), owned.copy(busy = true))
+        for (f in valid) {
+            assertTrue(TeleprompterAudioIngress.hasAudio(f))
+            assertTrue(TeleprompterAudioIngress.owns(f, owned, true))
+            assertFalse(TeleprompterAudioIngress.owns(f, owned, false))
+            inactive.forEach { assertFalse(TeleprompterAudioIngress.owns(f, it, true)) }
+        }
+        invalid.forEach {
+            assertTrue(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        val empty = frame("", byteArrayOf())
+        val ack = frame("").copy(acknowledgement = true)
+        listOf(empty, ack, frame("").copy(protocol = 0x13)).forEach {
+            assertFalse(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        // The unowned audio activity must still reach the existing HUD-yield
+        // boundary, even if metadata is empty or not valid JSON.
+        val external = mutableListOf<String>()
+        val display = GlassesDisplay({ _, _, _ -> fail("unexpected write") },
+            { _, _ -> }, {}, {}, { _, _ -> }, { _, _ -> }, { external.add(it) })
+        (valid + invalid).forEach { display.receive(it, "SPP") }
+        assertEquals(valid.size + invalid.size, external.size)
+        display.receive(empty, "SPP")
+        display.receive(ack, "SPP")
+        assertEquals(valid.size + invalid.size, external.size)
+    }
+
+    @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        val scheduled = mutableListOf<Runnable>()
+        val signals = mutableListOf<PageSignal>()
+        val subtitle = NativeSubtitleStart("pause-sid", "classic", "ko-KR", "", "ahead")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeSubtitle = subtitle)
+        val display = GlassesDisplay({ bytes, claim, done ->
+            writes.addLast(Pending(ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage.type, claim, done))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {},
+            { _, signal -> signals.add(signal) }, { _, _ -> }, { fail(it) })
+        display.mayResumeNativeAudio = { it == page.id }
+        fun control(reason: Int) = display.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x13, 1, 3, """{"sid":"pause-sid","reason_code":$reason}""")).single(), "SPP")
+        fun settle() { val tasks = scheduled.toList(); scheduled.clear(); tasks.forEach { it.run() } }
+        display.start(page)
+        val start = writes.removeFirst()
+        assertEquals(2, start.type)
+        assertTrue(start.claim())
+        start.done(Result.success(Unit))
+        settle()
+        display.update(page.id, PageContent("caption", "before pause", final = false))
+        val prior = writes.removeFirst()
+        assertEquals(5, prior.type)
+        display.update(page.id, PageContent("caption", "queued before pause", final = true))
+        control(8)
+        assertTrue(signals.contains(PageSignal.NativePaused))
+        assertFalse(prior.claim())
+        display.update(page.id, PageContent("caption", "late paused text", final = true))
+        control(9)
+        assertTrue(signals.any { it is PageSignal.NativeResumed })
+        settle()
+        assertTrue(writes.isEmpty())
+        prior.done(Result.failure(IllegalStateException("superseded")))
+        display.update(page.id, PageContent("caption", "new speech", final = true))
+        val fresh = writes.removeFirst()
+        assertEquals(5, fresh.type)
+        assertTrue(fresh.claim())
+        fresh.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun nativeReplyTailWaitsForSuccessAndNeverCrossesWakeBoundary() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        for (failedType in listOf(2, 9, 32, 12)) {
+            val writes = java.util.ArrayDeque<Pending>()
+            var wakes = 0
+            var failures = 0
+            val transport = GlassesVoiceTransport({ bytes, claim, done ->
+                val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+                writes.addLast(Pending(m.type, claim, done))
+            }, { wakes++ }, {}, {}, {}, {}, { failures++ })
+            fun peer(type: Int, json: String = "{}") {
+                transport.receive(ProtocolCodec.StreamDecoder().append(
+                    ProtocolCodec.display(0x0d, 1, type, json)).single())
+            }
+            peer(1, """{"rc":1}""")
+            val wake = checkNotNull(transport.wakeId)
+            assertTrue(transport.reply("answer", "question", wake))
+            for (type in listOf(2, 9, 32, 12)) {
+                assertEquals(1, writes.size)
+                val pending = writes.removeFirst()
+                assertEquals(type, pending.type)
+                assertTrue(pending.claim())
+                assertTrue(writes.isEmpty())
+                if (type == failedType) {
+                    pending.done(Result.failure(IllegalStateException("write failed")))
+                    peer(11)
+                    assertTrue(writes.isEmpty())
+                    assertEquals(1, failures)
+                    assertEquals(1, wakes)
+                    break
+                }
+                pending.done(Result.success(Unit))
+            }
+        }
+
+        val writes = java.util.ArrayDeque<Pending>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+            writes.addLast(Pending(m.type, claim, done))
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() = transport.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        wake()
+        val old = checkNotNull(transport.wakeId)
+        assertTrue(transport.reply("old", "question", old))
+        val pending = writes.removeFirst()
+        assertTrue(pending.claim())
+        wake()
+        assertNotEquals(old, transport.wakeId)
+        pending.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun nativeHintPreservesPartialAndFinalAcrossCoordinatorAndWire() {
+        val hint = NativeHintStart("native-hint-test", "auto", "", "ahead", mode = "classic")
+        val initial = GlassesState(link = LinkState(LinkPhase.FULL))
+        var current = GlassesCoordinator.reduce(initial, GlassesEvent.StartNativeHint(hint)).state
+        val page = checkNotNull(current.session)
+        val scheduled = mutableListOf<Runnable>()
+        val results = mutableListOf<org.json.JSONObject>()
+        val display = GlassesDisplay({ bytes, claim, done ->
+            assertTrue(claim())
+            val frame = ProtocolCodec.StreamDecoder().append(bytes).single()
+            assertEquals(0x17, frame.protocol)
+            val message = ProtocolCodec.message(frame.payload)
+            if (message.type == 5) results.add(org.json.JSONObject(checkNotNull(message.json)))
+            done(Result.success(Unit))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {}, { _, _ -> }, { _, _ -> }, {})
+        display.start(page)
+        scheduled.toList().forEach { it.run() }
+        fun publish(final: Boolean) {
+            val transition = GlassesCoordinator.reduce(current,
+                GlassesEvent.StandbyText(TranslationView("AI 힌트", "같은 문장", final)))
+            current = transition.state
+            val update = transition.effects.filterIsInstance<GlassesEffect.UpdatePage>().single()
+            assertEquals(final, update.content.final)
+            display.update(update.id, update.content)
+        }
+        publish(false)
+        publish(true) // Identical text is still a distinct final result.
+        assertEquals(listOf(0, 1), results.map { it.getInt("status") })
+        assertTrue(results.all { it.getInt("mode") == 4 && it.getString("sid") == hint.sid &&
+            it.getJSONObject("content").getString("target_translation") == "같은 문장" })
+        // The old phone-owned prompt remains a complete display, not a native hint.
+        val phone = GlassesCoordinator.reduce(initial, GlassesEvent.OpenStandby).state
+        val generic = GlassesCoordinator.reduce(phone,
+            GlassesEvent.StandbyText(TranslationView("AI 힌트", "작성 중", final = false))).state
+        assertTrue(checkNotNull(generic.session).content.final)
+    }
+
+    @Test fun playbackPartialReplacementCannotStarveWritesAndStillHonorsSessionFence() {
+        val subtitle = NativeSubtitleStart.phone("ko-KR")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
+            receivesGlassesAudio = false, nativeSubtitle = subtitle)
+        data class Queued(val type: Int, val text: String, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = ArrayDeque<Queued>()
+        val scheduled = mutableListOf<Runnable>()
+        val display = GlassesDisplay({ bytes, claim, done ->
+            val frame = ProtocolCodec.StreamDecoder().append(bytes).single()
+            val message = ProtocolCodec.message(frame.payload)
+            val body = org.json.JSONObject(checkNotNull(message.json))
+            writes.addLast(Queued(message.type, body.optJSONObject("content")?.optString("source_transcript").orEmpty(), claim, done))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {}, { _, _ -> }, { _, _ -> }, {})
+        display.start(page)
+        val start = writes.removeFirst()
+        assertEquals(1, start.type)
+        assertTrue(start.claim())
+        start.done(Result.success(Unit))
+        val reply = """{"sid":"${subtitle.sid}","code":1}"""
+        display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 2, reply)).single(), "SPP")
+        scheduled.toList().forEach { it.run() }
+        assertTrue(writes.isEmpty())
+        fun offer(text: String, final: Boolean = false) =
+            display.update(page.id, PageContent("media", text, final = final))
+        fun rejected(write: Queued) {
+            assertFalse(write.claim())
+            write.done(Result.failure(IllegalStateException("not submitted")))
+        }
+        fun accepted(write: Queued, text: String) {
+            assertEquals(5, write.type)
+            assertEquals(text, write.text)
+            assertTrue(write.claim())
+            write.done(Result.success(Unit))
+        }
+        offer("one")
+        val one = writes.removeFirst()
+        offer("two")
+        rejected(one)
+        val two = writes.removeFirst()
+        offer("three")
+        accepted(two, "two") // continuous updates cannot cancel the replacement too
+        val three = writes.removeFirst()
+        offer("four")
+        rejected(three) // successful progress renews one replacement opportunity
+        val four = writes.removeFirst()
+        offer("five", final = true)
+        accepted(four, "four")
+        val five = writes.removeFirst()
+        offer("six")
+        accepted(five, "five") // finals are not replaceable
+        val six = writes.removeFirst()
+        display.reset()
+        assertFalse(six.claim()) // never override session ownership
+        six.done(Result.failure(IllegalStateException("retired")))
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun acceptedPlaybackReasonThreeIsPeerInterruptionNotLocalCaptureFailure() {
+        val subtitle = NativeSubtitleStart.phone("ko-KR")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
+            receivesGlassesAudio = false, nativeSubtitle = subtitle)
+        val events = mutableListOf<PageSignal>()
+        val display = GlassesDisplay({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { _, _ -> }, {}, {}, { _, signal -> events += signal }, { _, _ -> }, {})
+        fun peer(type: Int, sid: String, field: String) {
+            val json = """{"sid":"$sid",$field}"""
+            display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, type, json)).single(), "SPP")
+        }
+        display.start(page)
+        peer(2, subtitle.sid, """"code":1""")
+        val count = events.size
+        peer(3, "old-sid", """"reason_code":3""")
+        assertEquals(count, events.size)
+        peer(3, subtitle.sid, """"reason_code":3""")
+        val ended = events.last() as PageSignal.Ended
+        assertEquals(3, ended.mediaPeerEndReason)
+        assertNull(ended.message)
+        val previous = GlassesState(intent = DisplayIntent.Translation, link = LinkState(LinkPhase.FULL),
+            session = page.copy(phase = PagePhase.READY), mediaCaptionMode = true)
+        val reduced = GlassesCoordinator.reduce(previous, GlassesEvent.SessionSignal(page.id, ended)).state
+        assertEquals(DisplayOwnership.YIELDED, reduced.ownership)
+        assertEquals(DisplayIntent.Idle, reduced.intent)
+        assertNull(reduced.session)
+        assertNull(reduced.error)
+        assertFalse(reduced.mediaCaptionMode)
+        assertTrue(reduced.canReselectMediaSubtitle)
+        assertTrue(reduced.canSelectPhoneCaption(false))
+        assertFalse(reduced.canSelectPhoneCaption(true))
+        val nextSubtitle = NativeSubtitleStart.phone("ko-KR", "en-US")
+        val switched = GlassesCoordinator.reduce(reduced, GlassesEvent.StartNativeSubtitle(nextSubtitle))
+        assertEquals(DisplayOwnership.APP, switched.state.ownership)
+        assertFalse(switched.state.mediaCaptionMode)
+        assertEquals(nextSubtitle, switched.state.session?.nativeSubtitle)
+        assertTrue(switched.effects.any { it is GlassesEffect.StartPage })
+        assertFalse(switched.state.canSelectPhoneCaption(false))
+        val reselected = GlassesCoordinator.reduce(reduced, GlassesEvent.ReselectAfterMediaSubtitle).state
+        assertEquals(DisplayOwnership.APP, reselected.ownership)
+        assertFalse(reselected.mediaSubtitleInterrupted)
+        assertNull(reselected.session) // no page started by reselect
+        val external = GlassesCoordinator.reduce(reduced, GlassesEvent.ExternalPage("new external page")).state
+        assertFalse(external.canReselectMediaSubtitle)
+        assertFalse(external.canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(reduced.copy(link = LinkState(LinkPhase.CONNECTING)).canSelectPhoneCaption(false))
+        assertEquals(DisplayOwnership.YIELDED,
+            GlassesCoordinator.reduce(external, GlassesEvent.ReselectAfterMediaSubtitle).state.ownership)
+        val lost = GlassesCoordinator.reduce(reduced, GlassesEvent.LinkChanged(LinkState(LinkPhase.DISCONNECTED))).state
+        assertFalse(lost.mediaSubtitleInterrupted)
+        // Rejection before start acceptance must still be treated as failure.
+        display.start(page)
+        peer(3, subtitle.sid, """"reason_code":3""")
+        val rejected = events.last() as PageSignal.Ended
+        assertNull(rejected.mediaPeerEndReason)
+        assertNotNull(rejected.message)
+    }
+    @Test fun staleCaptureStopCannotCloseFreshPeerWake() {
+        assertTrue(NativeAnswerTurnPolicy.sameWake("old", "old"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake("old", "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, "new"))
+        assertFalse(NativeAnswerTurnPolicy.sameWake(null, null))
+    }
+    @Test fun nativeLegacyCompletionCanRaceMainThreadWriteCallbacks() {
+        val reply = NativeReplyCompletion("wake-race")
+        assertFalse(reply.peerCompleted(""))
+        reply.answerWriteClaimed()
+        // Real type11 can arrive before the type32 or type12 callback.
+        assertFalse(reply.peerCompleted(""))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, true))
+        assertFalse(reply.written(32, true))
+        assertTrue(reply.written(12, true))
+        assertFalse(reply.peerCompleted(""))
+        val failed = NativeReplyCompletion("wake-failure")
+        failed.answerWriteClaimed()
+        assertFalse(failed.peerCompleted(""))
+        assertFalse(failed.written(32, false))
+        assertFalse(failed.written(12, true))
+        assertFalse(failed.allWritten)
+    }
+    @Test fun automaticReconnectRetiresOldYieldWithoutRestartingOldPage() {
+        val prior = GlassesState(link = LinkState(LinkPhase.FULL), ownership = DisplayOwnership.YIELDED,
+            nativeNavigationClosePending = true, error = "old link close timeout")
+        val lost = GlassesCoordinator.reduce(prior, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayOwnership.APP, lost.state.ownership)
+        assertFalse(lost.state.nativeNavigationClosePending)
+        assertNull(lost.state.error)
+        assertNull(lost.state.session)
+        val full = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Idle, full.state.intent)
+        assertFalse(full.effects.any { it is GlassesEffect.StartPage })
+        val requested = GlassesCoordinator.reduce(full.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, requested.state.intent)
+        val newPeer = GlassesCoordinator.reduce(lost.state, GlassesEvent.ExternalPage("new peer page")).state
+        val newFull = GlassesCoordinator.reduce(newPeer, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL))).state
+        assertEquals(DisplayOwnership.YIELDED, newFull.ownership)
+        assertEquals(DisplayIntent.Idle, GlassesCoordinator.reduce(newFull, GlassesEvent.ReserveNativeNavigation).state.intent)
+    }
+    @Test fun partialNavigationCapabilityRetriesOnlyOnceWithoutInventingRaster() {
+        val partial = NativeNavigationCapabilities(true, false, true, true)
+        assertTrue(partial.shouldRetryIncompleteRaster(1))
+        assertFalse(partial.shouldRetryIncompleteRaster(2))
+        assertFalse(partial.copy(maps = false).shouldRetryIncompleteRaster(1))
+        assertFalse(partial.copy(phoneGuidance = false).shouldRetryIncompleteRaster(1))
+        assertNull(partial.raster)
+    }
+    @Test fun nativeReplyWriteFailureCannotAdvanceEvenWithCorrelatedCompletion() {
+        val reply = NativeReplyCompletion("wake-3")
+        assertFalse(reply.peerCompleted("wake3"))
+        assertFalse(reply.written(2, true))
+        assertFalse(reply.written(9, false))
+        assertTrue(reply.failed)
+        assertFalse(reply.allWritten)
+        assertFalse(reply.written(32, true))
+        assertFalse(reply.written(12, true))
+        assertFalse(reply.peerCompleted("wake3"))
+    }
+    @Test fun explicitPeerPairingResultIsNotRegistrationOrMalformedTraffic() {
+        assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 0)))
+        assertEquals(true, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, 0, 1)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 1, 1)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 0)))
+        assertEquals(false, ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, -1, 0)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf(23, 0, 1, 2)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf(22, 0, 2, 1)))
+        assertNull(ProtocolCodec.initialPairingAccepted(byteArrayOf()))
+    }
+    @Test fun onlyCurrentInitialBleRejectionStopsTheConnection() {
+        for (accepted in listOf(null, true, false)) for (ble in listOf(false, true))
+            for (started in listOf(false, true)) for (ready in listOf(false, true))
+                assertEquals(accepted == false && ble && started && !ready,
+                    ProtocolCodec.shouldRejectInitialPairing(accepted, ble, started, ready))
+    }
+    @Test fun nativeOfflineInventoryNeverTreatsMissingItemsOrMismatchedCountAsEmpty() {
+        fun parse(json: String, type: Int = 12) = NativeOfflineRecordingList.parse(type, org.json.JSONObject(json))
+        assertNull(parse("""{"action":2,"total_items":0}"""))
+        assertNull(parse("""{"action":2,"total_items":1,"items":[]}"""))
+        assertNull(parse("""{"action":1,"items":[]}"""))
+        assertNull(parse("""{"action":"2","items":[]}"""))
+        assertNull(parse("""{"action":2,"items":[]}""", 5))
+        assertEquals(0, parse("""{"action":2,"total_items":0,"items":[]}""")?.reportedTotal)
+        val unknown = checkNotNull(parse("""{"items":[]}"""))
+        assertTrue(unknown.items.isEmpty())
+        assertNull(unknown.reportedTotal)
+        assertNull(parse("""{"items":[{"uuid":"a"},{"uuid":"a"}]}"""))
+        assertNull(parse("""{"items":[{"uuid":7}]}"""))
+        assertNull(parse("""{"items":[{"uuid":" "}]}"""))
+        assertNull(parse("""{"items":[null]}"""))
+        val list = checkNotNull(parse("""{"action":2,"total_items":5,"items":[{"uuid":"a","offlineSize":240},{"uuid":"b","offlineSize":"480"},{"uuid":"c","offlineSize":1.5},{"uuid":"d","offlineSize":0},{"uuid":"e"}]}"""))
+        assertEquals(5, list.reportedTotal)
+        assertEquals(listOf(240L, null, null, null, null), list.items.map { it.reportedBytes })
+        assertEquals(listOf("a", "b", "c", "d", "e"), list.items.map { it.uuid })
+    }
+
+    @Test fun recorderControlIsOnlyARefreshHintAndReportRequiresExactNumbers() {
+        for (type in listOf(1, 4, 8, 9)) {
+            for (action in listOf(1, 2)) {
+                assertTrue(NativeRecorderState.controlHint(type, action))
+                assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(type, action, 3))
+            }
+        }
+        for (action in listOf(null, "2", true, 1.5, 2.5, 0, 3)) {
+            assertFalse(NativeRecorderState.controlHint(1, action))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, action, 3))
+        }
+        for (type in listOf(3, 5, 6, 7, 10, 12, 14))
+            assertFalse(NativeRecorderState.controlHint(type, 2))
+        for (state in listOf(null, "3", true, 3.5, 4294967299L, -1, 4))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, 2, state))
+        assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.fromReport(5, 2, 1))
+        assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.fromReport(5, 2, 2))
+        assertEquals(NativeRecorderState.IDLE, NativeRecorderState.fromReport(5, 2, 3))
+    }
+
+    @Test fun recorderReadbackDemandCannotBeSettledByAnOlderControlRound() {
+        val demand = RecorderReadbackDemand()
+        assertFalse(demand.pending)
+        demand.hint()
+        val first = demand.revision
+        demand.hint()
+        demand.complete(first, true)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, false)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, true)
+        assertFalse(demand.pending)
+        demand.hint()
+        assertTrue(demand.pending)
+        demand.reset()
+        assertFalse(demand.pending)
+    }
+
     @Test fun nativeRecorderStateIsNotLifeLogOrSocketState() {
         assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.from(1))
         assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.from(2))
@@ -60,6 +850,27 @@ class StandaloneDeviceProtocolTest {
         assertNull(ProtocolCodec.pairingStatusBytes(byteArrayOf(31, 0, 1, 2)))
         assertNull(ProtocolCodec.pairingStatusBytes(byteArrayOf(23, 0, 1, 2, 0)))
     }
+    @Test fun crownWakeUsesVerifiedGamesAndPreservesReportedUnsupportedSelection() {
+        val policy = CrownWakePolicy
+        assertEquals(listOf(0, 1, 2, 3, 4, 5), policy.choices(0, "1.0.7.15").map { it.first })
+        for (version in listOf(null, "1.0.7.22", "1.0.7.14")) {
+            assertEquals(listOf(0, 1, 2, 3), policy.choices(0, version).map { it.first })
+            assertFalse(policy.canSelect(4, 0, version))
+            assertFalse(policy.canSelect(5, 0, version))
+            assertTrue(policy.canSelect(4, 4, version))
+            assertTrue(policy.canSelect(5, 5, version))
+            assertTrue(policy.choices(4, version).any { it.first == 4 && it.second.contains("지원 미확인") })
+            assertTrue(policy.choices(5, version).any { it.first == 5 && it.second.contains("지원 미확인") })
+        }
+        assertFalse(policy.canSelect(6, 0, "1.0.7.15"))
+        assertTrue(policy.canSelect(6, 6, "1.0.7.15"))
+        assertTrue(policy.choices(6, null).any { it.first == 6 && it.second.contains("호스트 미지원") })
+        assertTrue(policy.canSelect(0, 6, null))
+        assertFalse(policy.canSelect(7, 0, "1.0.7.15"))
+        assertFalse(policy.canSelect(-1, -1, "1.0.7.15"))
+        assertTrue(policy.canSelect(4, 0, "1.0.7.15"))
+        assertTrue(policy.canSelect(5, 0, "1.0.7.15"))
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))
@@ -90,5 +901,13 @@ class StandaloneDeviceProtocolTest {
         assertNull(LocalDeviceQuery.parse(q, ConversationSource.NATIVE, true))
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_SET, LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해줘")?.kind)
         assertNull(LocalDeviceQuery.parseExplicit("배터리"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리가"))
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("베터리 얼마야")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("배터리가 얼마나 남았어?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY, LocalDeviceQuery.parseExplicit("안경 밧데리 잔량 알려주세요")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("휴대폰 배터리 얼마야"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리 얼마야 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.ALWAYS_ON, false))
+        assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.NATIVE, true))
     }
 }

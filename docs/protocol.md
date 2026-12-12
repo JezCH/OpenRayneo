@@ -74,6 +74,7 @@ CRC16-XMODEM 覆盖从 sequence 到 payload 末尾的整个 body。
 入站 AA55 且 bit 0 置位时，发送同 sequence/business 的空 55AA：body 长度 4、flags 0、正确 CRC。
 不对 ACK 再 ACK。官方 ACK 等待约 5 秒；超时是本次发送失败，不授权自动重放控制操作。
 sequence 是每设备的 16 位序号；等待者至少按设备和序号关联，不能跨重连接收迟到结果。
+JSON 命令（0x0f、0x0e、0x09）的 `TransportMessage` 没有请求 ID，入站业务回复的 16 位帧 sequence 也没有证据表明重复请求的 sequence，因此不要求设备回显 sequence，也不为此新增字段。等待者只按 protocol 与正文匹配，并且不把已经超时的请求的迟到回复当成下一次请求的结果：帧已实际发送的请求最多期待一次回复，它在有界的 lease 内保持“未答复”，存在 N 个可能迟到的旧回复时，不能把前 N 个匹配回复当作当前回复；等待 N+1 个一致值才确认。已暂存的歧义组不得因部分旧 lease 到期而提前确认；超时后保留仍可能迟到的请求，部分回复不代表本次请求已完成。不同值在歧义组完整后记为未确认。6 秒 lease 和每请求最多一个回复是本机归属策略，不是固件保证；重复或超出 lease 的旧回复仍不可区分（A05，`RequestCorrelation`）。Android 初始认证 BLE Launcher type 1 只读探测仍与 SPP 建立并行；未提交的探测在 FULL 或 1.5 秒窗口结束后不再提交。已尝试且尚未观察到匹配报告的探测，在 FULL 前转交同一业务归属账本，沿用原窗口结束 + 6 秒期限，不因 SPP 单独恢复延长。初始探测只转交一次；普通请求和已取消的等待者在同一已认证 BLE generation 下保留有界的迟到响应可能性，SPP 单独恢复不清空该账本。BLE generation 改变或认证丢失才清空。等待者取消、超时和写失败共享一次退役处理，不重发旧请求。回执与业务响应、观察缓存与当前请求归属仍分离。内部 sequence 已恢复的 0x20 系列继续按内部 sequence 关联。
 transport ACK 只证明传输层确认，业务回复和实际执行仍须各自确认。
 
 BLE 与 SPP 各自持有接收缓冲和半帧状态，但均接受业务帧。
@@ -140,15 +141,15 @@ GUI 根据 `NSApp.isActive` 同步，而不是仅看窗口可见；headless 默�
 
 | type | 方向/含义 |
 | --- | --- |
-| 1 | 眼镜唤醒 `{rc,mode,linkType}`；rc 1/2 语音、3 按钮、4 单次、5 Agent、6 LiveAI、7 共享音频 |
+| 1 | 眼镜唤醒 `{rc,mode,linkType}`；rc 1/2 语音、3 按钮、4 单次、5 Agent、6 LiveAI、7 共享音频（mode 1录音/2字幕/3提词）、8 Watch；Android 仅保留 rc1–6 既有 Assistant 准入，不将共享字幕事件误当作同一 held 0x13 请求的竞争唤醒 |
 | 2 | 主机开始/停止收音 `{rc:1}` / `{rc:2}` |
-| 3 | 眼镜 Opus，protobuf 二进制 field 4 |
+| 3 | 眼镜 Opus，protobuf 二进制 field 4；不依赖 JSON message 字段，仍需当前已准入的收音 wake |
 | 4 | 主机 VAD：START 1、STOP 2、TIMEOUT 3 |
 | 5 | 主机 ASR `{text,final}` |
 | 6/9 | TTS 状态 / SpeechStatus：LISTENING 1、RESPONDING 2、THINKING 3 |
 | 7/8 | 主机退出 / 眼镜退出；未明 rc 不自行扩展 |
-| 11 | 手动下一轮，沿用上一回答 sid |
-| 12/32 | 工作流完成 / SkillPayload 回答；按当前 SID 与调用顺序发送 |
+| 11 | 眼镜下一轮回调；官方 listener 无 payload 参数，Android 兼容 absent/empty message 或无 sid 的 JSON 对象；若提供 sid 则须为精确匹配的字符串（空字符串为 legacy）；答复 type32 已准入且所有本地写成功后才允许一次下一轮。无 SID 时无法证明迟到事件的归属 |
+| 12/32 | 工作流完成 / SkillPayload 回答；Android 保留既有 2→9→32→12 兼容顺序，但仅在前一帧本地写成功后准入下一帧；不以本地写成功推断 HUD 显示，不推断所有官方 LinkType 都要求 type12 |
 
 回答 payload 含 `answer:{text,isFinal}`，以及 domain/intent/offline/query/round/sid/sub/timestamp/uuid/vendor 等字段。
 chat 使用 `domain=intent=chat`、Unix 秒 timestamp；完整序列化以
@@ -177,6 +178,7 @@ SID 必须贯穿 start/audio/update/exit；只有收到匹配 SID 的成功配�
 字幕文本 mode 3，提示文本 mode 4，status 0 中间/1 最终，内容包含 `source_transcript` 和可选翻译。
 提示开始常用 `{sid,trigger:1,force:false,code:0,settings:{mode:"conversation",source_language:"zh-CN",target_language:"zh-CN",save_audio:false,direction:"ahead"}}`。
 成功结果 code 1 带 final_settings；字幕退出 reason_code 10，提示退出 reason_code 2。
+Android 眼镜麦克风字幕在同一 SID 暂停时停止 ASR round、清空待发送结果及待翻译工作，恢复时以原配置新开 round；不改变手机播放字幕或提示模式。
 `save_audio:false` 不会关闭 type-4 音频，也不决定本机是否保存。
 打开页面只是音频/显示入口，ASR、speaker 和语义 Agent 处理由本机软件提供。
 
@@ -248,8 +250,11 @@ type 3 不另造逐包业务 ACK；type 6 也没有已恢复的额外完成 ACK�
 `offline_size` 外层字段与列表项 `offlineSize` 不同；后者被官方用于进度总量，真实固件非空列表的完整大小语义仍待确认。
 不以推测总量/进度 100%/可播放前缀冒充完整录音，不用静音填补丢包。
 重连先查状态和离线列表，不自动另开录音；保留 UUID、范围及 writer 以继续。
+Android 状态观察：已认证 FULL 收到共享录音唤醒 rc7/mode1 或录音 type1/4/8/9 action1/2 时，以现有有界预算合并触发 type5 action1 只读查询；不从控制事件推断空闲或启动，不覆盖较新事件的查询需求，type5 action2 精确数值报告才更新观察状态。
 
 syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视为等价。
+Android 用户明确查询时，先用 type5/action1 确认 IDLE，再发送 type12/action1；items 必须实际存在，若 total_items 存在则与数组数量一致，重复 UUID 或无效条目不视为成功。录音活动或断开连接使列表失效。Android 显式选中单项后再次核对 IDLE 和 UUID/报告长度，使用已有 selected sync 的 action2/items/total_items=1/deleteOther=false 请求。仅收实际提交后的该 UUID type3/6，限定正且 240 对齐、最多 64 MiB 的加密分页恢复文件（Android Keystore 密钥、按设备/UUID/长度隔离、4 页缓存、页原子替换后提交覆盖范围）；重叠内容一致才去重，要求完整连续覆盖及 completed:true，逐包 20 ms、48k stereo PCM 总帧数和 EOS 校验，复用 ConversationAudio 降采样及 MeetingAudioStore 加密存储，成功才登记 ConversationRepository。导入时刻不冒充原始录音时刻；不自动转写、推理、删除或自动重放。中断后保留已验证的覆盖范围；用户重新明确选择同一 UUID/长度并复核状态与列表后，重新请求整项、比较重叠并去重；不承诺固件按 offset 续传。完成标志必须在当前请求后收到，提交记录后才清理该恢复文件。收包与加密页 I/O 在单 worker 排队，超限明确中止，不将缺包写成完整录音。该路径仍需真实固件验证 selected sync 是否返回未知录音，以及 offlineSize 是否表示全部数据；失败保留眼镜原件。
+Android 显式主机控制：先持久建立设备/UUID/SID 与加密 live writer，再查询 type5/action2 的 IDLE，发送 type1；停止、暂停、恢复、麦克风模式按上表使用相同 UUID，先确认匹配的占用状态，发送后重新查询，不能把写成功当作状态成功。断线保留覆盖及会话回执，只有用户明确恢复才重新打开 writer，不自动重发控制。live writer 以 64MiB 为上限而非最终长度；type6 不足以确认完整记录。确认 IDLE 后用户结束接收会话，再明确选择 offline 列表条目；同一设备/UUID 的 live 覆盖合并到已知长度存储，超界或重叠冲突拒绝，完成登记后清理。未验证固件是否提供完整 offlineSize 或完整尾部；无列表时不得宣称已完成。Android 眼镜发起控制：用户明确允许 60 秒一次性接收等待，先查询 IDLE；只接受已认证 FULL 的有效 type1/action1 UUID、mode、可选 SID，先检查该 UUID 未提交且无旧 live 目录，持久化 writer 和回执再回复 type1/action2/code1，不由手机发送 start。已有会话的 type4/8/9/10 action1 按 Mac 对应业务回复格式处理（type4 回复无 UUID；其余使用已拥有 UUID），拒绝其他 UUID；仅已确认占用的会话接受无 UUID 的 stop。保存出错时仍允许 stop/pause，不把业务回复当完整保存或设备状态确认；回复后查询 type5。等待到期、取消、断连或竞争工作撤销许可，不自动启动或重放。已移植同一已拥有会话的 type11 标记请求及手机标记。固件直接开始及回复时限仍需实机确认。
 导入未知录音必须先持久建立 protocol UUID → 新 local UUID 与 writer/cache，再复核设备 generation。
 导入整批发送 `{action:2,total_items:N,deleteOther:false}`，省略 items；N 包括合格旧续传和新导入。
 该响应没有 UUID 列表，不能承诺“只下载选择的未知项”；可能重传已知项，按 offset 去重。
@@ -258,7 +263,7 @@ syncList 项为 `{uuid,offlineSize}`；`items` 省略与空数组不能擅自视
 
 mark type 11 主机只发 `{uuid,code,action:2}`，不发送本地标记文字/时间。
 code 1 本地保存成功，2 相邻标记不足五秒，3 无匹配 durable 会话或保存失败。
-位置为录音相对整秒，优先录音进度；fallback/接收 offset 校准须保存 timeBasis。
+位置为录音相对整秒，优先录音进度；fallback/接收 offset 校准须保存 timeBasis。Android 在已认证的同一 UUID 会话中用报告时间及单调钟（暂停不累加），无报告时间时用连续 Opus 前缀而不是总覆盖长度；两者均无时拒绝。标记 AES-GCM 独立文件原子提交后才返回 code 1；间隔不足五秒 code 2；未确认/保存失败 code 3。每会话至多八个待处理标记，超限不接受。最终导入将标记附到加密 ConversationRecord.nativeMarkers；不合成转写、不假造准确位置，超出已知音频长度的标记保留但标为未确认。
 资料库编辑/删除仅改本地索引，tombstone 防止刷新复活；剪辑副本按保留区间重映射标记。
 实现：[NativeRecordingController.swift](../Sources/OpenRayneoBridge/NativeRecordingController.swift)、
 [RecordingMarker.swift](../Sources/OpenRayneoBridge/RecordingMarker.swift)。
@@ -276,6 +281,7 @@ FileInfoSync 含 uuid/filename/filesize(uint64)/md5/bus_id；chunk 含 uuid/chun
 实现：[FileTransferController.swift](../Sources/OpenRayneoBridge/FileTransferController.swift)。
 
 提词器 `0x14` 的 action 1 请求/2 响应，type 1列表、2选稿、3开始读、4暂停、5继续、6停止、7设置、8进度、9音频、10状态、11toast。
+官方 SDK y0.l 的 type9 直接读取二进制 getData；Android 不要求音频携带 JSON，仍仅允许已占用的 smart-follow 文档在活动、非暂停、非 busy 状态接收。显式 did 必须为匹配字符串或空字符串；非空非法 JSON 不取得收音所有权，但真实外部音频活动仍触发既有 HUD 让出。
 列表 type 为 fullSync1/batchTop2/batchAdd3/batchDelete4/updateContent5；删除单稿不发清空整个列表。
 稿件 did、UTF-8 字节 total、checksum 与 UI UTF-16 光标不是同一单位。
 眼镜选稿后先解析本机稿件，以实际正文长度为准，回复 type2/action2/code1 或缺稿 code5，再经 `0x11` 传正文。
@@ -310,6 +316,7 @@ Launcher `0x0f`：type 1/4 查询 general status/settings，2/3 状态变更，5
 Dashboard `data` 内容与布局分开：`dashboard_update` 只序列化 `{simple_mode,widgets}`，不补造 widgets_data 写入。
 组件线值 weather1/todo2/schedule3/stock4/email5/worldClock6；simple_mode0/1/2。
 城市/股票/邮箱/时钟身份随各自完整 `*_update` 内容发送；`payload.value` 为结果0成功/1无新数据/2网络错/3服务错/4未授权。
+Android 详细天气只用当前定位一张卡：`widgets_data.weather.location_ids` 非空时复用其中首个已注册 ID（已证实的显示路径），为空时以本应用固定 ID `current` 注册，发送后重新读取 ID 向量确认卡片是否被采用；不提供城市搜索/绑定。
 删除天气组件仅移除布局并停本地刷新，未恢复“空列表清除最后城市”的固件合同。
 `glass_preview` type24 是入站页面报告，不是控制/截图；data 的 `scence` 优先于 scene，原索引需按场景转换。
 
@@ -360,3 +367,25 @@ Beta 关闭官方登录、上传、云记忆/音频、固件联网下载、反�
 
 SDK 源、Dart VM 指令边界与对象池统一保留在 [JADX](../analysis/reverse-2026-11-03/jadx/)、
 [Blutter](../analysis/reverse-2026-11-03/blutter-output/)；原始抓包高于字段猜测，实际 sender 高于仅名称/字符串。
+
+## 13. 原生导航证据分级（A07）
+
+原生内导航的状态不能用一个布尔值表示。Android 侧把证据分成三级（`NativeNavigationEvidence.kt`），
+每一级只由本级证据达成，低一级不会因完成而被当作高一级：
+
+| 级别 | 证据 | 不能当作 |
+| --- | --- | --- |
+| 仅尝试 `ATTEMPTED` | 已准备真实供给路径、已写出 `0x06 app.navigation.main 1.0.0.0`、已写出 `0x20` START_REQUEST（socket 写入完成） | 眼镜受理、开始成功 |
+| 眼镜回信 `VERIFIED` | 本连接收到 `0x31` 能力回信（phoneGuidance/guidance/raster）、`0x20` type2 code0 且 profile 字段一致、`0x20` type4 含 runtime_version | 路线/地图已发送、屏幕已显示 |
+| 功能确认 `FEATURE_READY` | 在上一级之上，已写出注册路线的 guidance 帧（不是 raster view 请求），并收到与本会话 sid/route_revision/route_generation/route_token 相关的 `0x32 reason=HUD_FIRST_FRAME`；`0x36 COMMITTED` 另记 | 镜片实体画面（本进程无法观察，始终标注未确认） |
+
+同一连接内，一次重查、一次失败的 STATUS 或已关闭的诊断会话都不清除眼镜已回信的证据
+（记录保持最高级别，`NavigationEvidenceLatch`）；连接改变时全部清除，与初始化事实相同。
+能力重查期间保留上次回信作为证据，但所有写入门控只使用本次连接已回信的值
+（`verifiedNativeNavCapabilities`，查询中为 null），因此旧 profile 不会打开新的变更。
+
+### 13.1 Android 순정 PNG 지도 규격 호환
+- 실기기 관측(사용자 v3058, `4bb62dc`, 2026-12-11): 동일 연결의 상관 일치하는 `0x31` 회신 8회에서 PHONE_GUIDANCE_V1 / REMOTE_RASTER_FRAME_V1 / PNG / single=true / fragment=4096 / mini=154×154, 65536 B, 16 fragments / overview=540×220, 262144 B, 64 fragments를 보고했다. 구형 복구 규격인 184×90 고정 검증으로 `raster=false`가 되어 START 이전에 차단됐다. 최초 사용자 체감 회귀 시점은 미확인이다.
+- Android 호환 계약: 현재 회신에서 확인된 mini 크기 184×90 또는 154×154만 허용하고 협상 크기를 실제 지도 렌더 및 PNG 인코더/전송 검증까지 전달한다. overview, fragment, 용량·개수 상한, 요청 ID/세션 상관 및 CRC 검증은 기존대로 유지한다. 미확인 규격을 임의로 허용하지 않는다.
+- 수정 후보 [#576](https://github.com/JezCH/OpenRayneo/pull/576), 원래 코드 수정 `0346559`; Android 컴파일 및 validation 단위 테스트는 해당 후보에서 통과. 물리 START/READY, guidance, raster COMMITTED 및 HUD는 미검증이다. 자막의 별도 화면 점유 회귀와 수정 후보는 [#577](https://github.com/JezCH/OpenRayneo/pull/577)에 기록되어 있다.
+

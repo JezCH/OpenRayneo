@@ -16,9 +16,13 @@ import javax.crypto.spec.GCMParameterSpec
 
 /** ORPCM1 mono remains readable; ORPCM2 retains both channels with a frame-based time cursor. */
 internal class MeetingAudioStore(context: Context) {
+    // Live capture, migration and native import may own independent writer
+    // instances. Never race first creation of the shared encryption key.
+    private companion object { val keyLock = Any() }
     private val folder = File(context.filesDir, "meeting-audio").apply { mkdirs() }
     private fun file(id: String): File { require(id.matches(Regex("[A-Za-z0-9-]{1,80}"))); return File(folder, "$id.pcm.enc") }
     private val secret by lazy { key() }
+    private val readSecret by lazy { checkNotNull(existingKey()) { "기존 녹음 암호화 키를 확인할 수 없습니다" } }
     private var output: DataOutputStream? = null
     private val buffer = ByteArrayOutputStream(64000)
     private var recordingId: String? = null
@@ -26,17 +30,29 @@ internal class MeetingAudioStore(context: Context) {
     private var samples = 0L
     @JvmOverloads fun start(id: String, channels: Int = 1) {
         check(output == null); require(channels in 1..2)
-        this.channels = channels
-        output = DataOutputStream(file(id).outputStream().buffered()).also {
-            it.write((if (channels == 1) "ORPCM1" else "ORPCM2").toByteArray())
-            if (channels == 2) it.writeInt(channels)
-            it.flush()
+        // The PCM block buffer below already batches writes. Do not add a
+        // second buffered stream that could retry partially failed ciphertext
+        // on close. CREATE_NEW also prevents truncating an existing record.
+        val target = file(id)
+        val stream = DataOutputStream(java.nio.file.Files.newOutputStream(target.toPath(),
+            java.nio.file.StandardOpenOption.CREATE_NEW, java.nio.file.StandardOpenOption.WRITE))
+        try {
+            stream.write((if (channels == 1) "ORPCM1" else "ORPCM2").toByteArray())
+            if (channels == 2) stream.writeInt(channels)
+            stream.flush()
+        } catch (error: Exception) {
+            runCatching { stream.close() }
+            // CREATE_NEW succeeded but the header did not. No PCM has been
+            // accepted, so only this newly created uncommitted file is removed.
+            target.delete()
+            throw error
         }
-        recordingId = id; samples = 0; buffer.reset()
+        this.channels = channels
+        output = stream; recordingId = id; samples = 0; buffer.reset()
     }
     fun append(pcm: FloatArray) = appendChannels(ConversationPCM(listOf(pcm)))
     fun appendChannels(pcm: ConversationPCM) {
-        if (output == null) return
+        check(output != null) { "원본 음성 저장 세션이 열려 있지 않습니다" }
         require(pcm.channels.size == channels && pcm.channels.all { it.size == pcm.frames })
         var first = 0
         val blockBytes = 32000 * channels
@@ -57,8 +73,24 @@ internal class MeetingAudioStore(context: Context) {
         output!!.writeInt(bytes.size); output!!.write(bytes); output!!.flush(); buffer.reset()
     }
     fun finish(): Long {
-        if (output != null) { flush(); output!!.writeInt(0); output!!.close() }
-        output = null; recordingId = null; return samples
+        val stream = checkNotNull(output) { "원본 음성 저장 세션이 열려 있지 않습니다" }
+        val count = samples
+        try {
+            stream.use { flush(); it.writeInt(0); it.flush() }
+            return count
+        } finally {
+            clearWriter()
+        }
+    }
+    /** A failed write may have persisted only a prefix. Never retry that
+     * block or append a normal terminator. Leave the file for recovery. */
+    fun abandonWrite() {
+        val stream = output
+        clearWriter()
+        stream?.close()
+    }
+    private fun clearWriter() {
+        output = null; recordingId = null; samples = 0; buffer.reset()
     }
     private fun header(input: DataInput): Int {
         val magic = ByteArray(6); input.readFully(magic)
@@ -69,20 +101,31 @@ internal class MeetingAudioStore(context: Context) {
         }
     }
     fun channelCount(id: String): Int = DataInputStream(file(id).inputStream().buffered()).use(::header)
-    private fun decrypt(bytes: ByteArray): ByteArray {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
+    private fun decrypt(bytes: ByteArray, key: SecretKey = readSecret): ByteArray {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
         return cipher.doFinal(bytes.copyOfRange(12, bytes.size))
     }
     fun recover(id: String): Long {
         val target = file(id); if (!target.exists()) return 0
+        // Recovery must never create a replacement key for an existing ciphertext.
+        val recoveryKey by lazy { checkNotNull(existingKey()) { "기존 녹음 암호화 키를 확인할 수 없습니다" } }
         RandomAccessFile(target, "rw").use { input ->
             val count = header(input)
             var total = 0L; var boundary = input.filePointer
             while (input.length() - input.filePointer >= 4) {
-                val length = input.readInt(); if (length == 0) return total
-                if (length !in 28..128000 || input.length() - input.filePointer < length) break
+                val length = input.readInt()
+                if (length == 0) {
+                    require(input.filePointer == input.length()) { "녹음 종료 표식 이후 데이터 존재 · 원본 보존" }
+                    return total
+                }
+                // Only an incomplete final write is recoverable by trimming its tail.
+                // A complete but unauthenticated block or an invalid frame header is
+                // ambiguous corruption/key mismatch. Preserve the entire file on error.
+                require(length in 28..128000) { "녹음 블록 길이 오류 · 원본 보존" }
+                if (input.length() - input.filePointer < length) break
                 val bytes = ByteArray(length); input.readFully(bytes)
-                val decoded = try { decrypt(bytes) } catch (_: javax.crypto.AEADBadTagException) { break }
+                val decoded = decrypt(bytes, recoveryKey)
+                require(decoded.isNotEmpty() && decoded.size % (2 * count) == 0) { "녹음 프레임 형식 오류 · 원본 보존" }
                 total += decoded.size / (2 * count); boundary = input.filePointer
             }
             input.setLength(boundary); input.seek(boundary); input.writeInt(0)
@@ -185,12 +228,13 @@ internal class MeetingAudioStore(context: Context) {
             }
         } catch (error: Exception) { target.delete(); throw error }
     }
-    fun discardUncommittedImport(id: String) { file(id).delete() }
-    private fun key(): SecretKey {
+    fun discardUncommittedImport(id: String): Boolean = file(id).let { !it.exists() || it.delete() }
+    private fun existingKey(): SecretKey? =
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.getKey("openrayneo.meeting-audio", null) as? SecretKey
+    private fun key(): SecretKey = synchronized(keyLock) {
         val alias = "openrayneo.meeting-audio"
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey(alias, null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+        existingKey()?.let { return@synchronized it }
+        KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
         }.generateKey()

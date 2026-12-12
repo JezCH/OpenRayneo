@@ -3,42 +3,193 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.border
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Check
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun GlassesSettingsScreen(model: AppModel) {
+internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
     val snapshot = model.state.deviceSettings
-    val connected = model.state.glasses.link.phase == LinkPhase.FULL
+    val connected = model.state.available && model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting
     val editable = connected && snapshot.loaded && !snapshot.busy
     val status = snapshot.status
     val settings = snapshot.settings
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Text("안경 설정", style = MaterialTheme.typography.headlineMedium)
-        Note("블루투스로 기기 설정을 직접 읽고 수정합니다. 사용 중에는 OpenRayneo가 안경 연결을 유지합니다.")
-        ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
-            enabled = connected && !snapshot.busy, modifier = Modifier.fillMaxWidth()) { Text("안경 설정 읽기") }
-        if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
-        Note(if (connected) snapshot.notice else "먼저 안경 탭에서 연결을 완료하세요")
+    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        OpticalHeroPanel {
+            val connection = deviceConnectionStatus(model.state)
+            OpticalStateLine(connection.label, statusTone(connection.phase))
+            if (connected) {
+                Note(snapshot.notice)
+                ToolButton(onClick = { model.attempt { model.service().deviceSettings.refresh() } },
+                    enabled = !snapshot.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (snapshot.busy) "기기 응답 대기 중…" else "안경 설정 다시 읽기")
+                }
+            } else {
+                Note("현재 안경 설정을 확인할 수 없습니다.")
+                ToolButton(onClick = connect, modifier = Modifier.fillMaxWidth()) {
+                    Text("안경 연결 확인")
+                }
+            }
+            if (snapshot.loaded && (!connected || snapshot.readback != DeviceReadback.VERIFIED))
+                OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
+            if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+        }
+        if (connected || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank() ||
+            snapshot.nativeLive.attached || snapshot.nativeLive.notice.isNotBlank()) {
+            SettingsSection("안경 자체 녹음") {
+                OpticalStateLine(snapshot.initialization.recorder.label,
+                    if (snapshot.initialization.recorder == NativeRecorderState.IDLE) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+                val live = snapshot.nativeLive
+                val liveEnabled = connected && !live.busy && !live.armed && !snapshot.offlineImportBusy && !snapshot.busy
+                var startMode by remember { mutableStateOf<Int?>(null) }
+                var confirmArm by remember { mutableStateOf(false) }
+                if (live.armed) {
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeLiveArm() } },
+                        modifier = Modifier.fillMaxWidth()) { Text("안경 녹음 수신 대기 취소") }
+                } else if (!live.attached) {
+                    ToolOutlinedButton(onClick = { startMode = 1 }, enabled = liveEnabled &&
+                        snapshot.initialization.recorder == NativeRecorderState.IDLE, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경 자체 녹음 시작")
+                    }
+                    ToolOutlinedButton(onClick = { confirmArm = true }, enabled = liveEnabled &&
+                        snapshot.initialization.recorder == NativeRecorderState.IDLE, modifier = Modifier.fillMaxWidth()) {
+                        Text("안경에서 직접 녹음 시작 대기")
+                    }
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().recoverNativeLiveRecording() } },
+                        enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("이전 녹음 세션 복구") }
+                } else {
+                    Text("수신 데이터 ${java.text.NumberFormat.getIntegerInstance().format(live.receivedBytes)}바이트")
+                    if (live.storageFailed) Note("수신 저장 오류 · 안경에서 종료 후 목록으로 복구하세요.")
+                    if (live.completionSeen) Note("안경 완료 신호 수신 · 전체 길이 미확인")
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(5) } },
+                        enabled = liveEnabled && live.prepared, modifier = Modifier.fillMaxWidth()) { Text("녹음 상태 확인") }
+                    if (live.confirmed.occupied) {
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().markNativeLiveRecording() } },
+                            enabled = liveEnabled && !live.markerBusy, modifier = Modifier.fillMaxWidth()) {
+                            Text("마커 추가 · ${live.markerCount}개")
+                        }
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(4) } },
+                            enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("녹음 정지") }
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(
+                            if (live.confirmed == NativeRecorderState.PAUSED) 9 else 8) } },
+                            enabled = liveEnabled && (!live.storageFailed || live.confirmed == NativeRecorderState.RECORDING),
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (live.confirmed == NativeRecorderState.PAUSED) "녹음 재개" else "일시정지")
+                        }
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().controlNativeLiveRecording(10,
+                            if (live.mode == 2) 1 else 2) } }, enabled = liveEnabled && live.mode != null,
+                            modifier = Modifier.fillMaxWidth()) { Text(if (live.mode == 2) "주변음 포함 모드" else "음성 분리 모드") }
+                    }
+                    if (live.confirmed == NativeRecorderState.IDLE) {
+                        ToolOutlinedButton(onClick = { model.attempt { model.service().releaseNativeLiveRecording() } },
+                            enabled = liveEnabled, modifier = Modifier.fillMaxWidth()) { Text("수신 세션 종료 · 데이터 보존") }
+                    }
+                }
+                if (live.markerNotice.isNotBlank()) Note(live.markerNotice)
+                if (live.notice.isNotBlank()) Note(live.notice)
+                if (confirmArm) AlertDialog(onDismissRequest = { confirmArm = false },
+                    title = { Text("안경에서 직접 녹음 시작") },
+                    text = { Text("60초 동안 안경의 다음 녹음 시작 요청을 허용합니다. 안경에서 직접 시작하세요. 수신 음성은 휴대폰에 암호화 저장하며, 주변 사람의 녹음 동의를 확인하세요.") },
+                    confirmButton = { TextButton(onClick = { confirmArm = false
+                        model.attempt { model.service().armNativeLiveRecording() }
+                    }) { Text("수신 대기") } },
+                    dismissButton = { TextButton(onClick = { confirmArm = false }) { Text("취소") } })
+                startMode?.let { mode ->
+                    AlertDialog(onDismissRequest = { startMode = null },
+                        title = { Text("안경 자체 녹음 시작") },
+                        text = { Column {
+                            Text("안경 마이크를 시작하고 수신 음성을 휴대폰에 암호화해 보존합니다. 완료된 기록은 오프라인 녹음 목록에서 전체 길이를 확인하여 가져옵니다. 주변 사람의 녹음 동의를 확인하세요.")
+                            TextButton(onClick = { startMode = if (mode == 1) 2 else 1 }) {
+                                Text(if (mode == 1) "주변음 포함 · 변경" else "음성 분리 · 변경")
+                            }
+                        } },
+                        confirmButton = { TextButton(onClick = { startMode = null
+                            model.attempt { model.service().startNativeLiveRecording(mode) }
+                        }) { Text("녹음 시작") } },
+                        dismissButton = { TextButton(onClick = { startMode = null }) { Text("취소") } })
+                }
+                ToolOutlinedButton(onClick = { model.attempt { model.service().refreshNativeOfflineRecordings() } },
+                    enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached && !live.armed, modifier = Modifier.fillMaxWidth()) {
+                    Text("오프라인 녹음 목록 조회")
+                }
+                Note(snapshot.offlineRecordingNotice)
+                if (snapshot.offlineImportNotice.isNotBlank()) Note(snapshot.offlineImportNotice)
+                if (snapshot.offlineImportBusy) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth())
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeOfflineImport() } },
+                        modifier = Modifier.fillMaxWidth()) { Text("가져오기 중지") }
+                }
+                var selected by remember { mutableStateOf<NativeOfflineRecording?>(null) }
+                snapshot.offlineRecordings?.let { inventory ->
+                    Text("보고된 녹음 ${inventory.items.size}개", style = MaterialTheme.typography.titleMedium)
+                    inventory.items.forEachIndexed { index, item ->
+                        Text("${index + 1}. ${item.uuid}", style = MaterialTheme.typography.bodyMedium)
+                        Note(item.reportedBytes?.let { "기기 보고 ${java.text.NumberFormat.getIntegerInstance().format(it)}바이트" }
+                            ?: "크기 미확인")
+                        if (NativeOfflineImport.supports(item)) {
+                            ToolOutlinedButton(onClick = { selected = item },
+                                enabled = connected && !snapshot.busy && !snapshot.offlineImportBusy && !live.attached && !live.armed,
+                                modifier = Modifier.fillMaxWidth()) { Text("기억 보관함으로 가져오기") }
+                        } else Note("크기 미확인 또는 64MiB 제한 초과 · 가져오기 불가")
+                    }
+                }
+                selected?.let { item ->
+                    AlertDialog(onDismissRequest = { selected = null },
+                        title = { Text("안경 녹음 가져오기") },
+                        text = { Text("선택한 녹음을 휴대폰에 암호화해 저장합니다. 중단해도 받은 데이터는 보존되며 같은 항목을 다시 선택하면 재사용합니다. 안경 원본은 유지하며 전사·AI 전송은 실행하지 않습니다. 녹음 시각은 미확인입니다.") },
+                        confirmButton = { TextButton(onClick = {
+                            selected = null
+                            model.attempt { model.service().importNativeOfflineRecording(item) }
+                        }) { Text("가져오기") } },
+                        dismissButton = { TextButton(onClick = { selected = null }) { Text("취소") } })
+                }
+            }
+        }
         if (snapshot.loaded) {
             SettingsSection("기기 정보") {
+                val verified = connected && snapshot.readback == DeviceReadback.VERIFIED
                 Text(status.optString("deviceName").ifBlank { model.deviceName }, style = MaterialTheme.typography.titleMedium)
-                settings.optString("firmwareVersion").takeIf { it.isNotBlank() }?.let { Note("펌웨어 $it") }
-                status.deviceInt("battery")?.let { Note("배터리 $it%") }
-                status.deviceFlag("isCharging")?.let { Note(if (it) "충전 중" else "충전 안 함") }
+                settings.optString("firmwareVersion").takeIf { it.isNotBlank() }?.let { Note("보고된 펌웨어 $it") }
+                val battery = status.deviceInt("battery")?.takeIf { it in 0..100 }
+                OpticalQuickPair(first = { field ->
+                    Column(field, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Note(if (verified) "안경 배터리" else "이전 배터리 보고값")
+                        Text(battery?.let { "$it%" } ?: "미확인", style = MaterialTheme.typography.headlineMedium)
+                        status.deviceFlag("isCharging")?.let { Note(if (it) "충전 중으로 보고됨" else "충전 안 함으로 보고됨") }
+                    }
+                }, second = { field ->
+                    Column(field, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Note("설정 조회")
+                        Text(snapshot.readback.label, style = MaterialTheme.typography.titleMedium)
+                        Note(if (verified) "현재 연결의 응답 확인" else "현재 기기 상태 미확인")
+                    }
+                })
             }
             status.deviceInt("brightness")?.let { current ->
                 var value by remember(current) { mutableIntStateOf(current) }
                 SettingsSection("표시 밝기") {
-                    Text("밝기 $value · 현재 기기 값 $current")
-                    Slider(value.toFloat(), { value = it.toInt() }, valueRange = 1f..17f, steps = 15, enabled = editable)
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.brightness(value) } }, enabled = editable) { Text("밝기 적용") }
+                    SettingsValue("밝기", value.toString(), current.toString())
+                    SettingsRange("밝기", value, 1, 17, 15, editable) { value = it }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.brightness(value) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("밝기 적용") }
                     status.deviceFlag("automaticBrightness")?.let { Note("자동 밝기: ${if (it) "켜짐" else "꺼짐"}") }
                 }
             }
@@ -49,19 +200,19 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var height by remember(currentHeight) { mutableIntStateOf(currentHeight) }
                 var distance by remember(currentDistance) { mutableIntStateOf(currentDistance) }
                 SettingsSection("화면 위치") {
-                    Text("높이 $height")
-                    Slider(height.toFloat(), { height = it.toInt() }, valueRange = 1f..6f, steps = 4, enabled = editable)
-                    Text("거리 $distance")
-                    Slider(distance.toFloat(), { distance = it.toInt() }, valueRange = 1f..3f, steps = 1, enabled = editable)
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(height, distance) } }, enabled = editable) { Text("화면 위치 적용") }
+                    SettingsValue("높이", height.toString(), currentHeight.toString())
+                    SettingsRange("높이", height, 1, 6, 4, editable) { height = it }
+                    SettingsValue("거리", distance.toString(), currentDistance.toString())
+                    SettingsRange("거리", distance, 1, 3, 1, editable) { distance = it }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(height, distance) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("화면 위치 적용") }
                 }
             }
             settings.deviceInt("autoLockTime")?.let { current ->
                 var value by remember(current) { mutableIntStateOf(current) }
                 SettingsSection("자동 절전") {
-                    SettingsChoice("절전 시간", value, listOf(5, 10, 15, 25, 40, 60, 120).map { it to "${it}초" }, editable) { value = it }
+                    SettingsChoice("절전 시간", value, listOf(5, 10, 15, 25, 40, 60, 120).map { it to "${it}초" }, editable, reported = current) { value = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.autoLock(value) } },
-                        enabled = editable && value in listOf(5, 10, 15, 25, 40, 60, 120)) { Text("절전 시간 적용") }
+                        enabled = editable && value in listOf(5, 10, 15, 25, 40, 60, 120), modifier = Modifier.fillMaxWidth()) { Text("절전 시간 적용") }
                 }
             }
             settings.optJSONObject("wakeupConfig")?.let { wake ->
@@ -70,10 +221,16 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     var enabled by remember(current) { mutableStateOf(current) }; var angle by remember(currentAngle) { mutableIntStateOf(currentAngle) }
                     var crown by remember(currentCrown) { mutableIntStateOf(currentCrown) }
                     SettingsSection("깨우기 방식") {
-                        SettingsToggle("고개 들면 화면 켜기", enabled, editable) { enabled = it }
-                        Text("고개 드는 각도 $angle°"); Slider(angle.toFloat(), { angle = it.toInt() }, valueRange = 0f..90f, enabled = editable)
-                        SettingsChoice("다이얼 화면 끄기 애니메이션", crown, listOf(0 to "꺼짐", 1 to "자이로스코프", 2 to "콕 찌르기", 3 to "구슬"), editable) { crown = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } }, enabled = editable) { Text("깨우기 설정 적용") }
+                        SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
+                        SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
+                        SettingsRange("고개 드는 각도", angle, 0, 90, 0, editable, unit = "°") { angle = it }
+                        val firmware = snapshot.initialization.firmwareVersion
+                        SettingsChoice("화면이 꺼졌을 때 다이얼 돌리기", crown,
+                            CrownWakePolicy.choices(currentCrown, firmware), editable, reported = currentCrown) { crown = it }
+                        UiDetails("다이얼 동작 지원 범위", "가상 펫과 광부 게임은 순정 1.0.7.15의 내장 프로그램을 기준으로 제공합니다. 실제 실행은 안경에서 확인해야 합니다. 다른 버전의 신규 선택과 최근 대화 다시 보기는 지원 확인 전까지 보류합니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } },
+                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware),
+                            modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                     }
                 }
             }
@@ -82,9 +239,9 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 if (enabledNow != null && modeNow != null) {
                     var enabled by remember(enabledNow) { mutableStateOf(enabledNow) }; var mode by remember(modeNow) { mutableIntStateOf(modeNow) }
                     SettingsSection("머리 제스처 제어") {
-                        SettingsToggle("머리 제스처 허용", enabled, editable) { enabled = it }
-                        SettingsChoice("기기 모드", mode, listOf(0 to "모드 0", 1 to "모드 1"), editable) { mode = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable) { Text("머리 제스처 적용") }
+                        SettingsToggle("머리 제스처 허용", enabled, editable, reported = enabledNow) { enabled = it }
+                        SettingsChoice("기기 모드", mode, listOf(0 to "모드 0", 1 to "모드 1"), editable, reported = modeNow) { mode = it }
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
                     }
                 }
             }
@@ -94,10 +251,10 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                     var direction by remember(d) { mutableIntStateOf(d) }; var double by remember(c) { mutableIntStateOf(c) }; var long by remember(l) { mutableIntStateOf(l) }
                     val choices = listOf(0 to "어시스턴트", 1 to "홈", 2 to "방해 금지", 3 to "녹음", 4 to "자막", 5 to "프롬프터", 6 to "종일 기록", 7 to "없음", 8 to "할 일", 9 to "실시간 힌트")
                     SettingsSection("다이얼 조작") {
-                        SettingsChoice("방향", direction, listOf(0 to "방향 0", 1 to "방향 1"), editable) { direction = it }
-                        SettingsChoice("두 번 누르기", double, choices, editable) { double = it }
-                        SettingsChoice("길게 누르기", long, choices.filter { it.first != 6 }, editable) { long = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.crown(direction, double, long) } }, enabled = editable) { Text("다이얼 조작 적용") }
+                        SettingsChoice("방향", direction, listOf(0 to "방향 0", 1 to "방향 1"), editable, reported = d) { direction = it }
+                        SettingsChoice("두 번 누르기", double, choices, editable, reported = c) { double = it }
+                        SettingsChoice("길게 누르기", long, choices.filter { it.first != 6 }, editable, reported = l) { long = it }
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.crown(direction, double, long) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("다이얼 조작 적용") }
                     }
                 }
             }
@@ -107,48 +264,54 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 if (choices.isNotEmpty() && language.isNotBlank()) SettingsSection("안경 자체 시스템 언어") {
                     Note(if (choices.any(KoreanLanguage::isKoreanTag)) "안경이 한국어를 지원 언어로 보고했습니다. 적용 후 실제 표시를 확인하세요."
                     else "현재 안경이 보고한 시스템 언어에 한국어가 없습니다. 앱 화면·한국어 자막·질문과는 별개입니다. 미지원 언어를 강제 전송하지 않습니다.")
-                    choices.forEach { option -> FilterChip(language == option, { language = option }, label = { Text(KoreanLanguage.deviceLanguageLabel(option)) }, enabled = editable) }
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.language(language) } }, enabled = editable) { Text("언어 적용") }
+                    SettingsValue("시스템 언어", KoreanLanguage.deviceLanguageLabel(language),
+                        KoreanLanguage.deviceLanguageLabel(settings.optString("currentLang")))
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        choices.forEach { option -> FilterChip(language == option, { language = option },
+                            label = { Text(KoreanLanguage.deviceLanguageLabel(option)) },
+                            enabled = editable, modifier = Modifier.heightIn(min = 48.dp)) }
+                    }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.language(language) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("언어 적용") }
                 }
             }
             settings.optJSONObject("privacyConfig")?.let { privacy ->
                 val labels = linkedMapOf("mic_switch" to "안경 마이크", "led_light" to "표시등", "led_auto_light" to "표시등 자동 밝기", "log_switch" to "기기 로그")
                 val values = remember(privacy.toString()) { mutableStateMapOf<String, Boolean>().apply { labels.keys.forEach { key -> privacy.deviceFlag(key)?.let { put(key, it) } } } }
                 if (values.isNotEmpty()) SettingsSection("개인정보 및 하드웨어") {
-                    labels.forEach { (key, label) -> values[key]?.let { SettingsToggle(label, it, editable) { values[key] = it } } }
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.privacy(values.toMap()) } }, enabled = editable) { Text("개인정보 설정 적용") }
+                    labels.forEach { (key, label) -> values[key]?.let { SettingsToggle(label, it, editable, reported = privacy.deviceFlag(key)) { values[key] = it } } }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.privacy(values.toMap()) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("개인정보 설정 적용") }
                 }
             }
             settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled")?.let { current ->
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("안경 AI 자체 활성화") {
-                    SettingsToggle("펌웨어 AI 허용", enabled, editable) { enabled = it }
-                    Note("공식 앱 없이 기본 호출을 사용하려면 이 기기 스위치와 음성 깨우기, 앱 자동 응답이 모두 필요합니다. 계정 연결이나 실제 호출 성공을 보장하지 않습니다.")
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.assistantEnabled(enabled) } }, enabled = editable && model.recommendedEditable) { Text("안경 AI 활성화 적용") }
+                    SettingsToggle("펌웨어 AI 허용", enabled, editable, reported = current) { enabled = it }
+                    Note("기본 호출 조건: 펌웨어 AI · 음성 깨우기 · 앱 자동 응답")
+                    Note("계정 연결·실제 호출 성공 미확인")
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.assistantEnabled(enabled) } }, enabled = editable && model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("안경 AI 활성화 적용") }
                 }
             }
             settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup")?.let { current ->
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("음성 깨우기") {
-                    SettingsToggle("안경 어시스턴트 깨우기 허용", enabled, editable) { enabled = it }
-                    Note("이 항목은 안경의 깨우기 스위치를 변경합니다. 응답 방식은 '음성 및 프롬프트'에서 설정합니다.")
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.voiceWake(enabled) } }, enabled = editable) { Text("음성 깨우기 적용") }
+                    SettingsToggle("안경 어시스턴트 깨우기 허용", enabled, editable, reported = current) { enabled = it }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.voiceWake(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("음성 깨우기 적용") }
                 }
             }
             settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("workMode")?.let { current ->
                 var enabled by remember(current) { mutableStateOf(current) }
                 SettingsSection("대화 끊기") {
-                    SettingsToggle("AI가 말하는 중에 말로 끊기", enabled, editable) { enabled = it }
-                    Note("켜면 Hey RayNeo로 깨운 대화에서 AI가 답하는 도중 말을 걸어 답변을 끊고 바로 다음 질문을 할 수 있습니다. 안경 펌웨어 설정입니다.")
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.interrupt(enabled) } }, enabled = editable) { Text("대화 끊기 적용") }
+                    SettingsToggle("AI가 말하는 중에 말로 끊기", enabled, editable, reported = current) { enabled = it }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.interrupt(enabled) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("대화 끊기 적용") }
                 }
             }
             settings.optJSONObject("voiceAssistantConfig")?.deviceInt("wakeupWord")?.let { current ->
                 var word by remember(current) { mutableStateOf(current) }
                 SettingsSection("깨우기 명령어") {
-                    SettingsChoice("명령어", word, listOf(2 to "Hey RayNeo (영어)", 1 to "샤오레이 샤오레이 (중국어)"), editable) { word = it }
-                    Note("안경 펌웨어는 현재 확인된 프로토콜에서 영어·중국어 깨우기만 허용합니다. 한국어 깨우기 값은 확인되지 않았습니다. 영어로 깨우거나 다이얼의 어시스턴트 동작을 사용한 뒤 한국어로 질문할 수 있습니다. 실제 한국어 수신에는 안경 ASR 준비가 필요합니다.")
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeWord(word) } }, enabled = editable) { Text("깨우기 명령어 적용") }
+                    SettingsChoice("명령어", word, listOf(2 to "Hey RayNeo (영어)", 1 to "샤오레이 샤오레이 (중국어)"), editable, reported = current) { word = it }
+                    UiDetails("깨우기 언어 상세", "안경 펌웨어는 현재 확인된 프로토콜에서 영어·중국어 깨우기만 허용합니다. 한국어 깨우기 값은 확인되지 않았습니다. 영어로 깨우거나 다이얼의 어시스턴트 동작을 사용한 뒤 한국어로 질문할 수 있습니다. 실제 한국어 수신에는 안경 ASR 준비가 필요합니다.")
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeWord(word) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("깨우기 명령어 적용") }
                 }
             }
             val units = settings.optJSONObject("systemUnitsConfig")
@@ -160,16 +323,12 @@ internal fun GlassesSettingsScreen(model: AppModel) {
                 var temperature by remember(currentTemp) { mutableIntStateOf(currentTemp) }
                 var measurement by remember(currentMeasure) { mutableIntStateOf(currentMeasure) }
                 SettingsSection("시간 및 단위") {
-                    SettingsChoice("시간", time, listOf(1 to "24시간제", 2 to "12시간제"), editable) { time = it }
-                    SettingsChoice("온도", temperature, listOf(1 to "섭씨 °C", 2 to "화씨 °F"), editable) { temperature = it }
-                    SettingsChoice("측정 단위", measurement, listOf(1 to "미터법", 2 to "야드파운드법"), editable) { measurement = it }
+                    SettingsChoice("시간", time, listOf(1 to "24시간제", 2 to "12시간제"), editable, reported = currentTime) { time = it }
+                    SettingsChoice("온도", temperature, listOf(1 to "섭씨 °C", 2 to "화씨 °F"), editable, reported = currentTemp) { temperature = it }
+                    SettingsChoice("측정 단위", measurement, listOf(1 to "미터법", 2 to "야드파운드법"), editable, reported = currentMeasure) { measurement = it }
                     ToolButton(onClick = { model.attempt { model.service().deviceSettings.units(time, temperature, measurement) } },
-                        enabled = editable && listOf(time, temperature, measurement).all { it in 1..2 }) { Text("시간 및 단위 적용") }
-                    Note("날짜 형식은 안경의 현재 설정을 따릅니다.")
+                        enabled = editable && listOf(time, temperature, measurement).all { it in 1..2 }, modifier = Modifier.fillMaxWidth()) { Text("시간 및 단위 적용") }
                 }
-            }
-            if (settings.optJSONObject("voiceAssistantConfig") == null || units == null) {
-                Note("음성 깨우기와 단위 옵션은 기기가 해당 설정을 보고한 뒤에 나타납니다. 보고되지 않은 설정은 기본값으로 덮어쓰지 않습니다.")
             }
         }
     }
@@ -177,30 +336,100 @@ internal fun GlassesSettingsScreen(model: AppModel) {
 
 @Composable
 private fun SettingsSection(title: String, content: @Composable ColumnScope.() -> Unit) {
-    OutlinedCard(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            content()
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+        SectionLabel(title)
+        content()
+    }
+}
+
+/** A changed draft is not a device setting until the normal apply/readback flow. */
+@Composable
+private fun SettingsValue(title: String, draft: String, reported: String) {
+    Text(title, style = MaterialTheme.typography.titleSmall)
+    Text(draft, style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+        color = if (draft != reported) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+    if (draft != reported) {
+        Note("편집값 · 미적용 / 기기 보고값: $reported")
+    } else {
+        Note("기기 보고값")
+    }
+}
+
+@Composable
+private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, reported: Boolean?, update: (Boolean) -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val colors = MaterialTheme.colorScheme
+    Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
+        .then(if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier)
+        .toggleable(value = value, enabled = enabled, role = Role.Switch,
+            interactionSource = interaction, indication = LocalIndication.current, onValueChange = update)
+        .padding(vertical = 8.dp, horizontal = 4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (reported == null) Note("기기 보고값 미확인")
+            else if (value != reported) {
+                Note("미적용 · 기기 보고값: " + if (reported) "켜짐" else "꺼짐")
+            }
         }
+        Switch(value, onCheckedChange = null, enabled = enabled)
     }
 }
 
 @Composable
-private fun SettingsToggle(title: String, value: Boolean, enabled: Boolean, update: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, Modifier.weight(1f)); Switch(value, update, enabled = enabled)
-    }
-}
-
-@Composable
-private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, String>>, enabled: Boolean, update: (Int) -> Unit) {
+private fun SettingsChoice(title: String, value: Int, choices: List<Pair<Int, String>>, enabled: Boolean, reported: Int, update: (Int) -> Unit) {
     var expanded by remember { mutableStateOf(false) }
-    Box {
-        ToolOutlinedButton(onClick = { expanded = true }, enabled = enabled) {
-            Text("$title: ${choices.firstOrNull { it.first == value }?.second ?: "기기 값 $value"}")
+    LaunchedEffect(enabled) { if (!enabled) expanded = false }
+    fun label(id: Int) = choices.firstOrNull { it.first == id }?.second ?: "기기 값 $id"
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(title, style = MaterialTheme.typography.titleSmall)
+        Box {
+            ToolOutlinedButton(onClick = { expanded = true }, enabled = enabled, modifier = Modifier.fillMaxWidth()) {
+                Text(label(value), modifier = Modifier.weight(1f))
+                Icon(Icons.Outlined.ExpandMore, contentDescription = null, modifier = Modifier.size(20.dp))
+            }
+            DropdownMenu(expanded && enabled, { expanded = false }) {
+                choices.forEach { (id, label) ->
+                    DropdownMenuItem(
+                        text = { Text(label) },
+                        onClick = { update(id); expanded = false },
+                        modifier = Modifier.semantics { selected = id == value },
+                        trailingIcon = { if (id == value) Icon(Icons.Outlined.Check, null, tint = MaterialTheme.colorScheme.primary) },
+                    )
+                }
+            }
         }
-        DropdownMenu(expanded, { expanded = false }) {
-            choices.forEach { (id, label) -> DropdownMenuItem(text = { Text(label) }, onClick = { update(id); expanded = false }) }
+        if (value != reported) Note("미적용 · 기기 보고값: ${label(reported)}")
+    }
+}
+
+/** Display physical command bounds without changing the existing slider mapping. */
+@Composable
+private fun SettingsRange(title: String, value: Int, min: Int, max: Int, steps: Int, enabled: Boolean,
+                          unit: String = "", update: (Int) -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
+        Slider(value.toFloat(), { update(it.toInt()) }, valueRange = min.toFloat()..max.toFloat(),
+            modifier = Modifier.semantics { contentDescription = title }, steps = steps, enabled = enabled)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("$min$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("$max$unit", style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        // Keep the full-width slider for fast movement; step controls edit only the local draft.
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ToolOutlinedButton(
+                onClick = { if (value in (min + 1)..max) update(value - 1) },
+                enabled = enabled && value in (min + 1)..max,
+                modifier = Modifier.weight(1f).semantics { contentDescription = "$title 1${unit} 감소" },
+            ) { Text("−1$unit") }
+            ToolOutlinedButton(
+                onClick = { if (value in min until max) update(value + 1) },
+                enabled = enabled && value in min until max,
+                modifier = Modifier.weight(1f).semantics { contentDescription = "$title 1${unit} 증가" },
+            ) { Text("+1$unit") }
         }
     }
 }

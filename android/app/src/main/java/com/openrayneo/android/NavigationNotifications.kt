@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -18,19 +19,73 @@ import android.util.Log
 internal object NavigationFeed {
     const val PACKAGE = "com.nhn.android.nmap"
     const val SOURCE_NAME = "네이버지도"
+    internal val walkCadence = NaverWalkCadence(NativePhoneGuidance.VALID_FOR_MS)
     val sources = mapOf(PACKAGE to SOURCE_NAME)
     fun isNavigationSource(pkg: String) = pkg == PACKAGE
     fun sourceLabel(pkg: String) = sources[pkg] ?: "지원하지 않는 지도 앱"
-    enum class Observation { NON_NAVIGATION, UNRECOGNIZED, RECOGNIZED }
-    data class SourceEvidence(val packageName: String, val observed: Int, val recognized: Int, val unrecognized: Int)
+    // A lifecycle-only notification does not supply a maneuver, route ID or map.
+    enum class Observation { NON_NAVIGATION, STATUS_ONLY, WALK_STEP, UNRECOGNIZED, RECOGNIZED }
+    data class SourceEvidence(val packageName: String, val observed: Int, val recognized: Int, val unrecognized: Int,
+                              val walkSteps: Int = 0, val nowBarSteps: Int = 0,
+                              val nowBarProgress: Int? = null)
+    data class NativeWalkStep(val instruction: KoreanNavigationText.Instruction, val postedAt: Long,
+                              val nowBar: Boolean = false, val progressPercent: Int? = null) {
+        fun freshAt(now: Long) = now >= postedAt && now - postedAt < NativePhoneGuidance.VALID_FOR_MS
+    }
+    // Partial source data, never a native map or route identity. The existing
+    // explicitly selected arrow HUD may consume the exact same observation.
+    private val nativeWalkSteps = linkedMapOf<String, NativeWalkStep>()
+    fun nativeWalkStep(now: Long): NativeWalkStep? =
+        if (!connected || activeNavigationCount != 1) null
+        else nativeWalkSteps.values.singleOrNull()?.takeIf { it.freshAt(now) }
     // Active notification metadata only; never retain rejected notification content.
     private val observations = linkedMapOf<String, Pair<String, Observation>>()
     fun observe(key: String, pkg: String, result: Observation) {
         observations.remove(key)
+        if (result != Observation.WALK_STEP) nativeWalkSteps.remove(key)
         observations[key] = pkg to result
-        while (observations.size > 64) observations.remove(observations.keys.first())
+        while (observations.size > 64) {
+            val oldest = observations.keys.first()
+            observations.remove(oldest)
+            nativeWalkSteps.remove(oldest)
+        }
     }
-    fun resetObservations() = observations.clear()
+    fun resetObservations() { observations.clear(); nativeWalkSteps.clear() }
+    fun observeWalk(key: String, pkg: String, title: String, text: String, postedAt: Long,
+                    cardTitle: String? = null, cardDistance: String? = null,
+                    progress: Int? = null, progressMax: Int? = null): NativeWalkStep? {
+        if (!isNavigationSource(pkg)) return null
+        // Original stock resources: terminal titles (do not mark navigation active).
+        if (title.trim() in setOf("길안내를 종료합니다.", "목적지에 도착했습니다.", "End directions.", "You've arrived at your destination.")) {
+            observe(key, pkg, Observation.NON_NAVIGATION)
+            return null
+        }
+        val standard = KoreanNavigationText.parseNaverWalk(title, text)
+        val card = if (cardTitle != null && cardDistance != null)
+            KoreanNavigationText.parseNaverNowBar(cardTitle, cardDistance) else null
+        // The two observations must agree if both are available. Do not infer
+        // a maneuver from a road name or an arbitrary manufacturer extra.
+        val step = when {
+            standard != null && card != null && standard != card -> null
+            else -> card ?: standard
+        }
+        if (step != null && postedAt > 0) {
+            val percent = if (card != null && progressMax == 100 && progress != null &&
+                progress in 0..100) progress else null
+            val value = NativeWalkStep(step, postedAt, card != null, percent)
+            nativeWalkSteps[key] = value
+            observe(key, pkg, Observation.WALK_STEP)
+            return value
+        }
+        observe(key, pkg, Observation.STATUS_ONLY)
+        return null
+    }
+    // Explicit route-producer binding only: a single fresh, matching walking
+    // notification may coexist with native route ownership. No generic exemption.
+    fun matchesNativeWalkSource(key: String, now: Long): Boolean =
+        connected && activeNavigationCount == 1 &&
+            observations[key] == (PACKAGE to Observation.WALK_STEP) &&
+            nativeWalkSteps[key]?.freshAt(now) == true
     val activeNavigationCount get() = observations.values.count { it.second != Observation.NON_NAVIGATION }
     fun activeNavigationKey(key: String) = observations[key]?.let { (pkg, observation) ->
         isNavigationSource(pkg) && observation != Observation.NON_NAVIGATION
@@ -38,7 +93,10 @@ internal object NavigationFeed {
     val evidence get() = sources.keys.map { pkg ->
         val seen = observations.values.filter { it.first == pkg }
         SourceEvidence(pkg, seen.size, seen.count { it.second == Observation.RECOGNIZED },
-            seen.count { it.second == Observation.UNRECOGNIZED })
+            seen.count { it.second == Observation.UNRECOGNIZED || it.second == Observation.STATUS_ONLY },
+            seen.count { it.second == Observation.WALK_STEP },
+            if (pkg == PACKAGE) nativeWalkSteps.values.count { it.nowBar } else 0,
+            if (pkg == PACKAGE) nativeWalkStep(System.currentTimeMillis())?.progressPercent else null)
     }
 
     data class Entry(
@@ -48,13 +106,21 @@ internal object NavigationFeed {
         val updatedAt: Long,
         val channel: String,
         val packageName: String = PACKAGE,
+        val walkStep: NativeWalkStep? = null,
     ) {
-        val instruction = if (isNavigationSource(packageName)) KoreanNavigationText.parse(texts) else null
+        val instruction = if (!isNavigationSource(packageName)) null
+            else if (walkStep != null) walkStep.instruction.takeIf {
+                channel == "350_WALK_NAVIGATION" && updatedAt == walkStep.postedAt
+            } else KoreanNavigationText.parse(texts)
         val sourceName get() = sourceLabel(packageName)
         // No provider exemption: never extend an old turn's lifetime by resnapshotting it.
-        fun freshAt(now: Long) = (now - updatedAt) in 0..15_000L
+        fun freshAt(now: Long) = if (walkStep != null) walkStep.freshAt(now)
+            else (now - updatedAt) in 0..15_000L
         val fresh get() = freshAt(System.currentTimeMillis())
-        val safeInstruction get() = instruction?.takeIf { fresh }
+        val safeInstruction get() = instruction?.takeIf {
+            fresh && (walkStep == null || (connected && activeNavigationCount == 1 &&
+                nativeWalkSteps[key] == walkStep))
+        }
     }
 
     val entries = linkedMapOf<String, Entry>()
@@ -111,7 +177,7 @@ internal object NavigationFeed {
 
     fun connection(value: NotificationReadState) {
         listenerState = value
-        if (!connected) { entries.clear(); resetObservations() }
+        if (!connected) { entries.clear(); resetObservations(); walkCadence.disconnect() }
         changed()
     }
 
@@ -132,6 +198,7 @@ internal object NavigationFeed {
     fun remove(key: String) {
         val entry = entries.remove(key)
         val observation = observations.remove(key)
+        nativeWalkSteps.remove(key)
         if (entry != null || observation != null) changed()
     }
     fun reject(key: String) {
@@ -198,9 +265,19 @@ internal class NavigationNotifications : NotificationListenerService() {
             return
         }
         val entry = parseSafely(notification)
+        // Actual listener callbacks only: resnapshotting an old notification must not refresh cadence evidence.
+        if (notification.notification.channelId == "350_WALK_NAVIGATION" &&
+            notification.notification.category == Notification.CATEGORY_SERVICE &&
+            notification.notification.flags and Notification.FLAG_GROUP_SUMMARY == 0) {
+            if (NavigationFeed.activeNavigationKey(notification.key)) {
+                NavigationFeed.walkCadence.post(notification.key, notification.postTime,
+                    SystemClock.elapsedRealtime(), System.currentTimeMillis(), entry?.walkStep != null)
+            } else NavigationFeed.walkCadence.end(notification.key)
+        }
         if (entry != null) NavigationFeed.update(entry) else {
             // Normal Naver notifications remain eligible for the existing opt-in phone forwarding.
-            if (notification.notification.category != Notification.CATEGORY_NAVIGATION)
+            if (!NavigationFeed.activeNavigationKey(notification.key) &&
+                notification.notification.channelId != "350_WALK_NAVIGATION")
                 PhoneNotificationForwarding.onPosted(this, notification)
             NavigationFeed.reject(notification.key)
         }
@@ -209,6 +286,7 @@ internal class NavigationNotifications : NotificationListenerService() {
     override fun onNotificationRemoved(notification: StatusBarNotification) {
         if (recovery?.owns(reader) != true) return
         if (NavigationFeed.isNavigationSource(notification.packageName)) {
+            NavigationFeed.walkCadence.end(notification.key)
             NavigationFeed.remove(notification.key)
             PhoneNotificationForwarding.removed(notification.key)
         }
@@ -226,14 +304,46 @@ internal class NavigationNotifications : NotificationListenerService() {
 
     private fun parse(item: StatusBarNotification): NavigationFeed.Entry? {
         val notification = item.notification
-        val eligible = NavigationFeed.isNavigationSource(item.packageName) &&
-            notification.flags and Notification.FLAG_GROUP_SUMMARY == 0 &&
-            notification.category == Notification.CATEGORY_NAVIGATION
-        if (!eligible) {
+        val eligibleSource = NavigationFeed.isNavigationSource(item.packageName) &&
+            notification.flags and Notification.FLAG_GROUP_SUMMARY == 0
+        if (!eligibleSource) {
             NavigationFeed.observe(item.key, item.packageName, NavigationFeed.Observation.NON_NAVIGATION)
             return null
         }
         val extras = notification.extras ?: Bundle.EMPTY
+        // Original NAVER Maps 6.13.1.2 classes18.dex WalkNaviNotificationBuilder
+        // a/c uses channel 350_WALK_NAVIGATION and CATEGORY_SERVICE, and
+        // WalkNaviNotiUiStateMapper emits title plus remaining next-step distance.
+        // Expose only the validated turn and distance to the existing explicit
+        // arrow HUD selection. Do not start a native map or infer route geometry.
+        if (notification.channelId == "350_WALK_NAVIGATION" && notification.category == Notification.CATEGORY_SERVICE) {
+            val step = NavigationFeed.observeWalk(item.key, item.packageName,
+                extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty(),
+                extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty(), item.postTime,
+                // Read only the four exact keys emitted by stock APK 6.13.1.2:
+                // OngoingActivity.Card.apply 0x3ff8a4 / Expand.Progress.apply 0x400318.
+                // No icons, pending intents, coordinates or arbitrary extras are collected.
+                extras.getString("android.ongoingActivityNoti.nowbarPrimaryInfo"),
+                extras.getString("android.ongoingActivityNoti.nowbarSecondaryInfo"),
+                if (extras.containsKey("android.ongoingActivityNoti.progress"))
+                    extras.getInt("android.ongoingActivityNoti.progress", -1) else null,
+                if (extras.containsKey("android.ongoingActivityNoti.progressMax"))
+                    extras.getInt("android.ongoingActivityNoti.progressMax", -1) else null)
+            return step?.let {
+                NavigationFeed.Entry(item.key, "네이버 도보 방향·거리", emptyList(),
+                    item.postTime, notification.channelId, item.packageName, it)
+            }
+        }
+        // Existing NAVER interop evidence: NaviToTesla's NaverPoiFinder observes
+        // this exact active-guidance text independently of notification category.
+        // It is NOT a direction, a distance, or a complete native route.
+        val statusOnly = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()?.trim() ==
+            "내비게이션 - 안내 중"
+        if (notification.category != Notification.CATEGORY_NAVIGATION) {
+            NavigationFeed.observe(item.key, item.packageName, if (statusOnly)
+                NavigationFeed.Observation.STATUS_ONLY else NavigationFeed.Observation.NON_NAVIGATION)
+            return null
+        }
         val texts =
             buildList {
                     for (key in
@@ -243,6 +353,8 @@ internal class NavigationNotifications : NotificationListenerService() {
                             Notification.EXTRA_BIG_TEXT,
                             Notification.EXTRA_SUB_TEXT,
                             Notification.EXTRA_SUMMARY_TEXT,
+                            // Public Android 16 Live Updates short text; no private payloads.
+                            "android.shortCriticalText",
                         )) {
                         extras
                             .getCharSequence(key)
@@ -258,7 +370,11 @@ internal class NavigationNotifications : NotificationListenerService() {
                 }
                 .distinct()
         val recognized = KoreanNavigationText.parse(texts) != null
-        NavigationFeed.observe(item.key, item.packageName, if (recognized) NavigationFeed.Observation.RECOGNIZED else NavigationFeed.Observation.UNRECOGNIZED)
+        NavigationFeed.observe(item.key, item.packageName, when {
+            recognized -> NavigationFeed.Observation.RECOGNIZED
+            statusOnly -> NavigationFeed.Observation.STATUS_ONLY
+            else -> NavigationFeed.Observation.UNRECOGNIZED
+        })
         if (!recognized) return null
         return NavigationFeed.Entry(
             item.key,
