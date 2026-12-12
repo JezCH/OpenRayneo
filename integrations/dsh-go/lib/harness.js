@@ -85,6 +85,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     const monitorController = new AbortController()
     const monitorSignal = AbortSignal.any([signal, monitorController.signal])
     let sessionId, watching, agent, result, reservation, modelRoute, cancellationSent = false, cancelWork = Promise.resolve()
+    let grantedSessionId
     const cancel = () => {
       if (!sessionId || cancellationSent || !result) return
       cancellationSent = true
@@ -115,7 +116,13 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       while (!monitorSignal.aborted) {
         try {
           await delay(2_000, undefined, {signal: monitorSignal})
+          const expectedSessionId = grantedSessionId
           const state = await api(`/v1/harness/requests/${request.id}`, {signal: monitorSignal, timeoutMs: 4_000})
+          if (monitorSignal.aborted) return
+          if (state.id !== request.id || (expectedSessionId && state.sessionId !== expectedSessionId)) {
+            controller.abort(new Error('작업 상태의 요청 또는 실행 세션이 일치하지 않습니다. DSH에서 확인하세요'))
+            return
+          }
           failures = 0; unavailableSince = 0
           if (state.state !== 'running') {
             controller.abort(new Error('OpenRayneo가 작업을 취소하거나 종료함'))
@@ -203,6 +210,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       if (grant.id !== request.id || grant.state !== 'running' || grant.sessionId !== sessionId)
         throw new Error('OpenRayneo가 이번 업무의 실행 상태를 확인하지 못했습니다. 업무를 전달하지 않았습니다.')
+      // A monitor read started before this ACK may legitimately contain an empty session.
+      grantedSessionId = sessionId
       const deliveryNow = Date.now()
       const queueDelaySeconds = request.createdAt > 0 ? Math.max(0, Math.floor((deliveryNow - request.createdAt) / 1000)) : null
       // Only mention queueing when it is long enough to change the meaning of "now" in the context.
