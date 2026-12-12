@@ -18,6 +18,9 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
                                    private val allowed: () -> Boolean = { true }) {
     var status = "음성 출력 대기"; private set
     val speaking: Boolean get() = playback != null
+    // The busy owner also covers engine startup and inter-utterance preparation.
+    // This read-only presentation fact is an engine callback, not measured PCM.
+    val enginePlaybackStarted: Boolean get() = playback?.started == true
     private var generation = 0L
     private var closed = false
     private val audio = context.getSystemService(AudioManager::class.java)

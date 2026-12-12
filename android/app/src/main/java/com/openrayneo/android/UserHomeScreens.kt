@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -18,6 +17,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
 import androidx.compose.material.icons.outlined.*
@@ -26,48 +26,9 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-
-/** Home-only optical instrument inspired by the approved concentric HUD reference.
- * Geometry is static artwork; all real readiness/active state remains in adjacent text.
- * It is deliberately not the global EDITH brand mark.
- */
-@Composable
-private fun OpticalHomeCommandCore(modifier: Modifier = Modifier, tone: OpticalStatusTone? = null) {
-    val ink = if (tone == null) MaterialTheme.colorScheme.primary else opticalStatusInk(tone)
-    val rail = MaterialTheme.colorScheme.outline
-    val face = MaterialTheme.colorScheme.surfaceContainerHigh
-    Canvas(modifier) {
-        val radius = size.minDimension * .43f
-        val line = OpticalMetrics.idleStroke.toPx()
-        val accent = OpticalMetrics.focusStroke.toPx()
-        drawCircle(rail, radius, style = Stroke(line, pathEffect =
-            PathEffect.dashPathEffect(floatArrayOf(radius * .08f, radius * .09f))))
-        drawCircle(rail, radius * .78f, style = Stroke(line))
-        drawCircle(rail, radius * .52f, style = Stroke(line))
-        val bounds = Size(radius * 1.9f, radius * 1.9f)
-        val corner = Offset(center.x - bounds.width / 2f, center.y - bounds.height / 2f)
-        listOf(-90f, 90f).forEach { start ->
-            drawArc(ink, start, 90f, false, topLeft = corner, size = bounds, style = Stroke(accent))
-        }
-        drawCircle(face, radius * .23f)
-        drawCircle(ink, radius * .23f, style = Stroke(line))
-        drawCircle(ink, radius * .065f)
-        val inner = radius * 1.18f
-        val outer = size.width / 2f - line
-        if (outer > inner) {
-            drawLine(rail, Offset(center.x - outer, center.y), Offset(center.x - inner, center.y), line)
-            drawLine(rail, Offset(center.x + inner, center.y), Offset(center.x + outer, center.y), line)
-        }
-    }
-}
 
 /** Equal-weight daily shortcuts at normal width; readable full-width controls
  * at narrow widths or expanded font scale. No query or device write on entry.
@@ -178,7 +139,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         s.phoneRunning || s.computerRunning -> "AI 응답 대기 중"
         s.migration.busy -> "기록 이전 중"
         s.mediaTranslation.preparing || s.offlinePreparing -> "번역 엔진 준비 중"
-        s.speechPlaying -> "음성 재생 중"
+        s.speechPlaying -> if (s.speechEngineStarted) "음성 재생 중" else "음성 출력 준비 중"
         s.nativeWakeAvailable -> "안경 기본 호출 처리 중"
         c.summarizing -> "기록 요약 중"
         recordingBlocked -> "다른 기능 사용 중"
@@ -204,7 +165,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.mediaTranslation.preparing || s.offlinePreparing)
             add(HomeActivityAction("번역 엔진 준비 중", "번역 준비 상태") { open("captions") })
         if (s.speechPlaying)
-            add(HomeActivityAction("음성 재생 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
+            add(HomeActivityAction(if (s.speechEngineStarted) "음성 재생 중" else "음성 출력 준비 중", "음성 재생 중지") { model.attempt { model.service().speechOutput.stop() } })
         if (s.nativeWakeAvailable)
             add(HomeActivityAction("안경 기본 호출 처리 중", "호출 상태 확인") { open("korean-wake") })
     }
@@ -215,41 +176,70 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
     // A phone AI question does not require an attached or recording-ready pair of glasses.
     // Keep active-session controls first; expose recording/link recovery separately when idle.
     val idleCommand = primaryAction == null && s.available && !c.summarizing && !recordingBlocked
-    LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val homeListState = rememberLazyListState()
+    val coreInViewport by remember(homeListState) {
+        derivedStateOf { homeListState.layoutInfo.visibleItemsInfo.any { it.key == "current-activity" } }
+    }
+    val coreVisible = model.opticalArtworkVisible && coreInViewport
+    LazyColumn(state = homeListState, modifier = Modifier.imePadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "current-activity") {
             OpticalHeroPanel {
                 // The command core is optical artwork, not fabricated telemetry.
                 // Preserve a compact recovery/activity surface when a task owns the device.
                 BoxWithConstraints(Modifier.fillMaxWidth()) {
-                    val wide = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
+                    val availableWidth = maxWidth
+                    val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    if (idleCommand) {
-                        val ai = selectedAiStatus(model)
-                        val tone = statusTone(ai.phase)
-                        // Keep the optical instrument, but make it share the heading
-                        // row so the actual question and task controls remain above the fold.
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    // Keep one composition identity across idle/request/playback.
+                    // The remembered pose can settle on return to idle.
+                    val ai = if (idleCommand) selectedAiStatus(model) else null
+                    val blocked = !idleCommand &&
+                        (!s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing)
+                    val requesting = !idleCommand && !blocked && (s.phoneRunning || s.computerRunning)
+                    val playing = !idleCommand && !blocked && s.speechPlaying && s.speechEngineStarted
+                    val source = model.takeIf { !idleCommand && !blocked && s.audioLevels.active && coreVisible }
+                    val tone = if (ai != null) statusTone(ai.phase) else when {
+                        s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
+                        !s.available -> OpticalStatusTone.ERROR
+                        requesting -> OpticalStatusTone.WAITING
+                        else -> OpticalStatusTone.NEUTRAL
+                    }
+                    val idleSlot = idleCommand && wide && !s.aiHasWorkAttention &&
+                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 640 &&
+                        tone != OpticalStatusTone.ACTION && tone != OpticalStatusTone.ERROR
+                    val activeSlot = !idleCommand && !blocked && !s.aiHasWorkAttention &&
+                        c.error == null && activityActions.size == 1 &&
+                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
+                        (requesting || s.speechPlaying || s.audioLevels.active)
+                    val slot = when {
+                        idleSlot -> if (LocalConfiguration.current.screenHeightDp >= 800) 120.dp else 112.dp
+                        activeSlot -> 96.dp
+                        else -> 64.dp
+                    }
+                    val expressive = (idleSlot || activeSlot) && model.phoneDraft.isBlank() &&
+                        WindowInsets.ime.getBottom(LocalDensity.current) == 0
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (ai != null) {
                                 Text("질문하기", style = MaterialTheme.typography.titleLarge,
                                     modifier = Modifier.semantics { heading() })
-                                // This is the selected AI's observed readiness, not
-                                // fabricated listening or thinking telemetry.
                                 OpticalStateLine("AI · " + ai.label, tone)
-                            }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(64.dp), tone)
-                        }
-                    } else {
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                // Keep the active controls ahead of redundant brand artwork.
+                            } else {
                                 Text("현재 활동", style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Text(activity, style = MaterialTheme.typography.headlineSmall,
                                     modifier = Modifier.semantics { heading() })
                             }
-                            if (wide) OpticalHomeCommandCore(Modifier.size(48.dp), OpticalStatusTone.NEUTRAL)
+                        }
+                        if (wide) Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
+                            EdithPrecisionCore(
+                                Modifier.size(if (expressive) slot else 64.dp),
+                                tone, coreVisible, compact = !expressive,
+                                motionAllowed = !blocked, requesting = requesting, playing = playing,
+                                audioModel = source, audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                         }
                     }
                 }

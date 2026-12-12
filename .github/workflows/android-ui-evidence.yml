@@ -52,7 +52,7 @@ jobs:
                              "MemoryQuestionDialog", "RecordSearchPolicy", "OrdinaryContextDialog",
                              "UserHomeScreens", "HomeFeatureDashboard", "ExistingFeatureAccessScreens",
                              "KoreanToolsScreens", "OfficialAppConnectionControls", "AboutYouSection", "TopicSection", "FollowUpSection",
-                             "OfflineNativeRouteSettings"},
+                             "OfflineNativeRouteSettings", "EdithPrecisionCore", "EdithPrecisionGeometry", "EdithSpectrum"},
               "ai-edit": {"AssistantScreen", "UserHomeScreens", "AiWorkQueuePolicy", "ModelSelectionScreen"},
               "settings-ux": {"SetupScreens", "ModelSelectionScreen", "VoiceSettingsScreen",
                               "SystemStatusScreen", "SystemStatusPolicy", "AppUpdateScreen", "RecordMigrationScreen",
