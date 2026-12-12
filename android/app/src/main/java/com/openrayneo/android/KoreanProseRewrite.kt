@@ -197,7 +197,7 @@ internal object KoreanProseRewrite {
         // Restoration writes at exact raw offsets. Do not mix normalized
         // comparison spans with the original text when their forms differ.
         if (comparisonText(source) != source || comparisonText(edited) != edited) return fallback
-        if (!DraftRewriteFacts.preserves(source, edited) ||
+        if (!DraftRewriteFacts.preserves(source, edited, strictOccurrences = true) ||
             !KoreanRewriteFootnotes.preserves(source, edited) ||
             !KoreanRewriteQuantity.preserves(source, edited)) return fallback
         val modalityLoss = modalityVerdict(source, edited) == Verdict.REJECT
@@ -217,7 +217,7 @@ internal object KoreanProseRewrite {
         if (source.isBlank() || edited.isBlank() || source.length > 2000 || edited.length > 6000)
             return Verdict.REJECT
         if (source.trim() == edited.trim()) return Verdict.ACCEPT
-        if (!DraftRewriteFacts.preserves(source, edited)) return Verdict.REJECT
+        if (!DraftRewriteFacts.preserves(source, edited, strictOccurrences = true)) return Verdict.REJECT
         if (!KoreanRewriteFootnotes.preserves(source, edited)) return Verdict.REJECT
         if (!KoreanRewriteQuantity.preserves(source, edited)) return Verdict.REJECT
         val structure = KoreanRewriteStructure.assess(source, edited)

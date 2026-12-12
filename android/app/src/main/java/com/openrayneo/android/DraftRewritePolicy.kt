@@ -26,14 +26,15 @@ internal object DraftRewriteFacts {
 
     private data class Tokens(val links: Set<String>, val emails: Set<String>, val numbers: List<String>)
 
-    private fun tokens(text: String): Tokens {
+    private fun tokens(text: String, strictOccurrences: Boolean): Tokens {
         val urls = links.findAll(text).map { it.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '}', '。', '，') }.toSet()
         val withoutUrls = links.replace(text, " ")
         val addresses = emails.findAll(withoutUrls).map { it.value }.toSet()
         val plain = emails.replace(withoutUrls, " ")
-        val quantities = numbers.findAll(plain).map { it.value.replace(Regex("\\s+"), "") }.distinct().toList()
-        return Tokens(urls, addresses, quantities)
+        val quantities = numbers.findAll(plain).map { it.value.replace(Regex("\\s+"), "") }.toList()
+        return Tokens(urls, addresses, if (strictOccurrences) quantities else quantities.distinct())
     }
 
-    fun preserves(source: String, edited: String): Boolean = tokens(source) == tokens(edited)
+    fun preserves(source: String, edited: String, strictOccurrences: Boolean = false): Boolean =
+        tokens(source, strictOccurrences) == tokens(edited, strictOccurrences)
 }

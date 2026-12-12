@@ -35,7 +35,7 @@ internal object KoreanRewriteQuantity {
     private val unit = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*)\s*(킬로미터|키로미터|센티미터|밀리미터|킬로그램|키로그램|밀리그램|밀리리터|미터|그램|리터|인치|피트|마일|톤|km²|km2|cm²|cm2|mm²|mm2|m²|m2|㎡|m³|m3|㎥|cm³|cm3|mm³|mm3|km|cm|mm|kg|mg|mL|ml|kWh|kW|MPa|kPa|Pa|dB|Hz|°C|℃|m|g|L|t)(?![A-Za-z0-9])""")
     private fun tokens(pattern: Regex, text: String) = pattern.findAll(text).map {
         it.groupValues[1] to it.groupValues[2]
-    }.distinct().toList()
+    }.toList()
     fun preserves(source: String, edited: String): Boolean =
         tokens(magnitude, source) == tokens(magnitude, edited) &&
             tokens(unit, source) == tokens(unit, edited)
