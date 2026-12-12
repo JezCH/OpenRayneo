@@ -317,3 +317,16 @@ ASR、录音和转送共享一个独占会话，任一 stop 均会结束该会�
 保存独立于ASR确认游标，不发额外眼镜命令、不改变唤醒或回复。异常／写入失败给出该轮incomplete及原因，上一完整latest保留；比较前核对目标captureID和时间，使用对应文件。App重开后仍可读取保存的latest。原始`native/audio`继续作为单消费者确认流使用，已从流清掉的历史声音应从latest文件取得；未落盘的旧轮次无法补回。
 
 录音控制 type2 的 rc1/2 和 ASR type5 来自官方 SDK 实现；新接入仍需当前固件真机音频验证。Mac 默认收到唤醒只打开窗口，自动接听必须由用户在 AI 页启用。Beta 不代理雷鸟官方网络请求。`POST /v1/assistant/native/reply` 接受当前 `wakeID`、非空 `text`、可选 `query`，以固定 workflow/chat/chat 载荷写入原生助手页并发送完成通知；如仍在本轮收音，会先停止收音。此通道及其下一轮衔接仍待当前设备实时验收。
+
+
+## Android 외부 Agent 업무 조회 및 수동 개입 (EDITH)
+
+Android의 기존 로컬 Agent API를 명시적으로 연결한 환경에서만 사용한다. 새 Bridge, LAN 포트, 터널, 자동 실행/폴링을 만들지 않는다. 데스크톱 Mac API가 동일한 Android 경로를 지원한다고 가정하지 않는다.
+
+```sh
+uv run python .agents/skills/openrayneo-api/scripts/request.py GET /v1/harness/requests --timeout 5 | uv run python .agents/skills/openrayneo-api/scripts/relay_work.py
+```
+
+기존 GET의 JSON을 1 MiB 이내에서 검증하고 업무 request ID, 보고된 session ID, 생성 시각과 상태만 표시한다. 일반 힌트/분류, 과거 보충, 종료된 업무는 제외한다. 입력·기억·응답·record ID는 복사하지 않는다. 식별자도 개인 메타데이터이므로 로컬에서만 사용한다. queued는 수신 미확인, running_unbound는 세션 연결 미확인(직접 모델일 수도 있음), running_bound는 전화기에 저장된 세션 연결 보고, unknown은 결과 미확인이다. 목록은 현재 보유한 행만 포함하며 전체 영수증/PC 업무/실시간 원격 turn을 보증하지 않는다. 실패·형식 오류는 0건으로 표시하지 않는다.
+
+실행 중 방향을 바꾸려면 running_bound의 정확한 request ID 및 session ID를 기존 GET /v1/harness/requests/{id}로 재확인한 뒤 DSH에서 해당 세션의 현재 turn을 직접 확인하고, 사용자가 기존 DSH UI로 수정 지시를 입력한다. 이 도구는 steer/cancel/POST를 호출하지 않는다. 작업 종료 경쟁, 추가 지시 접수와 실제 반영·외부 효과는 별도 확인. unknown 업무는 재실행하지 않는다. SDK [실제 계약](https://github.com/deepseek-ai/deepseek-harness/blob/bb6cdc38265d7e445b9ae6e18ff025cc918a9b87/packages/api/session-controller/src/types.ts)에서 queue/steer와 accepted receipt 구분을 확인했으나 실제 설치된 SDK/사용자 계정에서의 제어는 미검증이다.
