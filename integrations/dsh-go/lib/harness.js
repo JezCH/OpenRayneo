@@ -55,11 +55,17 @@ export function startHarness(ctx, config, api, lifetime, opening) {
   })
 
   // Terminal updates may be retried only after readback. Never replay a model prompt.
-  async function settle(id, body) {
+  async function settle(id, body, allowUnknownCompletion = false) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const state = await api(`/v1/harness/requests/${id}`, {timeoutMs: 3_000, cleanup: true})
-        if (state.state !== 'running') return
+        // A durable claim may become unknown after the phone stops waiting or restarts.
+        // Its already observed, owned completion can still settle that same task; never
+        // infer a failure or re-dispatch work from an unknown readback.
+        const lateCompletion = allowUnknownCompletion && body.state === 'completed' &&
+          state.state === 'unknown' && state.id === id &&
+          (!state.sessionId || state.sessionId === body.sessionId)
+        if (state.state !== 'running' && !lateCompletion) return
         await api(`/v1/harness/requests/${id}`, {body, timeoutMs: 3_000, cleanup: true})
         return
       } catch (error) {
@@ -207,7 +213,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       // Do not relay mixed content to the phone/glasses or retry any effects already executed.
       if (result.sharedTurns.has(result.ownedTurn))
         throw new Error('DSH 수동 입력과 같은 응답에 섞여 원래 요청의 결과를 확인할 수 없습니다. DSH에서 확인하세요. 이미 실행된 작업은 유지됩니다.')
-      await settle(request.id, {state: 'completed', sessionId, answer: result.answer})
+      await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
     } catch (error) {
       cancel()
       agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
