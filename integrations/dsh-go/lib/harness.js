@@ -203,6 +203,10 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       monitorController.abort(); await watching
       if (result.reason !== 'completed') throw new Error(`DSH 작업 종료: ${result.reason || '결과 미확인'}. DSH에서 확인하세요`)
+      // A turn shared with another user message cannot prove which request its answer belongs to.
+      // Do not relay mixed content to the phone/glasses or retry any effects already executed.
+      if (result.sharedTurns.has(result.ownedTurn))
+        throw new Error('DSH 수동 입력과 같은 응답에 섞여 원래 요청의 결과를 확인할 수 없습니다. DSH에서 확인하세요. 이미 실행된 작업은 유지됩니다.')
       await settle(request.id, {state: 'completed', sessionId, answer: result.answer})
     } catch (error) {
       cancel()
