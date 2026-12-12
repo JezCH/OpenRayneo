@@ -186,11 +186,13 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (agent) await abortable(agent.whenIdle(), signal)
       result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set()}
       results.set(sessionId, result)
-      // Progress is nonessential: a transient failure must not discard a claimed task.
-      try {
-        await api(`/v1/harness/requests/${request.id}`, {body: {state: 'running', sessionId,
-          message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
-      } catch (error) { if (!error.transient) throw error }
+      // The phone owns the execution grant. A progress POST is also the last
+      // pre-dispatch acknowledgement: UNKNOWN or a lost ACK is not permission.
+      const grant = await api(`/v1/harness/requests/${request.id}`, {body: {state: 'running', sessionId,
+        message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
+      signal.throwIfAborted()
+      if (grant.id !== request.id || grant.state !== 'running' || grant.sessionId !== sessionId)
+        throw new Error('OpenRayneo가 이번 업무의 실행 상태를 확인하지 못했습니다. 업무를 전달하지 않았습니다.')
       const deliveryNow = Date.now()
       const queueDelaySeconds = request.createdAt > 0 ? Math.max(0, Math.floor((deliveryNow - request.createdAt) / 1000)) : null
       // Only mention queueing when it is long enough to change the meaning of "now" in the context.
