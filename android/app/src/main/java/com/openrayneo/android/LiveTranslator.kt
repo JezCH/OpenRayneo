@@ -473,6 +473,12 @@ internal class LiveTranslator(
             translation.cancel()
             offline.cancel()
             conversationTranslationId?.let(mediaTranslation::discardPending)
+            // Auto Korean uses a separate translation session on the same
+            // microphone page. Pause retires its pending work too, without
+            // releasing the prepared model or the accepted peer SID.
+            autoKoreanSession?.let(mediaTranslation::discardPending)
+            autoKoreanPartial = false
+            autoDraftShownFor = 0L
             nativePendingFinal = null
             sourceFinal = false; sourceLine = ""; targetLine = ""
             resetAutoDraft()
@@ -788,8 +794,12 @@ internal class LiveTranslator(
                 changed()
                 return
             }
+            val pauseEpoch = nativePauseEpoch
             val accepted = mediaTranslation.submitAuto(autoId, language, text, mediaSessionId != null) { result ->
-                if (token != generation || !active || autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial || autoDraftShownFor > sequence) return@submitAuto
+                // The same autoKoreanSession survives peer pause/resume.
+                // Session ID alone cannot authorize an old in-flight final.
+                if (token != generation || !active || nativeAudioPaused || pauseEpoch != nativePauseEpoch ||
+                    autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial || autoDraftShownFor > sequence) return@submitAuto
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence
