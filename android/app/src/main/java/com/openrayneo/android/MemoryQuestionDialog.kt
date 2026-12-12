@@ -115,8 +115,8 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(hit.excerpt, style = MaterialTheme.typography.bodyLarge)
                         if (hit.clipped) Note("원문 일부 · 전체 발화가 아닙니다.")
-                        Note(if (hit.personLink != null) "같은 화자 ID로 연결된 후보 · 인물과 내용은 원문으로 확인하세요"
-                            else if (hit.topicLink != null) "같은 주제에 연결된 후보 · 내용의 관련성은 원문으로 확인하세요"
+                        Note(if (hit.personLink != null) "같은 화자 ID · " + (if (hit.score > 0) "검색어 일치" else "연결만 일치") + " · 인물과 내용은 원문 확인"
+                            else if (hit.topicLink != null) "같은 주제 · " + (if (hit.score > 0) "검색어 일치" else "연결만 일치") + " · 내용은 원문 확인"
                             else if (topicExpanded) "기준 기록" else "관련 후보 · 선택하기 전에 원문을 확인하세요")
                         Note(if (hit.source.incomplete || hit.source.mixed || !hit.source.stable) "전사 또는 화자 정보가 불확실할 수 있음" else "원본 전사 · 사실 여부는 별도 확인")
                     }

@@ -117,6 +117,8 @@ internal object MemoryReferenceSearch {
                 source.identityBasis !in setOf("unknown", "mixed", "channel1_default_self")) row.put("personId", source.personId)
             if (hit.topicLink != null) row.put("retrievalBasis", "user_linked_topic")
             if (hit.personLink != null) row.put("retrievalBasis", "recorded_speaker_attribution")
+            if (hit.topicLink != null || hit.personLink != null)
+                row.put("queryEvidence", if (hit.score > 0) "lexical_match" else "relation_only")
             // The DSH adapter bounds tool results to 8 KiB. Leave room for outer fields.
             if (items.toString().toByteArray(Charsets.UTF_8).size + row.toString().toByteArray(Charsets.UTF_8).size > 6800) {
                 more = true

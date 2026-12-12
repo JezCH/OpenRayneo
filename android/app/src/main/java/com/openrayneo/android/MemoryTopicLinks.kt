@@ -12,36 +12,36 @@ internal object MemoryTopicLinks {
         source == hit.source && hit.excerpt.isNotBlank() && hit.excerpt.length <= MemoryReferencePolicy.MAX_TEXT &&
             source.text.contains(hit.excerpt)
 
-    private val order = compareByDescending<MemoryReferencePolicy.Source> { it.start }
-        .thenBy { it.recordId }.thenBy { it.segmentId }
+    /** Preserve the explicit relationship and time filters; rank actual quote evidence first.
+     * Unmatched but connected records remain optional, lower-priority candidates. */
+    private fun linked(anchor: MemoryReferencePolicy.Hit, query: String, now: Long,
+                       sources: Sequence<MemoryReferencePolicy.Source>): MemoryReferencePolicy.Result {
+        require(query.isNotBlank() && query.length <= 160)
+        val window = MemoryTimeScope.resolve(query, now)
+        require(window != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 다시 확인하세요" }
+        var anchorCurrent = false
+        val candidates = sources.filter { source ->
+            if (!eligible(source) || source.end > now ||
+                (window != null && !window.contains(source.start, source.end))) false
+            else if (source.recordId == anchor.source.recordId) {
+                if (quoteMatches(anchor, source)) anchorCurrent = true
+                false
+            } else true
+        }
+        val result = AutomaticMemoryPolicy.related(window?.query ?: query, MemoryReferencePolicy.MAX_RESULTS - 1,
+            candidates, linkedRecords = true)
+        check(anchorCurrent) { "기준 기록 또는 연결이 변경되었습니다. 다시 검색하세요" }
+        return result
+    }
 
     /** Anchor plus at most five other records. A shared topic is not semantic entailment. */
     fun expand(anchor: MemoryReferencePolicy.Hit, topic: TopicPolicy.Topic, query: String, now: Long,
                sources: Sequence<MemoryReferencePolicy.Source>): MemoryReferencePolicy.Result {
         require(anchor.topicLink == null && anchor.personLink == null && anchor.source.recordId in topic.recordIds)
-        require(query.isNotBlank() && query.length <= 160)
-        val window = MemoryTimeScope.resolve(query, now)
-        require(window != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 다시 확인하세요" }
-        var anchorCurrent = false
-        val bestByRecord = mutableMapOf<String, MemoryReferencePolicy.Source>()
-        for (source in sources) {
-            if (source.recordId !in topic.recordIds || !eligible(source) ||
-                (window != null && !window.contains(source.start, source.end))) continue
-            if (source.recordId == anchor.source.recordId) {
-                if (quoteMatches(anchor, source)) anchorCurrent = true
-                continue
-            }
-            val previous = bestByRecord[source.recordId]
-            if (previous == null || order.compare(source, previous) < 0) bestByRecord[source.recordId] = source
-        }
-        check(anchorCurrent) { "기준 기록이 변경되었거나 연결할 수 없습니다. 다시 검색하세요" }
+        val related = linked(anchor, query, now, sources.filter { it.recordId in topic.recordIds })
         val link = MemoryReferencePolicy.TopicLink(topic.id, anchor.source.recordId,
             anchor.source.recordRevision, anchor.source.segmentId)
-        val limit = MemoryReferencePolicy.MAX_RESULTS - 1
-        val related = bestByRecord.values.sortedWith(order).take(limit).map {
-            MemoryReferencePolicy.excerpt(it, 0, 0).copy(topicLink = link)
-        }
-        return MemoryReferencePolicy.Result(listOf(anchor) + related, bestByRecord.size > limit)
+        return MemoryReferencePolicy.Result(listOf(anchor) + related.hits.map { it.copy(topicLink = link) }, related.more)
     }
 
     /** Both ends must still be eligible in the *current topic-scoped* source snapshot. */
@@ -71,41 +71,11 @@ internal object MemoryTopicLinks {
         require(anchor.topicLink == null && anchor.personLink == null && personEligible(anchor.source))
         val personId = checkNotNull(anchor.source.personId)
         val personRevision = checkNotNull(people[personId]) { "현재 등록된 인물 연결이 없습니다" }
-        require(personRevision > 0 && query.isNotBlank() && query.length <= 160)
-        val window = MemoryTimeScope.resolve(query, now)
-        require(window != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 다시 확인하세요" }
-        val limit = MemoryReferencePolicy.MAX_RESULTS - 1
-        val best = mutableMapOf<String, MemoryReferencePolicy.Source>()
-        var anchorCurrent = false
-        var more = false
-        for (source in sources) {
-            if (!personEligible(source) || source.personId != personId || source.end > now ||
-                (window != null && !window.contains(source.start, source.end))) continue
-            if (source.recordId == anchor.source.recordId) {
-                if (quoteMatches(anchor, source)) anchorCurrent = true
-                continue
-            }
-            val previous = best[source.recordId]
-            if (previous != null) {
-                if (order.compare(source, previous) < 0) best[source.recordId] = source
-                continue
-            }
-            if (best.size < limit) best[source.recordId] = source
-            else {
-                more = true
-                val worst = best.values.maxWithOrNull(order) ?: error("empty candidate set")
-                if (order.compare(source, worst) < 0) {
-                    best.remove(worst.recordId)
-                    best[source.recordId] = source
-                }
-            }
-        }
-        check(anchorCurrent) { "기준 기록의 화자 연결이 변경되었습니다. 다시 검색하세요" }
+        require(personRevision > 0)
+        val related = linked(anchor, query, now, sources.filter { personEligible(it) && it.personId == personId })
         val link = MemoryReferencePolicy.PersonLink(personId, personRevision, anchor.source.recordId,
             anchor.source.recordRevision, anchor.source.segmentId)
-        return MemoryReferencePolicy.Result(listOf(anchor) + best.values.sortedWith(order).map {
-            MemoryReferencePolicy.excerpt(it, 0, 0).copy(personLink = link)
-        }, more)
+        return MemoryReferencePolicy.Result(listOf(anchor) + related.hits.map { it.copy(personLink = link) }, related.more)
     }
 
     fun currentPerson(hit: MemoryReferencePolicy.Hit, topicId: String?,
