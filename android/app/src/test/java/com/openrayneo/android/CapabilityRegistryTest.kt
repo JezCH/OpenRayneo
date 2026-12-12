@@ -19,7 +19,7 @@ class CapabilityRegistryTest {
 
     @Test fun bundledSheetParsesAndIsVersioned() {
         assertEquals(3, registry.schema)
-        assertEquals("2026-12-04", registry.updatedAt)
+        assertEquals("2026-12-12", registry.updatedAt)
     }
 
     @Test fun everyFreeBucketIsDescribedPerScopeWithItsOwnReset() {
