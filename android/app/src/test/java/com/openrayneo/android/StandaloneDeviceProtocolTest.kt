@@ -544,6 +544,63 @@ class StandaloneDeviceProtocolTest {
         assertTrue(checkNotNull(generic.session).content.final)
     }
 
+    @Test fun playbackPartialReplacementCannotStarveWritesAndStillHonorsSessionFence() {
+        val subtitle = NativeSubtitleStart.phone("ko-KR")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
+            receivesGlassesAudio = false, nativeSubtitle = subtitle)
+        data class Queued(val type: Int, val text: String, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = ArrayDeque<Queued>()
+        val scheduled = mutableListOf<Runnable>()
+        val display = GlassesDisplay({ bytes, claim, done ->
+            val frame = ProtocolCodec.StreamDecoder().append(bytes).single()
+            val message = ProtocolCodec.message(frame.payload)
+            val body = org.json.JSONObject(checkNotNull(message.json))
+            writes.addLast(Queued(message.type, body.optJSONObject("content")?.optString("source_transcript").orEmpty(), claim, done))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {}, { _, _ -> }, { _, _ -> }, {})
+        display.start(page)
+        val start = writes.removeFirst()
+        assertEquals(1, start.type)
+        assertTrue(start.claim())
+        start.done(Result.success(Unit))
+        val reply = """{"sid":"${subtitle.sid}","code":1}"""
+        display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 2, reply)).single(), "SPP")
+        scheduled.toList().forEach { it.run() }
+        assertTrue(writes.isEmpty())
+        fun offer(text: String, final: Boolean = false) =
+            display.update(page.id, PageContent("media", text, final = final))
+        fun rejected(write: Queued) {
+            assertFalse(write.claim())
+            write.done(Result.failure(IllegalStateException("not submitted")))
+        }
+        fun accepted(write: Queued, text: String) {
+            assertEquals(5, write.type)
+            assertEquals(text, write.text)
+            assertTrue(write.claim())
+            write.done(Result.success(Unit))
+        }
+        offer("one")
+        val one = writes.removeFirst()
+        offer("two")
+        rejected(one)
+        val two = writes.removeFirst()
+        offer("three")
+        accepted(two, "two") // continuous updates cannot cancel the replacement too
+        val three = writes.removeFirst()
+        offer("four")
+        rejected(three) // successful progress renews one replacement opportunity
+        val four = writes.removeFirst()
+        offer("five", final = true)
+        accepted(four, "four")
+        val five = writes.removeFirst()
+        offer("six")
+        accepted(five, "five") // finals are not replaceable
+        val six = writes.removeFirst()
+        display.reset()
+        assertFalse(six.claim()) // never override session ownership
+        six.done(Result.failure(IllegalStateException("retired")))
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun acceptedPlaybackReasonThreeIsPeerInterruptionNotLocalCaptureFailure() {
         val subtitle = NativeSubtitleStart.phone("ko-KR")
         val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),
