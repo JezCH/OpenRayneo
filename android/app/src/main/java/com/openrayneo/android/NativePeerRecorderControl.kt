@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+/** Stock recorder business responses, separate from transport ACKs.
+ * Unknown codes, malformed identifiers and action2 replies are not requests. */
+internal object NativePeerRecorderControl {
+    fun validUuid(uuid: String) = uuid.matches(Regex("[A-Za-z0-9-]{1,80}"))
+    fun validSid(sid: String) = sid.matches(Regex("[0-9]{1,20}"))
+
+    data class Request(val type: Int, val uuid: String?, val sid: String?, val mode: Int?, val code: Int?) {
+        fun owns(activeUuid: String, knownOccupied: Boolean): Boolean =
+            uuid == activeUuid || (uuid == null && type == 4 && knownOccupied)
+
+        fun response(activeUuid: String): Map<String, Any> = buildMap {
+            put("action", 2)
+            if (type != 4) put("uuid", activeUuid)
+            when (type) {
+                1 -> {
+                    put("type", 1); put("mode", checkNotNull(mode)); put("code", 1)
+                    sid?.let { put("sid", it) }
+                }
+                4, 8 -> put("code", code ?: 1)
+                9 -> Unit
+                10 -> put("mode", checkNotNull(mode))
+                else -> error("unsupported recorder request")
+            }
+        }
+    }
+
+    fun parse(type: Int, action: Any?, uuid: Any?, sid: Any?, mode: Any?, code: Any?, startType: Any?): Request? {
+        if (action != 1 || type !in setOf(1, 4, 8, 9, 10)) return null
+        val id = if (uuid == null || uuid == "") null else
+            (uuid as? String)?.takeIf(::validUuid) ?: return null
+        if (id == null && type != 4) return null
+        val session = if (sid == null || sid == "") null else
+            (sid as? String)?.takeIf(::validSid) ?: return null
+        val micMode = if (mode == null) null else (mode as? Int)?.takeIf { it in 1..2 } ?: return null
+        val result = if (code == null) null else code as? Int ?: return null
+        if (type == 1 && (micMode == null || (startType != null && startType != 1) || result !in setOf(null, 1))) return null
+        if (type == 4 && result !in setOf(null, 1, 2)) return null
+        if (type == 8 && result !in setOf(null, 1)) return null
+        if (type == 10 && micMode == null) return null
+        if (type in setOf(9, 10) && result !in setOf(null, 1)) return null
+        return Request(type, id, session, micMode, result)
+    }
+}

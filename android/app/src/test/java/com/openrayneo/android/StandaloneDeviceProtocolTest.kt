@@ -145,8 +145,9 @@ class StandaloneDeviceProtocolTest {
         assertFalse(reply.allWritten)
         for (type in listOf(2, 9, 32)) assertFalse(reply.written(type, true))
         assertFalse(reply.allWritten)
-        assertTrue(reply.written(12, true))
+        assertFalse(reply.written(12, true)) // premature same-SID signal was not latched
         assertTrue(reply.allWritten)
+        assertTrue(reply.peerCompleted("wake1"))
         assertFalse(reply.peerCompleted("wake1"))
         assertFalse(reply.written(12, true))
         val legacy = NativeReplyCompletion("wake-2")
@@ -216,6 +217,54 @@ class StandaloneDeviceProtocolTest {
         assertTrue(transport.ownsCurrentNativeCapture())
         assertEquals(current, transport.wakeId)
     }
+    @Test fun stockSharedCaptionWakeDoesNotReplaceOrdinaryAssistantOrMatchingHeldMenu() {
+        fun request(code: Int, mode: Int) = StockAssistantWake.decode(
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 1,
+                """{"rc":$code,"mode":$mode}""")).single().decodedMessage)!!
+        for (code in 1..6) {
+            assertTrue(request(code, 2).admitsExistingAssistant)
+            assertFalse(request(code, 2).preservesHeldMenu(0x13))
+        }
+        assertFalse(request(7, 2).admitsExistingAssistant)
+        assertTrue(request(7, 2).preservesHeldMenu(0x13))
+        assertFalse(request(7, 2).preservesHeldMenu(0x17))
+        assertFalse(request(7, 2).preservesHeldMenu(null))
+        for (mode in listOf(0, 1, 3, 99)) assertFalse(request(7, mode).preservesHeldMenu(0x13))
+        assertFalse(request(8, 2).admitsExistingAssistant)
+    }
+
+    @Test fun nativeTypeThreeUsesBinaryWithoutJsonButStillRequiresCurrentCapture() {
+        var wakes = 0
+        val packets = mutableListOf<ByteArray>()
+        val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            { wakes++ }, {}, {}, { packets.add(it) }, {}, { fail(it) })
+        fun peer(type: Int, json: String, bytes: ByteArray? = null) {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, json, bytes)).single())
+        }
+        val packet = byteArrayOf(1, 2, 3)
+        peer(3, "", packet)
+        assertTrue(packets.isEmpty())
+        peer(1, """{"rc":1}""")
+        val id = checkNotNull(transport.wakeId)
+        transport.start(ConversationSource.NATIVE)
+        peer(1, """{"rc":7,"mode":2}""")
+        assertEquals(1, wakes)
+        assertEquals(id, transport.wakeId)
+        peer(3, "", packet)
+        peer(3, "{}", packet)
+        peer(3, "opaque metadata", packet)
+        peer(3, "", byteArrayOf())
+        assertEquals(3, packets.size)
+        packets.forEach { assertArrayEquals(packet, it) }
+        transport.asr("finished", id)
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+        peer(8, "{}")
+        peer(3, "", packet)
+        assertEquals(3, packets.size)
+    }
+
     @Test fun nativeTransportReplayOldExitThenNewWakeBeforeCaptureStop() {
         val writes = mutableListOf<Pair<Int, Int>>()
         var exits = 0
@@ -277,10 +326,13 @@ class StandaloneDeviceProtocolTest {
         take(2).done(Result.success(Unit))
         take(9).done(Result.success(Unit))
         assertTrue(transport.reply("answer", "question", wake))
+        assertEquals(1, writes.size)
         take(2).done(Result.success(Unit))
+        assertEquals(1, writes.size)
         take(9).done(Result.success(Unit))
         val payload = take(32) // serial writer starts answer; callback not yet posted
-        peer(11)
+        assertTrue(writes.isEmpty()) // finish is not yet admitted
+        peer(11, "") // real empty protobuf message field, not a JSON object
         assertEquals(1, wakes)
         payload.done(Result.success(Unit))
         assertEquals(1, wakes)
@@ -291,6 +343,170 @@ class StandaloneDeviceProtocolTest {
         assertEquals(2, wakes)
         assertTrue(writes.isEmpty())
     }
+    @Test fun nativeCompletionAcceptsOnlyAbsentOrValidOptionalSidAfterAnswerAdmission() {
+        val valid = listOf<String?>(null, "", "{}", """{"sid":""}""")
+        val invalid = listOf("opaque", " ", """{"sid":null}""", """{"sid":7}""",
+            """{"sid":true}""", """{"sid":" "}""", """{"sid":"old"}""")
+        for (legacy in valid + listOf("exact")) {
+            var wakes = 0
+            val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+                { wakes++ }, {}, {}, {}, {}, { fail(it) })
+            fun peer(json: String?) {
+                val bytes = if (json == null) ProtocolCodec.frame(0x0d, 1, byteArrayOf(8, 1, 16, 11))
+                    else ProtocolCodec.display(0x0d, 1, 11, json)
+                transport.receive(ProtocolCodec.StreamDecoder().append(bytes).single())
+            }
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+            val wake = checkNotNull(transport.wakeId)
+            val exact = org.json.JSONObject().put("sid", wake.replace("-", "").lowercase()).toString()
+            peer(exact)
+            assertEquals(1, wakes)
+            assertTrue(transport.reply("answer", "question", wake))
+            invalid.forEach { peer(it); assertEquals(1, wakes) }
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+            peer(if (legacy == "exact") exact else legacy)
+            assertEquals(2, wakes)
+        }
+    }
+
+    @Test fun stockPrompterAudioDoesNotRequireJsonOrAuthorizeAnUnownedDocument() {
+        val owned = TeleprompterState(active = "script-a", smartFollow = true)
+        val packet = byteArrayOf(1, 2, 3)
+        fun frame(json: String, data: ByteArray = packet) = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x14, 1, 9, json, data)).single()
+        val absent = ProtocolCodec.StreamDecoder().append(ProtocolCodec.frame(0x14, 1,
+            WireFields.integer(1, 1) + WireFields.integer(2, 9) + WireFields.bytes(4, packet))).single()
+        val valid = listOf(absent, frame(""), frame("{}"), frame("""{"did":""}"""), frame("""{"did":"script-a"}"""))
+        val invalid = listOf(frame("opaque"), frame(" "), frame("""{"did":"script-b"}"""),
+            frame("""{"did":null}"""), frame("""{"did":5}"""), frame("""{"did":true}"""))
+        val inactive = listOf(owned.copy(active = null), owned.copy(smartFollow = false),
+            owned.copy(paused = true), owned.copy(busy = true))
+        for (f in valid) {
+            assertTrue(TeleprompterAudioIngress.hasAudio(f))
+            assertTrue(TeleprompterAudioIngress.owns(f, owned, true))
+            assertFalse(TeleprompterAudioIngress.owns(f, owned, false))
+            inactive.forEach { assertFalse(TeleprompterAudioIngress.owns(f, it, true)) }
+        }
+        invalid.forEach {
+            assertTrue(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        val empty = frame("", byteArrayOf())
+        val ack = frame("").copy(acknowledgement = true)
+        listOf(empty, ack, frame("").copy(protocol = 0x13)).forEach {
+            assertFalse(TeleprompterAudioIngress.hasAudio(it))
+            assertFalse(TeleprompterAudioIngress.owns(it, owned, true))
+        }
+        // The unowned audio activity must still reach the existing HUD-yield
+        // boundary, even if metadata is empty or not valid JSON.
+        val external = mutableListOf<String>()
+        val display = GlassesDisplay({ _, _, _ -> fail("unexpected write") },
+            { _, _ -> }, {}, {}, { _, _ -> }, { _, _ -> }, { external.add(it) })
+        (valid + invalid).forEach { display.receive(it, "SPP") }
+        assertEquals(valid.size + invalid.size, external.size)
+        display.receive(empty, "SPP")
+        display.receive(ack, "SPP")
+        assertEquals(valid.size + invalid.size, external.size)
+    }
+
+    @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = java.util.ArrayDeque<Pending>()
+        val scheduled = mutableListOf<Runnable>()
+        val signals = mutableListOf<PageSignal>()
+        val subtitle = NativeSubtitleStart("pause-sid", "classic", "ko-KR", "", "ahead")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeSubtitle = subtitle)
+        val display = GlassesDisplay({ bytes, claim, done ->
+            writes.addLast(Pending(ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage.type, claim, done))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {},
+            { _, signal -> signals.add(signal) }, { _, _ -> }, { fail(it) })
+        display.mayResumeNativeAudio = { it == page.id }
+        fun control(reason: Int) = display.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x13, 1, 3, """{"sid":"pause-sid","reason_code":$reason}""")).single(), "SPP")
+        fun settle() { val tasks = scheduled.toList(); scheduled.clear(); tasks.forEach { it.run() } }
+        display.start(page)
+        val start = writes.removeFirst()
+        assertEquals(2, start.type)
+        assertTrue(start.claim())
+        start.done(Result.success(Unit))
+        settle()
+        display.update(page.id, PageContent("caption", "before pause", final = false))
+        val prior = writes.removeFirst()
+        assertEquals(5, prior.type)
+        display.update(page.id, PageContent("caption", "queued before pause", final = true))
+        control(8)
+        assertTrue(signals.contains(PageSignal.NativePaused))
+        assertFalse(prior.claim())
+        display.update(page.id, PageContent("caption", "late paused text", final = true))
+        control(9)
+        assertTrue(signals.any { it is PageSignal.NativeResumed })
+        settle()
+        assertTrue(writes.isEmpty())
+        prior.done(Result.failure(IllegalStateException("superseded")))
+        display.update(page.id, PageContent("caption", "new speech", final = true))
+        val fresh = writes.removeFirst()
+        assertEquals(5, fresh.type)
+        assertTrue(fresh.claim())
+        fresh.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
+    @Test fun nativeReplyTailWaitsForSuccessAndNeverCrossesWakeBoundary() {
+        data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        for (failedType in listOf(2, 9, 32, 12)) {
+            val writes = java.util.ArrayDeque<Pending>()
+            var wakes = 0
+            var failures = 0
+            val transport = GlassesVoiceTransport({ bytes, claim, done ->
+                val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+                writes.addLast(Pending(m.type, claim, done))
+            }, { wakes++ }, {}, {}, {}, {}, { failures++ })
+            fun peer(type: Int, json: String = "{}") {
+                transport.receive(ProtocolCodec.StreamDecoder().append(
+                    ProtocolCodec.display(0x0d, 1, type, json)).single())
+            }
+            peer(1, """{"rc":1}""")
+            val wake = checkNotNull(transport.wakeId)
+            assertTrue(transport.reply("answer", "question", wake))
+            for (type in listOf(2, 9, 32, 12)) {
+                assertEquals(1, writes.size)
+                val pending = writes.removeFirst()
+                assertEquals(type, pending.type)
+                assertTrue(pending.claim())
+                assertTrue(writes.isEmpty())
+                if (type == failedType) {
+                    pending.done(Result.failure(IllegalStateException("write failed")))
+                    peer(11)
+                    assertTrue(writes.isEmpty())
+                    assertEquals(1, failures)
+                    assertEquals(1, wakes)
+                    break
+                }
+                pending.done(Result.success(Unit))
+            }
+        }
+
+        val writes = java.util.ArrayDeque<Pending>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            val m = ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage
+            writes.addLast(Pending(m.type, claim, done))
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() = transport.receive(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        wake()
+        val old = checkNotNull(transport.wakeId)
+        assertTrue(transport.reply("old", "question", old))
+        val pending = writes.removeFirst()
+        assertTrue(pending.claim())
+        wake()
+        assertNotEquals(old, transport.wakeId)
+        pending.done(Result.success(Unit))
+        assertTrue(writes.isEmpty())
+    }
+
     @Test fun nativeHintPreservesPartialAndFinalAcrossCoordinatorAndWire() {
         val hint = NativeHintStart("native-hint-test", "auto", "", "ahead", mode = "classic")
         val initial = GlassesState(link = LinkState(LinkPhase.FULL))
@@ -463,6 +679,65 @@ class StandaloneDeviceProtocolTest {
                 assertEquals(accepted == false && ble && started && !ready,
                     ProtocolCodec.shouldRejectInitialPairing(accepted, ble, started, ready))
     }
+    @Test fun nativeOfflineInventoryNeverTreatsMissingItemsOrMismatchedCountAsEmpty() {
+        fun parse(json: String, type: Int = 12) = NativeOfflineRecordingList.parse(type, org.json.JSONObject(json))
+        assertNull(parse("""{"action":2,"total_items":0}"""))
+        assertNull(parse("""{"action":2,"total_items":1,"items":[]}"""))
+        assertNull(parse("""{"action":1,"items":[]}"""))
+        assertNull(parse("""{"action":"2","items":[]}"""))
+        assertNull(parse("""{"action":2,"items":[]}""", 5))
+        assertEquals(0, parse("""{"action":2,"total_items":0,"items":[]}""")?.reportedTotal)
+        val unknown = checkNotNull(parse("""{"items":[]}"""))
+        assertTrue(unknown.items.isEmpty())
+        assertNull(unknown.reportedTotal)
+        assertNull(parse("""{"items":[{"uuid":"a"},{"uuid":"a"}]}"""))
+        assertNull(parse("""{"items":[{"uuid":7}]}"""))
+        assertNull(parse("""{"items":[{"uuid":" "}]}"""))
+        assertNull(parse("""{"items":[null]}"""))
+        val list = checkNotNull(parse("""{"action":2,"total_items":5,"items":[{"uuid":"a","offlineSize":240},{"uuid":"b","offlineSize":"480"},{"uuid":"c","offlineSize":1.5},{"uuid":"d","offlineSize":0},{"uuid":"e"}]}"""))
+        assertEquals(5, list.reportedTotal)
+        assertEquals(listOf(240L, null, null, null, null), list.items.map { it.reportedBytes })
+        assertEquals(listOf("a", "b", "c", "d", "e"), list.items.map { it.uuid })
+    }
+
+    @Test fun recorderControlIsOnlyARefreshHintAndReportRequiresExactNumbers() {
+        for (type in listOf(1, 4, 8, 9)) {
+            for (action in listOf(1, 2)) {
+                assertTrue(NativeRecorderState.controlHint(type, action))
+                assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(type, action, 3))
+            }
+        }
+        for (action in listOf(null, "2", true, 1.5, 2.5, 0, 3)) {
+            assertFalse(NativeRecorderState.controlHint(1, action))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, action, 3))
+        }
+        for (type in listOf(3, 5, 6, 7, 10, 12, 14))
+            assertFalse(NativeRecorderState.controlHint(type, 2))
+        for (state in listOf(null, "3", true, 3.5, 4294967299L, -1, 4))
+            assertEquals(NativeRecorderState.UNKNOWN, NativeRecorderState.fromReport(5, 2, state))
+        assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.fromReport(5, 2, 1))
+        assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.fromReport(5, 2, 2))
+        assertEquals(NativeRecorderState.IDLE, NativeRecorderState.fromReport(5, 2, 3))
+    }
+
+    @Test fun recorderReadbackDemandCannotBeSettledByAnOlderControlRound() {
+        val demand = RecorderReadbackDemand()
+        assertFalse(demand.pending)
+        demand.hint()
+        val first = demand.revision
+        demand.hint()
+        demand.complete(first, true)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, false)
+        assertTrue(demand.pending)
+        demand.complete(demand.revision, true)
+        assertFalse(demand.pending)
+        demand.hint()
+        assertTrue(demand.pending)
+        demand.reset()
+        assertFalse(demand.pending)
+    }
+
     @Test fun nativeRecorderStateIsNotLifeLogOrSocketState() {
         assertEquals(NativeRecorderState.RECORDING, NativeRecorderState.from(1))
         assertEquals(NativeRecorderState.PAUSED, NativeRecorderState.from(2))

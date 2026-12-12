@@ -97,15 +97,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             if (current != generation) return@post
             try {
                 decodeChannels = channels
-                val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
-                    .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
-                    .putInt(48_000).putShort(0).put(0).array()
-                val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
-                    setByteBuffer("csd-0", ByteBuffer.wrap(header))
-                    setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
-                    setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
-                    setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
-                }
+                val format = glassesOpusFormat(channels)
                 val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
                 codec = decoder
                 decoder.configure(format, null, null, 0); decoder.start()
@@ -126,7 +118,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             lastPacketAt = now, maxPacketGapMs = if (state.lastPacketAt == 0L) 0L else
                 maxOf(state.maxPacketGapMs, now - state.lastPacketAt),
             packetRunStartedAt = if (state.lastPacketAt == 0L || now - state.lastPacketAt > 3_000L) now else state.packetRunStartedAt)
-        val duration = try { packetDurationUs(packet).also { require(it in 2500L..120000L) } } catch (_: Exception) {
+        val duration = try { opusPacketDurationUs(packet).also { require(it in 2500L..120000L) } } catch (_: Exception) {
             signalLoss(current, "잘못된 Opus 패킷 · 음성 누락 가능"); return
         }
         val reservation = budget
@@ -237,14 +229,34 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     }
     private fun release() { codec?.let { runCatching { it.stop() }; runCatching { it.release() } }; codec = null }
 
-    private fun packetDurationUs(packet: ByteArray): Long {
-        val toc = packet[0].toInt() and 255
-        val frameUs = when {
-            toc and 128 != 0 -> 2_500L shl ((toc ushr 3) and 3)
-            toc and 96 == 96 -> if (toc and 8 != 0) 20_000L else 10_000L
-            else -> (10_000L shl ((toc ushr 3) and 3)).coerceAtMost(60_000L)
-        }
-        val count = when (toc and 3) { 0 -> 1; 3 -> packet[1].toInt() and 63; else -> 2 }
-        return frameUs * count
+}
+
+internal fun glassesOpusFormat(channels: Int): MediaFormat {
+    require(channels in 1..2)
+    val header = ByteBuffer.allocate(19).order(ByteOrder.LITTLE_ENDIAN)
+        .put("OpusHead".toByteArray(Charsets.US_ASCII)).put(1).put(channels.toByte()).putShort(0)
+        .putInt(48_000).putShort(0).put(0).array()
+    return MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_OPUS, 48_000, channels).apply {
+        setByteBuffer("csd-0", ByteBuffer.wrap(header))
+        setByteBuffer("csd-1", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(0).apply { flip() })
+        setByteBuffer("csd-2", ByteBuffer.allocate(8).order(ByteOrder.nativeOrder()).putLong(80_000_000).apply { flip() })
+        setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
     }
+}
+
+/** RFC 6716 TOC duration shared by live and archive decoders. */
+internal fun opusPacketDurationUs(packet: ByteArray, offset: Int = 0, length: Int = packet.size - offset): Long {
+    require(offset >= 0 && length > 0 && offset <= packet.size - length)
+    val toc = packet[offset].toInt() and 255
+    val frameUs = when {
+        toc and 128 != 0 -> 2_500L shl ((toc ushr 3) and 3)
+        toc and 96 == 96 -> if (toc and 8 != 0) 20_000L else 10_000L
+        else -> (10_000L shl ((toc ushr 3) and 3)).coerceAtMost(60_000L)
+    }
+    val count = when (toc and 3) {
+        0 -> 1
+        3 -> { require(length >= 2); packet[offset + 1].toInt() and 63 }
+        else -> 2
+    }
+    return frameUs * count
 }

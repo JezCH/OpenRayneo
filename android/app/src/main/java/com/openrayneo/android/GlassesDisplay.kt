@@ -138,7 +138,8 @@ internal class GlassesDisplay(
 
     fun update(id: Long, content: PageContent) {
         val active = session ?: return
-        if (active.id != id || failed || closingNativePage) return
+        if (active.id != id || failed || closingNativePage ||
+            (nativePaused && active.nativeSubtitle != null && active.receivesGlassesAudio)) return
         validate(active.mode, content)
         // Identical state publications must not invalidate the same pending write.
         if (active.nativeSubtitle != null && content == lastOffered) return
@@ -153,10 +154,16 @@ internal class GlassesDisplay(
 
     fun receive(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol == 0x14) {
+            if (frame.acknowledgement) return
             val message = frame.decodedMessage
-            val json = message.json?.let(::JSONObject)
-            val activity = message.type == 9 && message.audio?.isNotEmpty() == true ||
-                (message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() && json?.optInt("code", 1) == 1)
+            // Audio activity is independent of optional document metadata.
+            // BridgeService filters already owned audio before reaching here.
+            val activity = if (message.type == 9) TeleprompterAudioIngress.hasAudio(frame)
+                else {
+                    val json = message.json?.let(::JSONObject)
+                    message.type in setOf(2, 3, 5, 8) && !json?.optString("did").isNullOrBlank() &&
+                        json?.optInt("code", 1) == 1
+                }
             if (activity) externalPage("안경 프롬프터 활동이 감지되어 표시를 양보함")
             return
         }
@@ -223,7 +230,8 @@ internal class GlassesDisplay(
                             writing = false
                             lastOffered = null // An invalidated queued write is not a delivered duplicate.
                             // Do not replay a saved final backlog after the peer resumes.
-                            pending.discardDeferredFinal()
+                            if (active.nativeSubtitle != null && active.receivesGlassesAudio) pending.clear()
+                            else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
                             settled = false
