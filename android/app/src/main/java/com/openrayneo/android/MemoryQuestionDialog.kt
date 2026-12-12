@@ -115,15 +115,18 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(hit.excerpt, style = MaterialTheme.typography.bodyLarge)
                         if (hit.clipped) Note("원문 일부 · 전체 발화가 아닙니다.")
-                        Note(if (hit.topicLink != null) "같은 주제에 연결된 후보 · 내용의 관련성은 원문으로 확인하세요"
+                        Note(if (hit.personLink != null) "같은 화자 ID로 연결된 후보 · 인물과 내용은 원문으로 확인하세요"
+                            else if (hit.topicLink != null) "같은 주제에 연결된 후보 · 내용의 관련성은 원문으로 확인하세요"
                             else if (topicExpanded) "기준 기록" else "관련 후보 · 선택하기 전에 원문을 확인하세요")
                         Note(if (hit.source.incomplete || hit.source.mixed || !hit.source.stable) "전사 또는 화자 정보가 불확실할 수 있음" else "원본 전사 · 사실 여부는 별도 확인")
                     }
                     HorizontalDivider()
                 }
-                if (topicExpanded && hits.none { it.topicLink != null }) Note("같은 주제에 연결된 다른 기록이 없습니다.")
-                if (!suggested && expansionTopic != null && anchor != null && anchor.topicLink == null &&
-                    anchor.source.stable && !anchor.source.mixed && !anchor.source.incomplete) {
+                if (topicExpanded && hits.none { it.topicLink != null || it.personLink != null })
+                    Note("연결된 다른 기록이 없습니다.")
+                if (!suggested && anchor != null && anchor.topicLink == null && anchor.personLink == null &&
+                    anchor.source.stable && !anchor.source.mixed && !anchor.source.incomplete &&
+                    (expansionTopic != null || MemoryTopicLinks.personEligible(anchor.source))) {
                     ToolOutlinedButton(onClick = {
                         busy = true; error = ""; consent = null
                         try {
@@ -133,10 +136,11 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                                     result = found; selected = setOf(0); topicExpanded = true
                                 }, { error = "연결 기록을 찾지 못했습니다. 기준 기록을 다시 검색하세요" })
                             }
-                        } catch (_: Exception) { busy = false; error = "주제 연결을 확인할 수 없습니다. 다시 검색하세요" }
+                        } catch (_: Exception) { busy = false; error = "기록 연결을 확인할 수 없습니다. 다시 검색하세요" }
                     }, enabled = !busy && !model.state.migration.busy && model.state.available,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("같은 주제의 다른 기록 찾기") }
-                    Note("기준 기록 1개를 유지하고, 기존 날짜 범위에서 검색어가 없는 연결 기록도 찾습니다. 새 후보는 직접 선택하세요.")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (expansionTopic == null) "같은 화자의 다른 기록 찾기" else "같은 주제의 다른 기록 찾기") }
+                    Note(if (expansionTopic == null) "기존 날짜 범위의 등록된 화자 연결만 찾습니다. 새 후보는 직접 선택하세요."
+                        else "기준 기록 1개를 유지하고, 기존 날짜 범위에서 검색어가 없는 연결 기록도 찾습니다. 새 후보는 직접 선택하세요.")
                 }
                 if (current?.more == true) Note(if (topicExpanded) "연결 기록이 더 있습니다. 날짜 범위를 좁혀 다시 검색하세요."
                     else "추가 결과가 있습니다. 검색어를 구체화하면 더 정확히 선택할 수 있습니다.")
