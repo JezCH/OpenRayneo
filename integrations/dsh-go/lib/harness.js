@@ -129,6 +129,10 @@ export function startHarness(ctx, config, api, lifetime, opening) {
 
     try {
       signal.throwIfAborted()
+      // Only the explicitly defined task route may enter the tool-capable session.
+      // Unknown or missing kinds must fail before model selection or dispatch.
+      if (request.kind !== 'route' && request.kind !== 'hint' && request.kind !== 'task')
+        throw new Error('지원하지 않는 AI 요청 유형입니다. 앱과 DSH 플러그인 버전을 확인하세요.')
       watching = monitor()
       if (request.input?.backfill === true) throw new Error('과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다. 기록 화면에서 직접 요청하세요.')
       if (request.kind === 'route' || request.kind === 'hint') {
