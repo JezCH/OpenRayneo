@@ -55,11 +55,17 @@ export function startHarness(ctx, config, api, lifetime, opening) {
   })
 
   // Terminal updates may be retried only after readback. Never replay a model prompt.
-  async function settle(id, body) {
+  async function settle(id, body, allowUnknownCompletion = false) {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const state = await api(`/v1/harness/requests/${id}`, {timeoutMs: 3_000, cleanup: true})
-        if (state.state !== 'running') return
+        // A durable claim may become unknown after the phone stops waiting or restarts.
+        // Its already observed, owned completion can still settle that same task; never
+        // infer a failure or re-dispatch work from an unknown readback.
+        const lateCompletion = allowUnknownCompletion && body.state === 'completed' &&
+          state.state === 'unknown' && state.id === id &&
+          (!state.sessionId || state.sessionId === body.sessionId)
+        if (state.state !== 'running' && !lateCompletion) return
         await api(`/v1/harness/requests/${id}`, {body, timeoutMs: 3_000, cleanup: true})
         return
       } catch (error) {
@@ -129,6 +135,10 @@ export function startHarness(ctx, config, api, lifetime, opening) {
 
     try {
       signal.throwIfAborted()
+      // Only the explicitly defined task route may enter the tool-capable session.
+      // Unknown or missing kinds must fail before model selection or dispatch.
+      if (request.kind !== 'route' && request.kind !== 'hint' && request.kind !== 'task')
+        throw new Error('지원하지 않는 AI 요청 유형입니다. 앱과 DSH 플러그인 버전을 확인하세요.')
       watching = monitor()
       if (request.input?.backfill === true) throw new Error('과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다. 기록 화면에서 직접 요청하세요.')
       if (request.kind === 'route' || request.kind === 'hint') {
@@ -176,11 +186,13 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (agent) await abortable(agent.whenIdle(), signal)
       result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set()}
       results.set(sessionId, result)
-      // Progress is nonessential: a transient failure must not discard a claimed task.
-      try {
-        await api(`/v1/harness/requests/${request.id}`, {body: {state: 'running', sessionId,
-          message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
-      } catch (error) { if (!error.transient) throw error }
+      // The phone owns the execution grant. A progress POST is also the last
+      // pre-dispatch acknowledgement: UNKNOWN or a lost ACK is not permission.
+      const grant = await api(`/v1/harness/requests/${request.id}`, {body: {state: 'running', sessionId,
+        message: 'DSH Go에서 처리 중. 휴대폰 조작과 승인은 DSH Go를 여세요'}, signal})
+      signal.throwIfAborted()
+      if (grant.id !== request.id || grant.state !== 'running' || grant.sessionId !== sessionId)
+        throw new Error('OpenRayneo가 이번 업무의 실행 상태를 확인하지 못했습니다. 업무를 전달하지 않았습니다.')
       const deliveryNow = Date.now()
       const queueDelaySeconds = request.createdAt > 0 ? Math.max(0, Math.floor((deliveryNow - request.createdAt) / 1000)) : null
       // Only mention queueing when it is long enough to change the meaning of "now" in the context.
@@ -199,7 +211,11 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       monitorController.abort(); await watching
       if (result.reason !== 'completed') throw new Error(`DSH 작업 종료: ${result.reason || '결과 미확인'}. DSH에서 확인하세요`)
-      await settle(request.id, {state: 'completed', sessionId, answer: result.answer})
+      // A turn shared with another user message cannot prove which request its answer belongs to.
+      // Do not relay mixed content to the phone/glasses or retry any effects already executed.
+      if (result.sharedTurns.has(result.ownedTurn))
+        throw new Error('DSH 수동 입력과 같은 응답에 섞여 원래 요청의 결과를 확인할 수 없습니다. DSH에서 확인하세요. 이미 실행된 작업은 유지됩니다.')
+      await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
     } catch (error) {
       cancel()
       agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
