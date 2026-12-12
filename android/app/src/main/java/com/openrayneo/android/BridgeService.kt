@@ -4742,11 +4742,13 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                     NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
+                    NativeStatusQuestion.Kind.PHONE_STATUS -> readPhoneStatus().answer()
                     NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER -> codex.delegationAnswer()
                     NativeStatusQuestion.Kind.SHARED_ANSWER -> chatContinuity.latestAnswer()
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
-                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
+                    statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.PHONE_STATUS ||
+                    statusQuestion == NativeStatusQuestion.Kind.SELF_STATUS ||
                     statusQuestion == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT ||
                     (statusQuestion == NativeStatusQuestion.Kind.WORK && NativeStatusQuestion.decisionBrief(request.text))) {
                     // Explicit read in the current native wake only; no derived
@@ -5913,6 +5915,11 @@ internal class BridgeService : Service() {
             answer(readPhoneBatteryStatus())
             return true
         }
+        if (localRead == NativeStatusQuestion.Kind.PHONE_STATUS) {
+            // Ambient recognition alone is not permission to disclose selected media metadata.
+            answer("휴대폰 전체 상태는 안경 기본 호출 또는 휴대폰 대화에서 확인하세요.")
+            return true
+        }
         if (localRead == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             answer("개발 리포트는 안경 기본 호출 또는 전용 한국어 호출에서 요청하세요.")
             return true
@@ -6086,11 +6093,13 @@ internal class BridgeService : Service() {
             wakeResult = if (submitted) "PC 위임 답변 표시 요청 · 실제 표시 미확인" else "안경 표시 불가 · PC 실행기에서 확인하세요."
             notifyUI(); return
         }
-        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK, NativeStatusQuestion.Kind.PHONE_BATTERY)) {
+        if (workRead in setOf(NativeStatusQuestion.Kind.WORK, NativeStatusQuestion.Kind.WORK_RESULT, NativeStatusQuestion.Kind.PC_WORK,
+                NativeStatusQuestion.Kind.PHONE_BATTERY, NativeStatusQuestion.Kind.PHONE_STATUS)) {
             wakeResult = when (workRead) {
                 NativeStatusQuestion.Kind.WORK_RESULT -> latestSelectedWorkStatus()
                 NativeStatusQuestion.Kind.PC_WORK -> codex.workStatus()
                 NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
+                NativeStatusQuestion.Kind.PHONE_STATUS -> readPhoneStatus().answer(includeMediaDetails = false)
                 else -> if (NativeStatusQuestion.decisionBrief(question)) decisionStatus() else sharedWorkStatus()
             }
             runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
@@ -6732,8 +6741,8 @@ internal class BridgeService : Service() {
         return result
     }
 
-    /** Explicit local status only. No persistent receiver, media metadata, or remote request. */
-    private fun readPhoneBatteryStatus(): String {
+    /** Shared sticky battery observation; no persistent receiver or remote request. */
+    private fun readPhoneBattery(): NativeStatusQuestion.PhoneBattery {
         val battery = runCatching {
             registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         }.getOrNull()
@@ -6744,9 +6753,40 @@ internal class BridgeService : Service() {
             BatteryManager.BATTERY_STATUS_NOT_CHARGING -> NativeStatusQuestion.PhoneCharge.NOT_CHARGING
             else -> NativeStatusQuestion.PhoneCharge.UNKNOWN
         }
-        return NativeStatusQuestion.phoneBatteryAnswer(
+        return NativeStatusQuestion.PhoneBattery(
             battery?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1,
             battery?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1, charge)
+    }
+    private fun readPhoneBatteryStatus(): String = readPhoneBattery().answer()
+
+    private fun readPhoneStatus(): NativeStatusQuestion.PhoneStatus {
+        check(Looper.myLooper() == Looper.getMainLooper() && !destroyed) { "현재 휴대폰 서비스에서 상태를 확인하세요." }
+        val battery = readPhoneBattery()
+        val media = runCatching { PhoneMediaSession.snapshot(this) }.getOrNull()
+        val track = media?.current
+        val prompter = teleprompter.state
+        val link = state.link
+        val recording = conversations.state
+        val lyrics = when {
+            !prompter.timedLyrics && !prompter.singingLyrics -> "앱 가사 세션 없음"
+            link.phase != LinkPhase.FULL || state.disconnecting -> "연결 미확인"
+            prompter.busy -> "제어 처리 중"
+            prompter.active == null -> "활성 원고 미확인"
+            prompter.paused -> "앱 일시 정지 상태"
+            prompter.singingLyrics -> "앱 음성 가사 세션 · 수신 및 실제 HUD 확인 필요"
+            else -> "앱 가사 동기화 활성"
+        }
+        val recordingStatus = when {
+            recording.stopping -> "마무리 중"
+            recording.reprocessing -> "보충 전사 중"
+            recording.running && recording.source == ConversationSource.NATIVE -> "안경 음성 호출 중"
+            recording.running -> "기록 중"
+            else -> "기록 중 아님"
+        }
+        return NativeStatusQuestion.PhoneStatus(System.currentTimeMillis(), battery, media?.authorized,
+            media?.status ?: "미디어 조회 미확인", track?.status,
+            track?.let { "${it.app} · ${it.label()}" }, lyrics,
+            if (state.disconnecting) LinkPhase.CLOSING.name else link.phase.name, recordingStatus, aiConfigured())
     }
 
     /** Fixed-vocabulary, phone-side snapshot. No user text, coordinates, IDs, raw logs or credentials.
@@ -6924,6 +6964,14 @@ internal class BridgeService : Service() {
             phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
             agent.completeLocal(text, selfStatusAnswer(), retainHistory = false)
+            return
+        }
+        if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.PHONE_STATUS) {
+            check(references == null && memoryAllowed == null) { "휴대폰 상태는 기억 첨부 없이 확인하세요." }
+            check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
+            phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
+            invalidateAnswer(source); voiceReply = null
+            agent.completeLocal(text, readPhoneStatus().answer(), retainHistory = false)
             return
         }
         if (source == AnswerSource.MOBILE_AGENT && workRead == NativeStatusQuestion.Kind.SHARED_ANSWER) {
@@ -7181,8 +7229,8 @@ internal class BridgeService : Service() {
             "브리핑과 승인 대기는 기억 첨부 없이 직접 조회하세요."
         }
         val localKind = NativeStatusQuestion.parseExplicit(question)
-        check(localKind != NativeStatusQuestion.Kind.SHARED_ANSWER) {
-            "공유 답변 재표시는 기억 첨부 없이 요청하세요."
+        check(localKind !in setOf(NativeStatusQuestion.Kind.SHARED_ANSWER, NativeStatusQuestion.Kind.PHONE_STATUS)) {
+            "공유 답변 재표시와 휴대폰 상태 확인은 기억 첨부 없이 요청하세요."
         }
         check(localKind != NativeStatusQuestion.Kind.DEVELOPMENT_REPORT) {
             "개발 리포트는 기억 첨부 없이 요청하세요."
@@ -7579,6 +7627,11 @@ internal class BridgeService : Service() {
         }
         try { when (name) {
             "system_status_read" -> completion(Result.success(selfStatusSnapshot()))
+            "get_phone_status" -> {
+                require(args.length() == 0) { "휴대폰 상태 조회에는 인자가 필요하지 않습니다." }
+                check(!destroyed && requests.permission()()) { "휴대폰 상태 조회 요청이 취소되었습니다." }
+                completion(Result.success(readPhoneStatus().toolResult()))
+            }
             "navigation_status" -> completion(Result.success(JSONObject().put("following", state.navigation.enabled)
                 .put("notificationPresent", navigation.selected != null)
                 .put("nativeSessionPending", phoneNavigationHandoff != null || realtimeNavigationHandoff != null || nativeRouteWaiting || kakaoChoice != null ||

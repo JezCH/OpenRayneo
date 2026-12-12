@@ -102,6 +102,7 @@ internal object SelectedToolApproval {
         "schedule_update" -> "일정 수정"
         "schedule_delete" -> "일정 삭제"
         "device_read" -> "안경 상태 조회"
+        "get_phone_status" -> "휴대폰 현재 상태 조회 · 상태 요약 전달"
         "device_brightness" -> "밝기 조절"
         "device_display" -> "화면 설정"
         "dashboard_read" -> "대시보드 조회"
