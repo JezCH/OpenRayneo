@@ -26,6 +26,42 @@ MAX_SDK_RESPONSE = 1024 * 1024 + 4096
 SDK_SOCKET = '/run/musegadget/musegadget.sock'
 MAX_HTTP_WORKERS = 8
 ADMISSION_TIMEOUT = 3
+MAX_EDITH_BODY_BYTES = 16_384
+MAX_EDITH_PREVIEW_UNITS = 4096
+
+
+def response_body(payload):
+    """Keep the entire JSON receipt within the existing Android webhook preview."""
+    def serialize(value):
+        return json.dumps(value, ensure_ascii=False, separators=(',', ':')).encode('utf-8', errors='replace')
+
+    def fits(raw):
+        return (len(raw) <= MAX_EDITH_BODY_BYTES
+                and len(raw.decode('utf-8').encode('utf-16-le')) <= 2 * MAX_EDITH_PREVIEW_UNITS)
+
+    raw = serialize(payload)
+    if fits(raw):
+        return raw
+    # Only shorten user-visible text, never an ACK ID, ticket, state or path.
+    for key in ('reply', 'preview'):
+        text = payload.get(key)
+        if not isinstance(text, str):
+            continue
+        candidate = dict(payload, **{key: '', key + '_truncated': True})
+        raw = serialize(candidate)
+        if not fits(raw):
+            return None
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            candidate[key] = text[:mid]
+            attempt = serialize(candidate)
+            if fits(attempt):
+                low, raw = mid, attempt
+            else:
+                high = mid - 1
+        return raw
+    return None
 
 
 class BridgeServer(ThreadingHTTPServer):
@@ -197,7 +233,14 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
             pass  # Do not log user prompts, credentials or provider responses.
 
         def respond(self, status, payload):
-            raw = json.dumps(payload, ensure_ascii=False).encode('utf-8', errors='replace')
+            raw = response_body(payload)
+            if raw is None:
+                # An unexpected metadata overflow cannot be repaired by losing
+                # an ACK or ticket. Do not imply the original work was not sent.
+                status = 502
+                state = ('history_unavailable' if self.path == '/muse/history' else
+                         'report_unavailable' if self.path == '/muse/report' else 'unknown')
+                raw = response_body({'state': state, 'reason': 'response_limit', 'effect_verified': False})
             self.send_response(status)
             self.send_header('Content-Type', 'application/json; charset=utf-8')
             self.send_header('Cache-Control', 'no-store')
@@ -264,7 +307,7 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
                                                   'effect_verified': False})
                     ticket = issue_ticket(payload, history_signing_key, history_vm_id)
                     if ticket:
-                        # First in the JSON preview; long reply text may be truncated by EDITH.
+                        # Keep the receipt first; respond() budgets the complete JSON.
                         payload = {'history_ticket': ticket, **payload}
                     if is_report:
                         ticket = issue_ticket(payload, report_signing_key, history_vm_id)
