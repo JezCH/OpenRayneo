@@ -91,7 +91,17 @@ export async function apply(ctx, config) {
         }
       }
       if (task.state !== 'completed') throw new Error(task.error || `OpenRayneo task ${task.state} (${task.phase ?? 'unknown'})`)
-      return task.result
+      // A durable receipt may prove completion even after the original result expired.
+      // Preserve its evidence for the model instead of returning a bare null or replaying work.
+      if (task.result != null) return task.result
+      if (task.result === null && task.durable === true && task.duplicate === true &&
+          typeof task.id === 'string' && task.id.length > 0) {
+        return {receiptOnly: true, taskId: task.id, state: task.state, screen: task.screen,
+          durable: true, duplicate: true, resultAvailable: false,
+          ...(typeof task.error === 'string' && task.error ? {detail: task.error} : {}),
+          hint: '기존 완료 영수증입니다. 원본 결과는 남아 있지 않습니다. 실제 상태는 읽기 도구로 조회하고 변경을 반복하지 마세요'}
+      }
+      throw new Error('완료 보고에 결과 본문이 없습니다. 기존 업무 상태를 조회하고 다시 실행하지 마세요')
     } catch (error) {
       if (task.id && task.state === 'running') {
         // Cancels remaining writes, never replays the original tool call.
