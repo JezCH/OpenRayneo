@@ -212,7 +212,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reconcile-candidate", required=True, type=Path)
     p.add_argument("--map-tool", required=True, help="SOURCE=csv_reconcile or SOURCE=table_reconcile")
-    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX path")
+    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX/PDF path")
     p.add_argument("--actual", required=True, help="DECLARED_ID=local CSV/XLSX path")
     p.add_argument("--key", action="append", required=True, help="Expected column=actual column")
     p.add_argument("--amount", action="append", required=True, help="Expected column=actual column")
@@ -221,6 +221,7 @@ def main(argv=None):
     p.add_argument("--actual-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
     p.add_argument("--expected-sheet", help="Explicit worksheet name for expected .xlsx")
     p.add_argument("--actual-sheet", help="Explicit worksheet name for actual .xlsx")
+    p.add_argument("--expected-pdf-template", type=Path, help="Explicit fixed-form JSON template for expected PDF")
     p.add_argument("--result-output", required=True, type=Path)
     a = p.parse_args(argv)
     try:
@@ -240,6 +241,11 @@ def main(argv=None):
         left, right = Path(left_path).expanduser(), Path(right_path).expanduser()
         if left.samefile(right):
             raise ReconcileError("Expected and actual must be distinct files")
+        pdf_input = left.suffix.lower() == ".pdf"
+        if (pdf_input != (a.expected_pdf_template is not None) or right.suffix.lower() == ".pdf"
+                or (pdf_input and (target != "table_reconcile" or a.expected_sheet is not None
+                                  or a.expected_encoding != "utf-8-sig"))):
+            raise ReconcileError("Expected PDF requires table_reconcile and an explicit template; actual must be CSV/XLSX")
         inputs = [(left, a.expected_sheet, a.expected_encoding, "expected"),
                   (right, a.actual_sheet, a.actual_encoding, "actual")]
         # Validate both format choices before reading either input.
@@ -252,8 +258,18 @@ def main(argv=None):
         tables = []
         for index, (path, sheet, encoding, side) in enumerate(inputs):
             columns = ([v[index] for v in keys], [v[index] for v in amounts])
-            tables.append(read_xlsx_rows(path, sheet, *columns, a.scale, side) if sheet is not None
-                          else read_rows(path, encoding, *columns, a.scale, side))
+            if index == 0 and pdf_input:
+                from recorded_pdf_fields import extract_forms
+                cols = columns[0] + columns[1]
+                try:
+                    rows = extract_forms(local_bytes(path, MAX_BYTES),
+                                         local_bytes(a.expected_pdf_template.expanduser(), 64 * 1024), cols)
+                except ValueError as error:
+                    raise ReconcileError(str(error)) from None
+                tables.append(index_rows(iter([cols] + rows), *columns, a.scale, side))
+            else:
+                tables.append(read_xlsx_rows(path, sheet, *columns, a.scale, side) if sheet is not None
+                              else read_rows(path, encoding, *columns, a.scale, side))
         expected, actual = tables
         if not expected and not actual:
             raise ReconcileError("Both inputs have no data rows; no comparison evidence")
@@ -263,6 +279,12 @@ def main(argv=None):
             report["record_numbering"] = "logical CSV record or worksheet row, header as 1"
             report["inputs"] = {side: {"format": "xlsx", "sheet": sheet} if sheet is not None
                                 else {"format": "csv"} for _, sheet, _, side in inputs}
+        if pdf_input:
+            report["scope"] = "selected fixed PDF text fields and CSV/XLSX values only; not visual or ERP verification"
+            report["record_numbering"] = "expected_record = PDF page + 1; actual_record = CSV record or worksheet row"
+            report.setdefault("inputs", {"actual": {"format": "csv"}})["expected"] = {"format": "pdf", "one_form_per_page": True}
+            for item in report["missing"] + report["changed"]:
+                item["expected_page"] = item["expected_record"] - 1
         # No input edits, external transmission, model call, or automatic activation.
         with open(a.result_output.expanduser(), "x", encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
