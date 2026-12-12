@@ -600,6 +600,20 @@ internal class LiveTranslator(
         synchronized(this) {
             if (token != generation || epoch != roundEpoch || !active || nativeAudioPaused) return
             roundEpoch++ // Invalidate duplicate terminal and late transcript callbacks before cancel().
+            if (autoKoreanSession != null || mediaTranslate) {
+                // A displayed unfinished sentence belongs to the retired ASR round.
+                // Do not let the next round reuse its utterance number, or an
+                // ambient commitment can reject new speech as a rewrite. Keep
+                // already completed finals eligible if no unfinished text was shown.
+                CaptionDraftBoundary.abandonedOrdinal(latestFinal, autoDraftShownFor, autoKoreanPartial)?.let { retired ->
+                    latestFinal = retired
+                    mediaRenderedSequence = maxOf(mediaRenderedSequence, retired)
+                    autoDraftShownFor = 0L
+                    autoKoreanPartial = false
+                    // Do not replay an older translated pair over the abandoned draft.
+                    mediaFinalSource = ""; mediaFinalTarget = ""
+                }
+            }
             resetAutoDraft()
             asr?.cancel(); asr = null
             inputGapRound = null
