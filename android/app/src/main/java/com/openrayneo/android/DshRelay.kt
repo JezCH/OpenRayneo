@@ -205,9 +205,17 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
             ReplyCoachPolicy.validateReference(field, value)
         }
-        val profile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
+        val selectedProfile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
             "선택 모델 연결 설정이 필요합니다."
         } else null
+        val profile = selectedProfile?.let { primary ->
+            AiModelSelection.forReplyCoach(primary, input, kind == "hint" && hintLifetimeMs > 0,
+                tools = toolPermission != null, memory = automaticContext != null || memoryAllowed != null)
+        }
+        val coachOverride = profile != selectedProfile
+        if (coachOverride) check(AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) {
+            "응답 제안 모델의 이용 조건을 확인하세요."
+        }
         check(replyCoachRecipient == null || profile == replyCoachRecipient) { "상황 메모의 수신 모델이 변경되었습니다." }
         check(!useDirect || (kind == "hint" && hintLifetimeMs > 0)) {
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
@@ -277,7 +285,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val valid = {
                 synchronized(lock) { current() && requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
-                    runCatching { AiModelSelection.direct(selectedConfig()) == profile &&
+                    runCatching { AiModelSelection.direct(selectedConfig()) == selectedProfile &&
+                        (!coachOverride || AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) &&
                         (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
@@ -317,7 +326,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = if (input?.optString("purpose") in setOf("navigation_recovery", "draft_rewrite") ||
+            val alternates = if (coachOverride || input?.optString("purpose") in setOf("navigation_recovery", "draft_rewrite") ||
                 input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true ||
                 input?.has(ReplyCoachPolicy.CHOICE_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }

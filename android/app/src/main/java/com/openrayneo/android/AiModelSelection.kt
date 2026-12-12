@@ -32,20 +32,27 @@ internal object AiModelSelection {
     }
     data class Profile(val id: String, val label: String, val url: String, val model: String, val key: String,
                        val apiProtocol: ApiProtocol = ApiProtocol.CHAT,
-                       val reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT) {
+                       val reasoningEffort: ReasoningEffort = ReasoningEffort.DEFAULT,
+                       val replyCoachModel: String = "") {
+        val supportsCoachModel get() = id == GPT || id.startsWith("custom-")
+        val validCoachModel get() = replyCoachModel.isEmpty() ||
+            (supportsCoachModel && validModelId(replyCoachModel) && replyCoachModel != model)
         val usesResponses get() = apiProtocol != ApiProtocol.CHAT
         val streamsResponses get() = apiProtocol == ApiProtocol.RESPONSES_SSE
         fun requestUrl(): String = if (usesResponses) {
             require(id == GPT || id.startsWith("custom-")) { "일반 API 프로필에서만 Responses를 선택하세요." }
             MobileModelEndpoint.resolveResponses(url, key)
         } else MobileModelEndpoint.resolve(url, key)
-        val configured get() = if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() &&
+        val configured get() = validCoachModel && (if (id == CHATGPT_PLAN) !usesResponses && url == GPT_URL && key.isEmpty() &&
                 reasoningEffort == ReasoningEffort.DEFAULT && ChatGptSubscription.hasModel(model)
-            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() && reasoningValid(this) }.getOrDefault(false)
+            else runCatching { model.isNotBlank() && requestUrl().isNotBlank() && reasoningValid(this) }.getOrDefault(false))
         override fun toString() = "Profile($id, $label, $model)"
         fun json() = JSONObject().put("id", id).put("label", label).put("url", url).put("model", model).put("key", key)
             .put("apiProtocol", apiProtocol.wire)
-            .apply { if (reasoningEffort != ReasoningEffort.DEFAULT) put("reasoningEffort", reasoningEffort.wire) }
+            .apply {
+                if (reasoningEffort != ReasoningEffort.DEFAULT) put("reasoningEffort", reasoningEffort.wire)
+                if (replyCoachModel.isNotEmpty()) put("replyCoachModel", replyCoachModel)
+            }
     }
     /** Resolve only a verified exact endpoint and canonical model; never infer from model-name text. */
     fun reasoningOptions(profile: Profile): List<ReasoningEffort> {
@@ -61,6 +68,33 @@ internal object AiModelSelection {
     }
     fun reasoningValid(profile: Profile): Boolean = profile.reasoningEffort == ReasoningEffort.DEFAULT ||
         profile.reasoningEffort in reasoningOptions(profile)
+    /** Only the explicit live-coach lane may use the sibling model. Same endpoint,
+     * credential and protocol; never an automatic extra call or a tool route. */
+    fun coachRecipient(primary: Profile): Profile {
+        require(primary.validCoachModel) { "응답 제안 모델 설정을 확인하세요." }
+        return if (primary.replyCoachModel.isEmpty()) primary else
+            primary.copy(model = primary.replyCoachModel, reasoningEffort = ReasoningEffort.DEFAULT, replyCoachModel = "")
+    }
+    fun coachRouteCompatible(primary: Profile): Boolean {
+        if (!primary.validCoachModel) return false
+        if (primary.replyCoachModel.isEmpty()) return true
+        val recipient = coachRecipient(primary)
+        if (!primary.configured || !recipient.configured) return false
+        val a = SelectedModelTransport.routeOf(primary)
+        val b = SelectedModelTransport.routeOf(recipient)
+        return a.kind != FreeModelAdmission.Kind.BLOCKED && a.kind == b.kind &&
+            a.provider == b.provider && (!recipient.usesResponses || b.kind == FreeModelAdmission.Kind.UNMANAGED)
+    }
+    fun forReplyCoach(primary: Profile, input: JSONObject?, transientHint: Boolean,
+                      tools: Boolean, memory: Boolean): Profile {
+        if (primary.replyCoachModel.isEmpty() || !transientHint || tools || memory ||
+            input == null || input.optString("purpose").isNotEmpty() ||
+            input.optString("source") != "REALTIME" || !input.optBoolean("realtimeHint") ||
+            !input.optBoolean("replyCoach") || input.optBoolean("streamHint") || input.optBoolean("backfill") ||
+            listOf("references", "history", "previousExplicitTurns", "automaticContext").any(input::has))
+            return primary
+        return coachRecipient(primary)
+    }
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
     fun disabled(config: JSONObject) = selected(config) == DISABLED
@@ -144,12 +178,16 @@ internal object AiModelSelection {
                 val protocol = if (row.has("apiProtocol")) ApiProtocol.parse(row.opt("apiProtocol")) else ApiProtocol.CHAT
                 require(id != CHATGPT_PLAN || protocol == ApiProtocol.CHAT)
                 val effort = if (row.has("reasoningEffort")) ReasoningEffort.parse(row.opt("reasoningEffort")) else ReasoningEffort.DEFAULT
-                val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol, effort)
+                val coach = if (row.has("replyCoachModel")) row.opt("replyCoachModel") as? String
+                    ?: error("응답 제안 모델 형식 오류") else ""
+                val profile = Profile(id, label, url, model, if (id == CHATGPT_PLAN) "" else row.optString("key"), protocol, effort, coach)
+                require(profile.validCoachModel)
                 val alternatives = row.optJSONArray("models")
                 val models = if (id == CHATGPT_PLAN) listOf(model) else (listOf(model) +
                     (0 until minOf(alternatives?.length() ?: 0, MAX_SAVED_MODELS))
                         .mapNotNull { alternatives?.opt(it) as? String }.filter(::validModelId))
                     .distinct().take(MAX_SAVED_MODELS)
+                require(coach.isEmpty() || coach in models)
                 SavedProfile(profile, models)
             }.getOrNull()
         }
@@ -206,6 +244,10 @@ internal object AiModelSelection {
                 require(it.size <= MAX_SAVED_MODELS) { "공급자당 모델은 최대 ${MAX_SAVED_MODELS}개입니다." }
             }
         }
+        require(profile.replyCoachModel.isEmpty() || profile.replyCoachModel in candidates) {
+            "응답 제안 모델은 같은 연결의 저장 목록에서 선택하세요."
+        }
+        require(coachRouteCompatible(profile)) { "응답 제안 모델의 이용 조건을 확인하세요." }
         val replacement = profile.json().apply {
             if (profile.id != CHATGPT_PLAN) put("models", JSONArray(candidates))
         }
