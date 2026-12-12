@@ -4,6 +4,7 @@
 """Local Bridge requests and explicit read-only skill trials. Run with uv run python."""
 
 import argparse
+from datetime import datetime, timezone
 import http.client
 import json
 import os
@@ -18,6 +19,7 @@ from urllib.parse import urlsplit
 READ_TOOLS = frozenset({"system_status_read", "navigation_status", "device_read",
                         "dashboard_read", "todo_read", "schedule_read"})
 LIMIT = 1_048_576
+ORGANIZER_READS = ("schedule_read", "todo_read")
 
 
 def bridge_request(method, path, body=None, timeout=90, limit=None):
@@ -136,6 +138,24 @@ def run_reads(targets, report):
     return True
 
 
+def save_read_report(targets, output, report):
+    # Reserve the explicit local result before network access; never overwrite.
+    with open(output.expanduser(), "x", encoding="utf-8",
+              opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+        try:
+            if run_reads(targets, report):
+                report["status"] = "all_reads_returned"
+        except (ValueError, OSError, http.client.HTTPException) as error:
+            report["error_type"] = type(error).__name__
+        finally:
+            if report.get("kind") == "organizer_snapshot":
+                report["finished_at"] = datetime.now(timezone.utc).isoformat()
+            json.dump(report, stream, ensure_ascii=False, indent=2)
+            stream.write("\n")
+    print("Local read-trial result saved: " + report["status"])
+    return 0 if report["status"] == "all_reads_returned" else 1
+
+
 def candidate_main(argv):
     parser = argparse.ArgumentParser(description="Run explicitly mapped read-only candidate steps; no model or skill activation")
     parser.add_argument("--read-candidate", required=True, type=Path)
@@ -146,25 +166,33 @@ def candidate_main(argv):
         targets = read_plan(args.read_candidate.expanduser(), args.map_tool)
         report = {"schema_version": 1, "status": "not_returned", "reads": [],
                   "scope": "tool responses only; not skill activation or physical verification"}
-        # Reserve the explicit local result before network access; never overwrite.
-        with open(args.result_output.expanduser(), "x", encoding="utf-8",
-                  opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
-            try:
-                if run_reads(targets, report):
-                    report["status"] = "all_reads_returned"
-            except (ValueError, OSError, http.client.HTTPException) as error:
-                report["error_type"] = type(error).__name__
-            finally:
-                json.dump(report, stream, ensure_ascii=False, indent=2)
-                stream.write("\n")
-        print("Local read-trial result saved: " + report["status"])
-        return 0 if report["status"] == "all_reads_returned" else 1
+        return save_read_report(targets, args.result_output, report)
     except (ValueError, OSError) as error:
         print(f"Read trial refused ({type(error).__name__}). Check candidate, mappings and unused output path.", file=sys.stderr)
         return 2
 
 
+def organizer_main(argv):
+    parser = argparse.ArgumentParser(description="Explicit read-only EDITH schedule and todo snapshot")
+    parser.add_argument("--organizer-snapshot", required=True, action="store_true")
+    parser.add_argument("--result-output", required=True, type=Path, help="New private local JSON file")
+    args = parser.parse_args(argv)
+    # This fixed built-in read is not a recorded candidate, a scheduled job, or a calendar sync.
+    # Preserve the provider's raw results and distinguish missing steps from empty lists.
+    report = {"schema_version": 1, "kind": "organizer_snapshot", "status": "not_returned",
+              "requested_tools": list(ORGANIZER_READS), "reads": [],
+              "started_at": datetime.now(timezone.utc).isoformat(),
+              "scope": "sequential EDITH tool responses; not an atomic or date-filtered calendar snapshot, external sync, or physical verification"}
+    try:
+        return save_read_report(ORGANIZER_READS, args.result_output, report)
+    except (ValueError, OSError) as error:
+        print(f"Organizer snapshot refused ({type(error).__name__}). Check the unused output path.", file=sys.stderr)
+        return 2
+
+
 def main():
+    if "--organizer-snapshot" in sys.argv[1:]:
+        return organizer_main(sys.argv[1:])
     if "--read-candidate" in sys.argv[1:]:
         return candidate_main(sys.argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
