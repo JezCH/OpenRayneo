@@ -236,9 +236,21 @@ export function startHarness(ctx, config, api, lifetime, opening) {
         throw new Error('DSH 수동 입력과 같은 응답에 섞여 원래 요청의 결과를 확인할 수 없습니다. DSH에서 확인하세요. 이미 실행된 작업은 유지됩니다.')
       await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
     } catch (error) {
-      cancel()
-      agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
-      if (result) await agent?.whenIdle().catch(() => {})
+      // An interruption after the owned turn ended does not undo its result.
+      // Reconcile only a confirmed, unshared completion; never replay the prompt.
+      const ownsCompletion = () => sessionId && grantedSessionId === sessionId &&
+        result?.ownedTurn != null && result.reason === 'completed' &&
+        !result.sharedTurns.has(result.ownedTurn)
+      if (!ownsCompletion()) {
+        cancel()
+        agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
+        if (result) await agent?.whenIdle().catch(() => {})
+      }
+      if (ownsCompletion()) {
+        monitorController.abort(); await watching
+        await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
+        return
+      }
       await settle(request.id, {state: 'failed', ...(sessionId ? {sessionId} : {}), ...(modelRoute ? {modelRoute} : {}),
         error: (signal.aborted ? signal.reason?.message : error.message) || 'DSH 작업이 완료되지 않았습니다. DSH를 열어 확인하세요'})
     } finally {
