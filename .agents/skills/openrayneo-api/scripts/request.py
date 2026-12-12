@@ -4,7 +4,8 @@
 """Local Bridge requests and explicit read-only skill trials. Run with uv run python."""
 
 import argparse
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import http.client
 import json
 import os
@@ -138,7 +139,77 @@ def run_reads(targets, report):
     return True
 
 
-def save_read_report(targets, output, report):
+def organizer_briefing(report, day, zone):
+    """Project the existing device result schema; never interpret missing data as empty."""
+    start = int(datetime.combine(day, datetime.min.time(), tzinfo=zone).timestamp())
+    end = int(datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=zone).timestamp())
+    summary = {"date": day.isoformat(), "timezone": zone.key,
+               "schedule": {"state": "not_returned"}, "todo": {"state": "not_returned"},
+               "scope": "sequential device observations; not a verified same-device snapshot or external calendar"}
+
+    def rows_for(name, event_type):
+        matches = [row for row in report["reads"] if row.get("tool") == name]
+        if len(matches) != 1 or matches[0].get("state") != "returned":
+            return None
+        rows = matches[0]["result"].get("items")
+        if not isinstance(rows, list):
+            raise ValueError("Missing items")
+        ids = set()
+        for row in rows:
+            if (not isinstance(row, dict) or type(row.get("eventType")) is not int
+                    or row["eventType"] != event_type or type(row.get("eventID")) is not int
+                    or row["eventID"] < 0 or row["eventID"] in ids
+                    or not isinstance(row.get("title"), str)):
+                raise ValueError("Unconfirmed item identity")
+            ids.add(row["eventID"])
+        return rows
+
+    try:
+        rows = rows_for("schedule_read", 0)
+        if rows is not None:
+            events = []
+            for row in rows:
+                a, b = row.get("startTime"), row.get("endTime")
+                if (type(a) is not int or type(b) is not int or a >= b
+                        or not row["title"].strip() or row.get("syncState") == "outcome_unknown"):
+                    raise ValueError("Unconfirmed schedule interval")
+                local_a = datetime.fromtimestamp(a, zone).isoformat()
+                local_b = datetime.fromtimestamp(b, zone).isoformat()
+                if a < end and b > start:
+                    events.append((a, {"eventID": row["eventID"], "title": row["title"],
+                                       "start": local_a, "end": local_b}))
+            summary["schedule"] = {"state": "returned", "count": len(events),
+                                   "items": [item for _, item in sorted(events, key=lambda p: p[0])]}
+    except (ValueError, OSError, OverflowError):
+        summary["schedule"] = {"state": "invalid_result"}
+
+    try:
+        rows = rows_for("todo_read", 1)
+        if rows is not None:
+            pending, unresolved = [], 0
+            for row in rows:
+                status = row.get("status")
+                if type(status) is not int or status not in (0, 1):
+                    raise ValueError("Unconfirmed todo status")
+                if row.get("syncState") == "outcome_unknown":
+                    unresolved += 1
+                    continue
+                if status == 0:
+                    flag = row.get("isImportant")
+                    pending.append({"eventID": row["eventID"], "title": row["title"],
+                                    "important": flag if type(flag) is bool else None})
+            pending.sort(key=lambda item: 0 if item["important"] is True else 1)
+            summary["todo"] = {"state": "returned", "pending_count": len(pending),
+                               "important_count": sum(item["important"] is True for item in pending),
+                               "importance_unknown_count": sum(item["important"] is None for item in pending),
+                               "unresolved_device_rows": unresolved, "items": pending,
+                               "scope": "device pending only; not date-filtered; local history excluded"}
+    except ValueError:
+        summary["todo"] = {"state": "invalid_result"}
+    return summary
+
+
+def save_read_report(targets, output, report, briefing=None):
     # Reserve the explicit local result before network access; never overwrite.
     with open(output.expanduser(), "x", encoding="utf-8",
               opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
@@ -150,9 +221,15 @@ def save_read_report(targets, output, report):
         finally:
             if report.get("kind") == "organizer_snapshot":
                 report["finished_at"] = datetime.now(timezone.utc).isoformat()
+                if briefing is not None:
+                    report["briefing"] = organizer_briefing(report, *briefing)
             json.dump(report, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
     print("Local read-trial result saved: " + report["status"])
+    briefing_result = report.get("briefing")
+    if briefing_result is not None and any(briefing_result[section]["state"] != "returned"
+                                          for section in ("schedule", "todo")):
+        return 1
     return 0 if report["status"] == "all_reads_returned" else 1
 
 
@@ -176,7 +253,25 @@ def organizer_main(argv):
     parser = argparse.ArgumentParser(description="Explicit read-only EDITH schedule and todo snapshot")
     parser.add_argument("--organizer-snapshot", required=True, action="store_true")
     parser.add_argument("--result-output", required=True, type=Path, help="New private local JSON file")
+    parser.add_argument("--briefing-date", help="Local calendar day (YYYY-MM-DD)")
+    parser.add_argument("--timezone", help="IANA timezone, e.g. Asia/Seoul")
     args = parser.parse_args(argv)
+    briefing = None
+    if args.briefing_date is not None or args.timezone is not None:
+        try:
+            if not args.briefing_date or not args.timezone:
+                raise ValueError("Both date and timezone required")
+            day = date.fromisoformat(args.briefing_date)
+            if day.isoformat() != args.briefing_date:
+                raise ValueError("Use YYYY-MM-DD")
+            zone = ZoneInfo(args.timezone)
+            start = datetime.combine(day, datetime.min.time(), tzinfo=zone).timestamp()
+            end = datetime.combine(day + timedelta(days=1), datetime.min.time(), tzinfo=zone).timestamp()
+            if start >= end:
+                raise ValueError("Calendar day does not exist")
+            briefing = (day, zone)
+        except (ValueError, OverflowError, OSError, ZoneInfoNotFoundError):
+            parser.error("Supply an existing YYYY-MM-DD day and an available IANA timezone")
     # This fixed built-in read is not a recorded candidate, a scheduled job, or a calendar sync.
     # Preserve the provider's raw results and distinguish missing steps from empty lists.
     report = {"schema_version": 1, "kind": "organizer_snapshot", "status": "not_returned",
@@ -184,7 +279,7 @@ def organizer_main(argv):
               "started_at": datetime.now(timezone.utc).isoformat(),
               "scope": "sequential EDITH tool responses; not an atomic or date-filtered calendar snapshot, external sync, or physical verification"}
     try:
-        return save_read_report(ORGANIZER_READS, args.result_output, report)
+        return save_read_report(ORGANIZER_READS, args.result_output, report, briefing)
     except (ValueError, OSError) as error:
         print(f"Organizer snapshot refused ({type(error).__name__}). Check the unused output path.", file=sys.stderr)
         return 2
