@@ -7560,6 +7560,38 @@ internal class BridgeService : Service() {
     }
     fun confirmAgentProbeHud() { agentProbe.hudConfirmed(); notifyUI() }
 
+    /** Explicit text editing only: no HUD reservation, tools, ordinary history or diagnostic text. */
+    fun draftRewriteProfile(): AiModelSelection.Profile? = AiModelSelection.direct(settings.read())
+
+    fun rewriteDraft(text: String, approvedProfile: AiModelSelection.Profile,
+                     mode: DraftRewritePreset, completion: (Result<String>) -> Unit): () -> Unit {
+        require(text.isNotBlank() && text.length <= 2000) { "문장 가공은 1~2000자로 입력하세요." }
+        require(mode != DraftRewritePreset.HUMANIZE || KoreanProseRewrite.containsKorean(text)) { "한국어 문장을 선택하세요." }
+        check(!destroyed && !migration.state.busy && !agent.running) { "현재 작업을 먼저 마치세요." }
+        // A legacy external Agent controls its own tool behavior; do not send editing data there.
+        check(draftRewriteProfile() == approvedProfile && aiReady()) {
+            "선택 모델이 변경되었거나 연결되지 않았습니다. 원문을 다시 확인하세요."
+        }
+        agent.harness.requireInteractiveQuestionAvailable()
+        val id = agent.harness.submit(text,
+            mode.prompt(text),
+            kind = "hint", input = JSONObject().put("purpose", "draft_rewrite"),
+            hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS, diagnosticTextAllowed = false) { result ->
+            if (!destroyed) completion(result.mapCatching { reply ->
+                require(reply.isNotBlank() && reply.trim() != "[PASS]" && reply.length <= 6000) {
+                    "편집된 문장을 받지 못했습니다. 원문은 유지됩니다."
+                }
+                if (!DraftRewriteFacts.preserves(text, reply, strictOccurrences = mode == DraftRewritePreset.HUMANIZE))
+                    throw DraftRewriteFactMismatch()
+                val candidate = if (mode == DraftRewritePreset.HUMANIZE)
+                    KoreanProseRewrite.finalizeCandidate(text, reply) ?: throw KoreanProseRewriteRejected()
+                else reply
+                candidate.trim()
+            })
+        }
+        return { agent.harness.cancelRequest(id) }
+    }
+
     private var followUpExtraction: String? = null
     fun extractFollowUps(recordId: String, revision: Int, page: Int, completion: (Result<Int>) -> Unit) {
         check(!destroyed && !conversations.state.running && followUpExtraction == null) { "현재 기록 또는 후보 추출을 먼저 마치세요" }
