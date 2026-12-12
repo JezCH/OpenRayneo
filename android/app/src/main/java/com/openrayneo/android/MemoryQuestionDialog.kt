@@ -24,6 +24,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     var error by remember { mutableStateOf("") }
     var consent by remember { mutableStateOf<MemoryConsentPolicy.Consent?>(null) }
     var suggested by remember { mutableStateOf(autoSuggest) }
+    var topicExpanded by remember { mutableStateOf(false) }
     val context = LocalContext.current.applicationContext
     val topics = remember(context) { runCatching { TopicStore(context).read() } }
     val profile = remember(context) { runCatching { AboutYouPolicy.shareableFields(AboutYouStore(context).read()) } }
@@ -37,7 +38,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     val days = config.optString("memorySuggestionDays").toIntOrNull()?.takeIf { it in AutomaticMemoryPolicy.days } ?: 30
     val limit = config.optString("memorySuggestionLimit").toIntOrNull()?.takeIf { it in AutomaticMemoryPolicy.limits } ?: 3
     fun suggest() {
-        busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = true
+        busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = true; topicExpanded = false
         try {
             model.service().suggestQuestionMemory(question, topicId) { value ->
                 busy = false
@@ -49,6 +50,8 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
     val current = result
     val hits = current?.hits.orEmpty()
     val chosen = MemoryReferencePolicy.Result(hits.filterIndexed { index, _ -> index in selected }, false)
+    val anchor = selected.singleOrNull()?.let { hits.getOrNull(it) }
+    val expansionTopic = topicId
     val confirmed = consent?.target == target && consent != null && target != null
     val enabled = !busy && model.state.available && !model.state.phoneRunning && !model.state.migration.busy && model.aiReady
     AlertDialog(onDismissRequest = dismiss, title = { Text("기억을 참고한 질문") },
@@ -79,7 +82,7 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         (listOf(null to "전체") + topics.getOrDefault(emptyList()).map { it.id to it.title }).forEach { (id, title) ->
                             FilterChip(selected = topicId == id, onClick = {
-                                topicId = id; result = null; selected = emptySet(); consent = null
+                                topicId = id; result = null; selected = emptySet(); consent = null; topicExpanded = false
                             }, label = { Text(title) }, enabled = !busy)
                         }
                     }
@@ -87,10 +90,10 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                 }
                 ToolOutlinedButton(onClick = { suggest() }, enabled = !busy && question.isNotBlank() && !model.state.migration.busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("질문에 맞는 기억 추천") }
-                OutlinedTextField(query, { query = it.take(160); result = null; selected = emptySet(); consent = null; error = "" },
+                OutlinedTextField(query, { query = it.take(160); result = null; selected = emptySet(); consent = null; error = ""; topicExpanded = false },
                     Modifier.fillMaxWidth(), enabled = !busy, singleLine = true, label = { Text("기억 검색어") })
                 ToolOutlinedButton(onClick = {
-                    busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = false
+                    busy = true; error = ""; result = null; selected = emptySet(); consent = null; suggested = false; topicExpanded = false
                     try {
                         model.service().searchQuestionMemory(query, topicId) { value ->
                             busy = false
@@ -112,12 +115,31 @@ internal fun MemoryQuestionDialog(model: AppModel, initialQuestion: String, auto
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         Text(hit.excerpt, style = MaterialTheme.typography.bodyLarge)
                         if (hit.clipped) Note("원문 일부 · 전체 발화가 아닙니다.")
-                        Note("관련 후보 · 선택하기 전에 원문을 확인하세요")
+                        Note(if (hit.topicLink != null) "같은 주제에 연결된 후보 · 내용의 관련성은 원문으로 확인하세요"
+                            else if (topicExpanded) "기준 기록" else "관련 후보 · 선택하기 전에 원문을 확인하세요")
                         Note(if (hit.source.incomplete || hit.source.mixed || !hit.source.stable) "전사 또는 화자 정보가 불확실할 수 있음" else "원본 전사 · 사실 여부는 별도 확인")
                     }
                     HorizontalDivider()
                 }
-                if (current?.more == true) Note("추가 결과가 있습니다. 검색어를 구체화하면 더 정확히 선택할 수 있습니다.")
+                if (topicExpanded && hits.none { it.topicLink != null }) Note("같은 주제에 연결된 다른 기록이 없습니다.")
+                if (!suggested && expansionTopic != null && anchor != null && anchor.topicLink == null &&
+                    anchor.source.stable && !anchor.source.mixed && !anchor.source.incomplete) {
+                    ToolOutlinedButton(onClick = {
+                        busy = true; error = ""; consent = null
+                        try {
+                            model.service().expandQuestionMemory(anchor, query, expansionTopic) { value ->
+                                busy = false
+                                value.fold({ found ->
+                                    result = found; selected = setOf(0); topicExpanded = true
+                                }, { error = "연결 기록을 찾지 못했습니다. 기준 기록을 다시 검색하세요" })
+                            }
+                        } catch (_: Exception) { busy = false; error = "주제 연결을 확인할 수 없습니다. 다시 검색하세요" }
+                    }, enabled = !busy && !model.state.migration.busy && model.state.available,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text("같은 주제의 다른 기록 찾기") }
+                    Note("기준 기록 1개를 유지하고, 기존 날짜 범위에서 검색어가 없는 연결 기록도 찾습니다. 새 후보는 직접 선택하세요.")
+                }
+                if (current?.more == true) Note(if (topicExpanded) "연결 기록이 더 있습니다. 날짜 범위를 좁혀 다시 검색하세요."
+                    else "추가 결과가 있습니다. 검색어를 구체화하면 더 정확히 선택할 수 있습니다.")
                 if (profile.isFailure) Note("개인화 정보를 읽지 못했습니다. 첨부하지 않습니다.")
                 if (profile.getOrDefault(emptyMap()).isNotEmpty()) {
                     Text("나에 대해 · 이번 질문에만 첨부", style = MaterialTheme.typography.labelMedium)

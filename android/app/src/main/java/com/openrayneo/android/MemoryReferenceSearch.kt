@@ -54,10 +54,27 @@ internal object MemoryReferenceSearch {
             } }
         return AutomaticMemoryPolicy.search(question, options, now, sources)
     }
-    fun current(result: MemoryReferencePolicy.Result, records: List<ConversationRecord>): Boolean =
-        result.hits.all { hit -> records.any { row -> row.id == hit.source.recordId && row.revision == hit.source.recordRevision &&
-            row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
-                segment.text.contains(hit.excerpt) } } }
+    private fun topicSources(records: List<ConversationRecord>): Sequence<MemoryReferencePolicy.Source> =
+        records.asSequence().filter { it.endedAt != null && !it.processingPending && !it.audioPending &&
+            it.mode != ConversationMode.ENROLL && !it.transcriptIncomplete }
+            .flatMap { row -> row.segments.asSequence().map { segment ->
+                MemoryReferencePolicy.Source(row.id, row.revision, segment.id, row.timeOf(segment), row.endTimeOf(segment),
+                    segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
+            } }
+
+    fun expandTopic(anchor: MemoryReferencePolicy.Hit, topic: TopicPolicy.Topic, query: String, now: Long,
+                    records: List<ConversationRecord>): MemoryReferencePolicy.Result =
+        MemoryTopicLinks.expand(anchor, topic, query, now, topicSources(records))
+
+    fun current(result: MemoryReferencePolicy.Result, records: List<ConversationRecord>, topicId: String? = null): Boolean =
+        result.hits.all { hit ->
+            val link = hit.topicLink
+            if (link != null) MemoryTopicLinks.current(hit, topicId,
+                topicSources(records.filter { it.id == hit.source.recordId || it.id == link.anchorRecordId }))
+            else records.any { row -> row.id == hit.source.recordId && row.revision == hit.source.recordRevision &&
+                row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
+                    segment.text.contains(hit.excerpt) } }
+        }
 
     /** Revalidate the exact bounded tool result before a subsequent model call or delivery.
      * This uses the repository snapshot, never a new search or a wider reference scope. */
@@ -90,6 +107,7 @@ internal object MemoryReferenceSearch {
                 .put("transcriptIncomplete", source.incomplete)
             if (source.personId != null && source.stable && !source.mixed &&
                 source.identityBasis !in setOf("unknown", "mixed", "channel1_default_self")) row.put("personId", source.personId)
+            if (hit.topicLink != null) row.put("retrievalBasis", "user_linked_topic")
             // The DSH adapter bounds tool results to 8 KiB. Leave room for outer fields.
             if (items.toString().toByteArray(Charsets.UTF_8).size + row.toString().toByteArray(Charsets.UTF_8).size > 6800) {
                 more = true

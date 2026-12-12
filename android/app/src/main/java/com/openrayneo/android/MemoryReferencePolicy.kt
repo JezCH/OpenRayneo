@@ -24,7 +24,9 @@ internal object MemoryReferencePolicy {
     data class Source(val recordId: String, val recordRevision: Int, val segmentId: String, val start: Long,
                       val end: Long, val text: String, val personId: String?, val stable: Boolean,
                       val mixed: Boolean, val identityBasis: String, val timeBasis: String, val incomplete: Boolean)
-    data class Hit(val source: Source, val excerpt: String, val clipped: Boolean, val score: Int)
+    data class TopicLink(val topicId: String, val anchorRecordId: String, val anchorRevision: Int, val anchorSegmentId: String)
+    data class Hit(val source: Source, val excerpt: String, val clipped: Boolean, val score: Int,
+                   val topicLink: TopicLink? = null)
     data class Result(val hits: List<Hit>, val more: Boolean)
     private fun normalize(value: String) = Normalizer.normalize(value.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private val order = compareByDescending<Hit> { it.score }.thenByDescending { it.source.start }
