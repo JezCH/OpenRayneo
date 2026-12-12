@@ -106,7 +106,7 @@ internal fun PhoneMediaScreen(model: AppModel, actions: UiActions) {
     val refreshGeneration = refreshAfterWrite
     LaunchedEffect(refreshGeneration) {
         if (refreshGeneration != 0) {
-            kotlinx.coroutines.delay(750)
+            kotlinx.coroutines.delay(PhoneMediaSession.READBACK_DELAY_MS)
             // A newer command may arrive before Compose cancels this effect.
             if (refreshGeneration != refreshAfterWrite) return@LaunchedEffect
             refresh()

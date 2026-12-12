@@ -4909,9 +4909,9 @@ internal class BridgeService : Service() {
             if (allowed()) {
                 val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "media:$serviceInstance:$wake",
                     searchTarget = LocalMediaPolicy.searchTarget(request.text))
-                if (allowed()) {
+                finishLocalMediaVoice(answer, allowed) { message ->
                     input.put("derivedId", java.util.UUID.randomUUID().toString()).put("nativeChat", true)
-                    deliverExternalVoice(request.text, answer.message, input)
+                    deliverExternalVoice(request.text, message, input)
                 }
             }
             return true
@@ -5403,6 +5403,26 @@ internal class BridgeService : Service() {
         voiceTransport.armNavigationExit(wake, allowed)
         return allowed
     }
+    /** Only an uncertain, submitted transport write gets one read-only follow-up.
+     * Never wait for or repeat a search, a failed write, or a confirmed action. */
+    private fun finishLocalMediaVoice(answer: PhoneMediaSession.Result, allowed: () -> Boolean,
+                                      complete: (String) -> Unit) {
+        if (!allowed()) return
+        val receipt = answer.readback
+        if (receipt == null) {
+            complete(answer.message)
+            return
+        }
+        main.postDelayed({
+            if (allowed()) {
+                val observed = runCatching {
+                    PhoneMediaSession.observeReadback(receipt, PhoneMediaSession.snapshot(this))
+                }.getOrNull()
+                if (allowed()) complete(observed ?: answer.message)
+            }
+        }, PhoneMediaSession.READBACK_DELAY_MS)
+    }
+
     private fun deliverExternalVoice(question: String, answer: String, input: JSONObject,
                                      navigationHandoff: (() -> Boolean)? = null,
                                      nativeReplyResult: ((Boolean) -> Unit)? = null) {
@@ -6343,9 +6363,11 @@ internal class BridgeService : Service() {
             if (allowed()) {
                 val answer = PhoneMediaSession.execute(this, mediaCommand, allowed, "korean-media:$serviceInstance:$token",
                     searchTarget = LocalMediaPolicy.searchTarget(question))
-                wakeResult = answer.message
-                runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
-                notifyUI()
+                finishLocalMediaVoice(answer, allowed) { message ->
+                    wakeResult = message
+                    runCatching { sendCompanionNotification("한국어 호출", wakeResult, FocusPolicy.Output.DIRECT_ANSWER) }
+                    notifyUI()
+                }
             }
             return
         }

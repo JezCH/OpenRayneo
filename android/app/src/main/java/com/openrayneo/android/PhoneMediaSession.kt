@@ -47,7 +47,8 @@ internal object PhoneMediaSession {
     }
     /** One optional readback of a successfully submitted transport command.
      * No authority to dispatch another command or choose a different session. */
-    data class Readback internal constructor(val before: Track, val action: LocalMediaPolicy.Action)
+    data class Readback internal constructor(val before: Track, val action: LocalMediaPolicy.Action,
+                                             val revision: Long)
     data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false,
                       val readback: Readback? = null)
     /** Provider-exposed queue entries, not inferred catalog search results. */
@@ -55,7 +56,17 @@ internal object PhoneMediaSession {
     data class ReviewedQueue(val token: MediaSession.Token, val entries: List<QueueEntry>,
                              val activeId: Long, val total: Int)
     private const val MAX_QUEUE = 50
+    const val READBACK_DELAY_MS = 750L
     private var selected: MediaSession.Token? = null
+    // All command entrypoints share the main-thread owner. A later write
+    // (including an uncertain submission) or selection change retires old receipts.
+    private var commandRevision = 0L
+    private fun changeSelection(token: MediaSession.Token?) {
+        if (selected != token) {
+            selected = token
+            commandRevision++
+        }
+    }
     private val voiceRequests = linkedSetOf<String>()
 
     private fun mainThread() = check(Looper.myLooper() == Looper.getMainLooper()) { "미디어 작업은 현재 휴대폰 서비스에서 처리합니다." }
@@ -92,15 +103,15 @@ internal object PhoneMediaSession {
     fun snapshot(context: Context): Snapshot {
         mainThread()
         if (!permitted(context)) {
-            selected = null
+            changeSelection(null)
             return Snapshot(status = "알림 접근 권한 필요")
         }
         val rows = try { controllers(context).map { track(context, it) } }
         catch (error: Exception) {
-            selected = null
+            changeSelection(null)
             return Snapshot(status = "미디어 세션 조회 실패 · 권한과 재생 앱 확인", authorized = true)
         }
-        if (rows.none { it.token == selected }) selected = null
+        if (rows.none { it.token == selected }) changeSelection(null)
         return Snapshot(rows, selected, when {
             rows.isEmpty() -> "휴대폰 재생 앱을 먼저 여세요"
             selected == null -> "제어할 재생 세션 선택"
@@ -110,9 +121,9 @@ internal object PhoneMediaSession {
     fun select(context: Context, token: MediaSession.Token) {
         mainThread()
         check(snapshot(context).tracks.any { it.token == token }) { "재생 세션이 변경되었습니다. 다시 선택하세요." }
-        selected = token
+        changeSelection(token)
     }
-    fun clear() { mainThread(); selected = null; voiceRequests.clear() }
+    fun clear() { mainThread(); changeSelection(null); voiceRequests.clear() }
 
     private fun queueOwner(context: Context, expected: MediaSession.Token): MediaController {
         check(selected == expected && permitted(context)) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
@@ -150,6 +161,7 @@ internal object PhoneMediaSession {
         }
         if (current.activeId == entry.id) return Result("이미 선택된 재생 목록 항목입니다.", observed = true)
         check(selected == reviewed.token && permitted(context)) { "선택한 재생 세션이 변경되었습니다." }
+        commandRevision++
         try { owner.transportControls.skipToQueueItem(entry.id) }
         catch (_: Exception) { return Result("곡 선택 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
         val observed = runCatching {
@@ -192,6 +204,7 @@ internal object PhoneMediaSession {
             (item.mediaId != live.mediaId || item.title != live.title || item.artist != live.artist))
             return Result("현재 곡이 변경되었습니다. 다시 확인하세요.")
         if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        val revision = ++commandRevision
         try {
             val controls = owner.transportControls
             when (action) {
@@ -219,16 +232,18 @@ internal object PhoneMediaSession {
         // claim it played the requested song even if metadata changes immediately.
         if (action == LocalMediaPolicy.Action.SEARCH)
             return Result("선택한 재생 앱에 검색 재생 요청 전달 · 곡 일치 및 재생 결과 미확인. 재생 정보를 확인하세요.", dispatched = true)
-        val receipt = Readback(live, action)
+        val receipt = Readback(live, action, revision)
         val observed = observeReadback(receipt, snapshot(context))
         return if (observed != null) Result(observed, true, true)
             else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true,
                 readback = receipt)
     }
 
-    /** Use the already scheduled phone-screen refresh; never retry playback.
+    /** Use the one-shot phone or voice refresh; never retry playback.
      * A state observed after the request is not proof that this command caused it. */
     fun observeReadback(receipt: Readback, snapshot: Snapshot): String? {
+        mainThread()
+        if (receipt.revision != commandRevision || selected != receipt.before.token) return null
         val before = receipt.before
         val after = snapshot.current?.takeIf { snapshot.authorized && it.token == before.token } ?: return null
         val observed = when (receipt.action) {
