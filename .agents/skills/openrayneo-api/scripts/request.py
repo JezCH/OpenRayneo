@@ -1,63 +1,192 @@
 #!/usr/bin/env python3
 # Copyright 2026 Tobi1chi
 # SPDX-License-Identifier: Apache-2.0
-"""One local Bridge request. Run with uv run python; credentials come from env."""
+"""Local Bridge requests and explicit read-only skill trials. Run with uv run python."""
 
 import argparse
 import http.client
 import json
 import os
 from pathlib import Path
+import re
 import sys
+import time
 from urllib.parse import urlsplit
 
 
+# Only parameterless reads inspected in CompanionTools; unknown tools fail closed.
+READ_TOOLS = frozenset({"system_status_read", "navigation_status", "device_read",
+                        "dashboard_read", "todo_read", "schedule_read"})
+LIMIT = 1_048_576
+
+
+def bridge_request(method, path, body=None, timeout=90, limit=None):
+    base = urlsplit(os.environ.get("OPENRAYNEO_API_URL", ""))
+    if (base.scheme != "http" or base.hostname not in {"127.0.0.1", "localhost"}
+            or base.port is None or base.username is not None or base.password is not None
+            or base.path not in {"", "/"} or base.query or base.fragment):
+        raise ValueError("Set OPENRAYNEO_API_URL to http://127.0.0.1:PORT from the current Bridge")
+    if not (path == "/health" or path.startswith("/v1/")) or any(
+        c.isspace() or c in "?#" for c in path
+    ):
+        raise ValueError("Use an endpoint path without query, fragment, or whitespace")
+    headers = {}
+    if not (method == "GET" and path == "/health"):
+        token = os.environ.get("OPENRAYNEO_API_TOKEN", "")
+        if not token or any(c.isspace() for c in token):
+            raise ValueError("Set OPENRAYNEO_API_TOKEN to the current Bridge token")
+        headers["Authorization"] = "Bearer " + token
+    if body is not None:
+        if not isinstance(body, dict):
+            raise ValueError("Request body must be a JSON object")
+        body = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    # Fixed loopback, no proxies or redirects.
+    connection = http.client.HTTPConnection("127.0.0.1", base.port, timeout=timeout)
+    try:
+        connection.request(method, path, body=body, headers=headers)
+        response = connection.getresponse()
+        raw = response.read(limit + 1) if limit is not None else response.read()
+        if limit is not None and len(raw) > limit:
+            raise ValueError("Bridge response exceeds 1 MiB")
+        return response.status, json.loads(raw)
+    finally:
+        connection.close()
+
+
+def read_plan(path, mappings):
+    with path.open("rb") as stream:
+        raw = stream.read(LIMIT + 1)
+    if len(raw) > LIMIT:
+        raise ValueError("Candidate exceeds 1 MiB")
+    candidate = json.loads(raw)
+    if (not isinstance(candidate, dict) or candidate.get("schema_version") != 1
+            or candidate.get("source") != "microsoft-skill-recorder-plan"
+            or candidate.get("state") != "candidate" or candidate.get("execution_allowed") is not False
+            or candidate.get("value_ids_requiring_binding") != []):
+        raise ValueError("Use an inert candidate without parameter bindings")
+    steps = candidate.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 10 or len(steps) != len(mappings):
+        raise ValueError("Map every step explicitly, in order (1–10 steps)")
+    targets = []
+    for step, mapping in zip(steps, mappings):
+        source, sep, target = mapping.partition("=")
+        if (not isinstance(step, dict) or step.get("kind") != "calculation"
+                or not source or not sep or target not in READ_TOOLS
+                or step.get("requested_tools") != [source] or step.get("value_ids") != []):
+            raise ValueError("Every step must be an explicitly mapped parameterless read")
+        targets.append(target)
+    return targets
+
+
+def call_object(method, path, body=None, timeout=5):
+    status, obj = bridge_request(method, path, body, timeout, limit=LIMIT)
+    if not 200 <= status < 300 or not isinstance(obj, dict):
+        raise ValueError("Bridge did not return a successful JSON object")
+    return obj
+
+
+def run_reads(targets, report):
+    # Check the entire live catalogue before submitting any task.
+    catalogue = call_object("GET", "/v1/tools").get("tools")
+    if not isinstance(catalogue, list):
+        raise ValueError("Missing live Android tool catalogue")
+    for name in set(targets):
+        matches = [entry.get("function") for entry in catalogue if isinstance(entry, dict)
+                   and isinstance(entry.get("function"), dict) and entry["function"].get("name") == name]
+        if len(matches) != 1:
+            raise ValueError("Missing or ambiguous live tool")
+        params = matches[0].get("parameters")
+        if (not isinstance(params, dict) or params.get("type") != "object"
+                or params.get("properties") != {} or params.get("required") != []
+                or params.get("additionalProperties") is not False):
+            raise ValueError("Live tool contract changed")
+    deadline = time.monotonic() + 120
+    for index, name in enumerate(targets, 1):
+        row = {"step": index, "tool": name, "state": "not_submitted"}
+        report["reads"].append(row)
+        if time.monotonic() >= deadline:
+            raise TimeoutError("Trial deadline reached")
+        row["state"] = "outcome_unknown"
+        # One POST per explicitly mapped step. Never repeat a submission after uncertainty.
+        obj = call_object("POST", "/v1/tools/call", {"name": name, "arguments": {}})
+        task_id = obj.get("id")
+        if not isinstance(task_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", task_id):
+            raise ValueError("Invalid task ID")
+        row["task_id"] = task_id
+        step_deadline = min(deadline, time.monotonic() + 45)
+        while True:
+            if obj.get("id") != task_id:
+                raise ValueError("Task identity changed")
+            if obj.get("approvalRequired") or obj.get("phase") == "awaiting_approval":
+                row["state"] = "approval_required"
+                return False
+            if obj.get("state") == "completed" and obj.get("phase") == "returned" and not obj.get("error"):
+                if not isinstance(obj.get("result"), dict):
+                    raise ValueError("Returned result is missing")
+                row.update(state="returned", result=obj["result"])
+                break
+            if obj.get("state") != "running":
+                row["state"] = "not_returned"
+                return False
+            if time.monotonic() >= step_deadline:
+                raise TimeoutError("Readback deadline reached")
+            time.sleep(0.5)
+            obj = call_object("GET", "/v1/tasks/" + task_id)
+    return True
+
+
+def candidate_main(argv):
+    parser = argparse.ArgumentParser(description="Run explicitly mapped read-only candidate steps; no model or skill activation")
+    parser.add_argument("--read-candidate", required=True, type=Path)
+    parser.add_argument("--map-tool", required=True, action="append", metavar="SOURCE=TARGET")
+    parser.add_argument("--result-output", required=True, type=Path, help="New local file; may contain private results")
+    args = parser.parse_args(argv)
+    try:
+        targets = read_plan(args.read_candidate.expanduser(), args.map_tool)
+        report = {"schema_version": 1, "status": "not_returned", "reads": [],
+                  "scope": "tool responses only; not skill activation or physical verification"}
+        # Reserve the explicit local result before network access; never overwrite.
+        with open(args.result_output.expanduser(), "x", encoding="utf-8",
+                  opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
+            try:
+                if run_reads(targets, report):
+                    report["status"] = "all_reads_returned"
+            except (ValueError, OSError, http.client.HTTPException) as error:
+                report["error_type"] = type(error).__name__
+            finally:
+                json.dump(report, stream, ensure_ascii=False, indent=2)
+                stream.write("\n")
+        print("Local read-trial result saved: " + report["status"])
+        return 0 if report["status"] == "all_reads_returned" else 1
+    except (ValueError, OSError) as error:
+        print(f"Read trial refused ({type(error).__name__}). Check candidate, mappings and unused output path.", file=sys.stderr)
+        return 2
+
+
 def main():
+    if "--read-candidate" in sys.argv[1:]:
+        return candidate_main(sys.argv[1:])
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("method", choices=["GET", "POST", "PATCH", "DELETE"])
     parser.add_argument("path", help="/health or a /v1/ endpoint")
     parser.add_argument("--body", metavar="FILE", help="JSON object file, or - for stdin")
     parser.add_argument("--timeout", type=float, default=90, help="Request timeout in seconds")
     args = parser.parse_args()
-    connection = None
     try:
-        base = urlsplit(os.environ.get("OPENRAYNEO_API_URL", ""))
-        if (base.scheme != "http" or base.hostname not in {"127.0.0.1", "localhost"}
-                or base.port is None or base.username is not None or base.password is not None
-                or base.path not in {"", "/"} or base.query or base.fragment):
-            raise ValueError("Set OPENRAYNEO_API_URL to http://127.0.0.1:PORT from the current Bridge")
-        if not (args.path == "/health" or args.path.startswith("/v1/")) or any(
-            c.isspace() or c in "?#" for c in args.path
-        ):
-            raise ValueError("Use an endpoint path without query, fragment, or whitespace")
-        headers = {}
-        if not (args.method == "GET" and args.path == "/health"):
-            token = os.environ.get("OPENRAYNEO_API_TOKEN", "")
-            if not token or any(c.isspace() for c in token):
-                raise ValueError("Set OPENRAYNEO_API_TOKEN to the current Bridge token")
-            headers["Authorization"] = "Bearer " + token
         body = None
         if args.body:
             text = sys.stdin.read() if args.body == "-" else Path(args.body).read_text(encoding="utf-8")
-            obj = json.loads(text)
-            if not isinstance(obj, dict):
+            body = json.loads(text)
+            if not isinstance(body, dict):
                 raise ValueError("Request body must be a JSON object")
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            headers["Content-Type"] = "application/json"
-        # A fixed loopback connection bypasses proxies and never follows redirects.
-        connection = http.client.HTTPConnection("127.0.0.1", base.port, timeout=args.timeout)
-        connection.request(args.method, args.path, body=body, headers=headers)
-        response = connection.getresponse()
-        payload = json.loads(response.read())
-        print(json.dumps({"http_status": response.status, "response": payload}, ensure_ascii=False, indent=2))
-        return 0 if 200 <= response.status < 300 else 1
+        status, payload = bridge_request(args.method, args.path, body, args.timeout)
+        print(json.dumps({"http_status": status, "response": payload}, ensure_ascii=False, indent=2))
+        return 0 if 200 <= status < 300 else 1
     except (ValueError, OSError, http.client.HTTPException) as error:
-        # Never echo the request headers, token, or request body.
+        # Never echo request headers, token, body, or candidate content.
         print(f"Local API request failed ({type(error).__name__}). Check URL/token configuration, JSON input, and service status; inspect state before retrying.", file=sys.stderr)
         return 2
-    finally:
-        if connection is not None:
-            connection.close()
 
 
 if __name__ == "__main__":
