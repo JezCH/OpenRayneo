@@ -9,11 +9,13 @@ import socket
 import subprocess
 import sys
 import time
+import threading
 import uuid
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 from pathlib import Path
 
-from history import issue_ticket, verify_ticket
+from history import (current_pairing_binding, issue_ticket, owner_bound_key,
+                     owner_matches, verify_ticket)
 from report import report_key, report_message, report_path
 
 MAX_REQUEST = 8192
@@ -22,6 +24,34 @@ MAX_REQUEST = 8192
 # read bound would drop a reply the SDK did deliver and report it as unknown.
 MAX_SDK_RESPONSE = 1024 * 1024 + 4096
 SDK_SOCKET = '/run/musegadget/musegadget.sock'
+MAX_HTTP_WORKERS = 8
+ADMISSION_TIMEOUT = 3
+
+
+class BridgeServer(ThreadingHTTPServer):
+    # Bound HTTP parsing/response workers; never queue work for an SDK slot.
+    # Keep HTTPServer imported for the existing single-request test harness.
+    daemon_threads = True
+
+    def __init__(self, *args, **kwargs):
+        self._workers = threading.BoundedSemaphore(MAX_HTTP_WORKERS)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        if not self._workers.acquire(blocking=False):
+            self.shutdown_request(request)  # Saturated: no handler, no SDK dispatch.
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._workers.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._workers.release()
 
 
 def unique_object(pairs):
@@ -77,7 +107,14 @@ def submit(message, socket_path=SDK_SOCKET, report=False):
     except (OSError, ValueError, RecursionError):
         return (502 if attempted else 503), dict(receipt, state='unknown' if attempted else 'not_submitted')
     if data.get('ok') is not True:
-        if data.get('sent') != 'unknown' and data.get('error') == 'not connected to the Muse':
+        error = data.get('error')
+        # These exact local SDK error contracts occur before send() is invoked.
+        # Any explicit sent marker or other error remains uncertain.
+        if (data.get('ok') is False and 'sent' not in data and isinstance(error, str)
+                and (error == 'not connected to the Muse'
+                     or error == 'another request on this chat was still waiting for its answer; this message was not sent'
+                     or (error.startswith("could not follow Muse's replies (")
+                         and error.endswith('); the message was not sent')))):
             return 503, dict(receipt, state='not_submitted')
         return 502, dict(receipt, state='unknown')
     # Upstream MuseTurn._acknowledged_message_ids accepts result-wrapped ACKs
@@ -106,7 +143,7 @@ def submit(message, socket_path=SDK_SOCKET, report=False):
     return 202, dict(receipt, state='accepted_no_reply')
 
 
-def readback(session_id, ids, vm_id, report=False):
+def readback(session_id, ids, vm_id, report=False, *, expected_owner):
     # The already authorized local SDK account may run this read-only child.
     # No privilege elevation or second registering control session. Its wall
     # clock budget leaves margin for EDITH's existing 20-second HTTP read limit.
@@ -116,7 +153,8 @@ def readback(session_id, ids, vm_id, report=False):
         env.pop('EDITH_MUSE_BRIDGE_TOKEN', None)
         env.pop('EDITH_MUSE_HISTORY_SIGNING_KEY', None)
         result = subprocess.run([sys.executable, str(Path(__file__).with_name('history.py'))],
-                                input=json.dumps({'session_id': session_id, 'ids': ids, 'report': report}),
+                                input=json.dumps({'session_id': session_id, 'ids': ids, 'report': report,
+                                                  'expected_owner': expected_owner}),
                                 text=True, encoding='utf-8', stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, timeout=17, check=True,
                                 env=env)
@@ -138,10 +176,21 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
             raise ValueError('History requires an exact VM and a separate host-only signing key')
     if reports_enabled and not (history_vm_id and history_signing_key):
         raise ValueError('Report mode requires the existing history configuration')
+    # Bind the optional readback bridge to one already-approved SDK pairing.
+    # The ordinary delegate-only bridge still does not import the SDK.
+    expected_owner = None
+    if history_vm_id:
+        try:
+            expected_owner = current_pairing_binding()
+        except Exception:
+            raise ValueError('History requires a readable current SDK pairing with owner support') from None
+        history_signing_key = owner_bound_key(history_signing_key, expected_owner)
     report_signing_key = report_key(history_signing_key) if reports_enabled else None
+    upstream_slot = threading.Lock()
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
-            self.request.settimeout(5)
+            self.admitted_at = time.monotonic()
+            self.request.settimeout(3)
             super().setup()
 
         def log_message(self, *args):
@@ -190,24 +239,43 @@ def handler_for(token, socket_path=SDK_SOCKET, history_vm_id=None, history_signi
                     message = parse_request(raw)
             except (OSError, ValueError, RecursionError):
                 return self.respond(400, {'state': 'not_submitted'})
-            if is_read:
-                if is_report:
-                    status, payload = readback(session_id, ids, history_vm_id, report=True)
+            if time.monotonic() - self.admitted_at >= ADMISSION_TIMEOUT:
+                return self.respond(503, {'state': 'not_submitted', 'reason': 'admission_expired',
+                                          'effect_verified': False})
+            if not upstream_slot.acquire(blocking=False):
+                return self.respond(503, {'state': 'not_submitted', 'reason': 'bridge_busy',
+                                          'effect_verified': False})
+            try:
+                if expected_owner and not owner_matches(expected_owner):
+                    return self.respond(503, {'state': 'not_submitted', 'reason': 'pairing_changed',
+                                              'effect_verified': False})
+                if is_read:
+                    if is_report:
+                        status, payload = readback(session_id, ids, history_vm_id, report=True, expected_owner=expected_owner)
+                    else:
+                        status, payload = readback(session_id, ids, history_vm_id, expected_owner=expected_owner)
                 else:
-                    status, payload = readback(session_id, ids, history_vm_id)
-            else:
-                if is_report:
-                    status, payload = submit(message, socket_path, report=True)
-                else:
-                    status, payload = submit(message, socket_path)
-                ticket = issue_ticket(payload, history_signing_key, history_vm_id)
-                if ticket:
-                    # First in the JSON preview; long reply text may be truncated by EDITH.
-                    payload = {'history_ticket': ticket, **payload}
-                if is_report:
-                    ticket = issue_ticket(payload, report_signing_key, history_vm_id)
+                    if is_report:
+                        status, payload = submit(message, socket_path, report=True)
+                    else:
+                        status, payload = submit(message, socket_path)
+                    if expected_owner and not owner_matches(expected_owner):
+                        return self.respond(502, {'state': 'unknown', 'reason': 'pairing_changed',
+                                                  'effect_verified': False})
+                    ticket = issue_ticket(payload, history_signing_key, history_vm_id)
                     if ticket:
-                        payload = {'report_ticket': ticket, 'report_path': report_path(payload['session_id']), **payload}
+                        # First in the JSON preview; long reply text may be truncated by EDITH.
+                        payload = {'history_ticket': ticket, **payload}
+                    if is_report:
+                        ticket = issue_ticket(payload, report_signing_key, history_vm_id)
+                        if ticket:
+                            payload = {'report_ticket': ticket, 'report_path': report_path(payload['session_id']), **payload}
+                if expected_owner and not owner_matches(expected_owner):
+                    status, payload = 502, {'state': 'report_unavailable' if is_report and is_read else
+                                            'history_unavailable' if is_read else 'unknown',
+                                            'reason': 'pairing_changed', 'effect_verified': False}
+            finally:
+                upstream_slot.release()
             self.respond(status, payload)
     return Handler
 
@@ -216,9 +284,12 @@ def main():
     token = os.environ.get('EDITH_MUSE_BRIDGE_TOKEN', '')
     if not (32 <= len(token) <= 256 and token.isascii() and all(33 <= ord(c) <= 126 for c in token)):
         raise SystemExit('Set EDITH_MUSE_BRIDGE_TOKEN to a strong secret (32–256 printable ASCII characters).')
+    socket_path = os.environ.get('MUSEGADGET_SOCKET') or SDK_SOCKET
+    if not os.path.isabs(socket_path):
+        raise SystemExit('MUSEGADGET_SOCKET must be an absolute local Unix socket path.')
     # Never expose plaintext HTTP on a LAN. Existing approved TLS proxy is optional.
-    with HTTPServer(('127.0.0.1', 8789), handler_for(
-            token, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
+    with BridgeServer(('127.0.0.1', 8789), handler_for(
+            token, socket_path=socket_path, history_vm_id=os.environ.get('EDITH_MUSE_HISTORY_VM_ID'),
             history_signing_key=os.environ.get('EDITH_MUSE_HISTORY_SIGNING_KEY'),
             reports_enabled=os.environ.get('EDITH_MUSE_REPORTS') == '1')) as server:
         server.serve_forever()

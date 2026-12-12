@@ -143,7 +143,7 @@ class ToolCatalogIndexTest {
         assertEquals(ToolSchemaScope.CORE, plan("음 그거 있잖아").names)
         assertEquals(ToolSchemaScope.CORE, plan("").names)
         assertEquals(ToolSchemaScope.CORE, plan("그거 삭제해").names)
-        assertEquals("core 5/29", plan("그거 삭제해").signature)
+        assertEquals("core 5/30", plan("그거 삭제해").signature)
         // A phrase that names no registered alias still sees the capability index.
         val indirect = plan("너무 눈부셔")
         assertEquals(ToolSchemaScope.CORE, indirect.names)
@@ -229,5 +229,37 @@ class ToolCatalogIndexTest {
         // Even the safe fallback (a recalled group with no specific wording) is far below the full set.
         val fallback = estimator.estimateTokens(prompt(plan("이거 안경에 띄워줘").names))
         assertTrue("fallback=$fallback", fallback * 100 < full * 50)
+    }
+
+    @Test fun phoneStatusIsExplicitLocalReadAndReviewedBoundedTool() {
+        for (q in listOf("휴대폰 상태 알려줘", "현재 내 스마트폰 전체 상태 확인해줘", "check my phone status")) {
+            assertEquals(q, NativeStatusQuestion.Kind.PHONE_STATUS, NativeStatusQuestion.parseExplicit(q))
+            assertTrue(q, "get_phone_status" in plan(q).admitted)
+            assertNull(NativeStatusQuestion.parse(q, ConversationSource.REALTIME, false))
+            assertNull(NativeStatusQuestion.parse(q, ConversationSource.NATIVE, true))
+        }
+        for (q in listOf("휴대폰 상태 알려주지 마", "휴대폰 상태 알려줘라고 말했어", "휴대폰 상태 초기화해줘", "안경 상태 알려줘"))
+            assertNotEquals(q, NativeStatusQuestion.Kind.PHONE_STATUS, NativeStatusQuestion.parseExplicit(q))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY, NativeStatusQuestion.parseExplicit("휴대폰 배터리 알려줘"))
+        assertFalse("get_phone_status" in ToolSchemaScope.CORE)
+        assertFalse(CompanionTools.mutates("get_phone_status"))
+        assertTrue(SelectedToolApproval.requiresReview("get_phone_status", true, true))
+        assertTrue(SelectedToolApproval.requiresReview("get_phone_status", false, false))
+        assertFalse(CompanionTools.allowsReadRecovery("get_phone_status"))
+        val schema = requireNotNull(ToolSchemaScope.schema("get_phone_status"))
+        assertEquals(0, schema.getJSONObject("parameters").getJSONObject("properties").length())
+        val b = NativeStatusQuestion.PhoneBattery(51, 100, NativeStatusQuestion.PhoneCharge.UNKNOWN)
+        val status = NativeStatusQuestion.PhoneStatus(123L, b, true, "선택 세션 연결", "재생 중", "비공개 곡명",
+            "앱 가사 동기화 활성", "FULL", "기록 중", true)
+        val json = status.toolResult()
+        assertEquals(51, json.getInt("phoneBatteryPercent"))
+        assertTrue(json.isNull("phoneCharging"))
+        assertFalse(json.getBoolean("physicalHudObserved"))
+        assertFalse(json.toString().contains("비공개 곡명"))
+        assertTrue(status.answer().contains("비공개 곡명"))
+        assertFalse(status.answer(false).contains("비공개 곡명"))
+        assertNull(NativeStatusQuestion.PhoneBattery(-1, 100, NativeStatusQuestion.PhoneCharge.UNKNOWN).percent)
+        assertNull(NativeStatusQuestion.PhoneBattery(101, 100, NativeStatusQuestion.PhoneCharge.FULL).percent)
+        assertNull(NativeStatusQuestion.PhoneBattery(100, 100, NativeStatusQuestion.PhoneCharge.FULL).charging)
     }
 }

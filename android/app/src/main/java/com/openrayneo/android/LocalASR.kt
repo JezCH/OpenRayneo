@@ -557,6 +557,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val ambientKoreanPreview = config.optBoolean("ambientKoreanPreview") &&
         liveAsyncInterim && allowed.isEmpty() && !mediaTwoPass
     private val koreanPreview = (adaptiveMediaInterim || ambientKoreanPreview) && allowed.isEmpty() && !mediaTwoPass
+    // Fixed-language SenseVoice playback has no streaming preview. Its speculative
+    // decode used to block the same PCM/VAD owner despite the independent model owner.
+    private val fixedMediaAsyncInterim = CaptionSenseVoiceScheduling.fixedMediaAsync(
+        adaptiveMediaInterim, interim != null, allowed.isNotEmpty(), mediaTwoPass)
     private val previewChoice = KoreanMediaModel.entries.firstOrNull { it.name == config.optString("mediaKoreanPreview") } ?: KoreanMediaModel.DEFAULT
     private var previewAttempted = false
     private var audioPosition = 0L
@@ -741,7 +745,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val due = if (checkLanguageOnly) liveSize - languageCheckedAt >= checkInterval
                 else liveSize - liveDecodedAt >= if (koreanPreview) adaptiveStep else step
             if (due && queued.get() < queueLimit) {
-                if (koreanPreview || liveAsyncInterim) {
+                if (koreanPreview || liveAsyncInterim || fixedMediaAsyncInterim) {
                     // Only one optional inference job is outstanding; PCM/VAD
                     // advances independently on its existing worker.
                     requestAsyncInterim(checkLanguageOnly)
@@ -827,13 +831,14 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     }
                 }
                 if (!ended && previewEpoch == epoch) attempt {
-                    if (liveAsyncInterim && !koreanPreview) {
-                        // Preserve the existing one-second first hypothesis; back
-                        // off only when the actual inference cost requires it.
-                        // No preview-model load or change of language authority.
+                    if ((liveAsyncInterim && !koreanPreview) || fixedMediaAsyncInterim) {
+                        // Fixed-language playback keeps its 640ms initial cadence;
+                        // ambient plain captions retain their one-second minimum.
+                        // Preserve the prior adaptive compute budget under load.
                         val samplesPerMs = if (queued.get() < MEDIA_QUEUE_LIMIT) 32L else 48L
+                        val minimum = if (fixedMediaAsyncInterim) MEDIA_FIRST_STEP else INTERIM_STEP
                         adaptiveStep = (elapsed / 1_000_000L * samplesPerMs)
-                            .coerceIn(INTERIM_STEP.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
+                            .coerceIn(minimum.toLong(), MEDIA_MAX_STEP.toLong()).toInt()
                         result.getOrThrow()?.let { publishInterim(it, freshDecode = true) }
                     } else if (languageOnly) {
                         if (streamingPass != null && confirmedLanguage == "ko") {
@@ -1027,7 +1032,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 else -> boundary
             }
             val audio = if (overlap.isEmpty()) segment.samples else overlap + segment.samples
-            if ((koreanPreview || liveAsyncInterim) && !finishing) {
+            if ((koreanPreview || liveAsyncInterim || fixedMediaAsyncInterim) && !finishing) {
                 val model = checkNotNull(recognizer)
                 val task = FutureTask<Pair<String, String>?> {
                     val started = System.nanoTime()

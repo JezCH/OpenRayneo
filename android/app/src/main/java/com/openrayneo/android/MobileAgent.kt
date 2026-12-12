@@ -70,7 +70,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         val kind = if (allowTools && !directTools) "task" else "hint"
         val input = if (kind == "task") null else JSONObject().put("purpose", "explicit_question").put("question", text).apply {
             if (references != null) put("references", references)
-            if (ordinaryChat) put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: JSONArray(chatHistory.map { (q, a) ->
+            if (ordinaryChat) put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: JSONArray((if (continuity.state.enabled || continuity.error.isNotEmpty()) emptyList() else chatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
         }
@@ -103,7 +103,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                     val memoryIncluded = auto?.mayIncludeMemory == true
                     if (ChatContinuity.reusable(ordinaryChat, input?.optBoolean("directUsedTools") == true, memoryIncluded)) {
                         sharedTurn = continuity.remember(continuityTicket, "phone", text, reply)
-                        if (!continuity.state.enabled) {
+                        if (!continuity.state.enabled && continuity.error.isEmpty()) {
                             chatHistory.add(text.take(1000) to reply.take(1800))
                             while (chatHistory.size > 4) chatHistory.removeAt(0)
                         }

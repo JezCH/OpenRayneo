@@ -221,7 +221,7 @@ internal object PickleBridgeProtocol {
             val item = JSONObject().put("id", id).put("status", status)
             if (time != null) item.put("sheetTime", time)
             candidates.put(item)
-            lines += "ID $id · $status" + (time?.let { " · 시트 시각 $it" } ?: "")
+            lines += "ID $id · ${reportedStatus(status)}" + (time?.let { " · 시트 시각 $it" } ?: "")
         }
         val summary = "최근 ${rows.length()}개 행 · 동일 요청 후보 ${candidates.length()}개 · 확인 불가 ${invalid}개"
         val message = when {
@@ -234,10 +234,17 @@ internal object PickleBridgeProtocol {
                 .put("candidates", candidates).put("unusableMatches", invalid).put("message", message))
     }
 
+    // Upstream prompt.txt writes failed for both an inability to act and a question for the owner.
+    private fun reportedStatus(status: String): String = when (status) {
+        "failed" -> "failed (실패 또는 사용자 확인 필요)"
+        "needs_confirmation" -> "needs_confirmation (사용자 확인 필요 보고)"
+        else -> status
+    }
+
     // RemoteMcpTurn.answer reads text content only (1000 chars). Keep both bounded
     // outcome excerpts there, without feeding remote content back to the model.
     private fun responseText(data: JSONObject, includeOutcome: Boolean): String {
-        val summary = data.optString("message") + " · ID " + data.optString("id") + " · " + data.optString("status")
+        val summary = data.optString("message") + " · ID " + data.optString("id") + " · " + reportedStatus(data.optString("status"))
         if (!includeOutcome) return summary
         val lines = mutableListOf(summary)
         val truncated = data.optJSONArray("truncatedFields")
@@ -248,7 +255,7 @@ internal object PickleBridgeProtocol {
             val upstreamTruncated = (0 until (truncated?.length() ?: 0)).any { truncated?.optString(it) == field }
             lines += "$label: $excerpt" + if (upstreamTruncated || value.length > excerpt.length) "…" else ""
         }
-        if (lines.size == 1 && data.optString("status") in setOf("done", "failed")) lines += "피클 결과 본문 없음"
+        if (lines.size == 1 && data.optString("status") in setOf("done", "failed", "needs_confirmation")) lines += "피클 결과 본문 없음"
         return lines.joinToString("\n")
     }
 

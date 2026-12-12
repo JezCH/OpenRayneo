@@ -28,7 +28,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
     var toolName by remember(state.id) { mutableStateOf("") }
     var arguments by remember(state.id, toolName) { mutableStateOf("{}") }
     var menu by remember(state.id) { mutableStateOf(false) }
-    var savedMenu by remember(state.id, toolName) { mutableStateOf(false) }
+    var savedMenu by remember(state.id) { mutableStateOf(false) }
     // Observe the shared queue too; the receipt and review remain owned by the service.
     val reviews = model.state.agentReviews
     val receipts = model.state.agentReceipts
@@ -158,6 +158,43 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }, enabled = address.isNotBlank() && !taskRunning && !importing && !webhookImport && (!pickle || token.isNotBlank()) &&
                 connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS, modifier = Modifier.fillMaxWidth()) { Text("연결 및 도구 확인") }
         } else {
+            if (pickle && state.tools.any { it.name == "pickle_status" }) {
+                Text("저장된 피클 업무", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                if (trackedPickle.isEmpty()) {
+                    Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
+                } else {
+                    Box {
+                        ToolOutlinedButton(onClick = { savedMenu = true },
+                            enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                            Text("저장된 업무 조회 (${trackedPickle.size}개)")
+                        }
+                        DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
+                            trackedPickle.forEach { item ->
+                                DropdownMenuItem(text = {
+                                    val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
+                                        java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))
+                                    Column {
+                                        Text("${item.reference.id} · $time")
+                                        Text("상태 조회 승인 요청", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }, enabled = !state.busy && !taskRunning, onClick = {
+                                    savedMenu = false
+                                    model.attempt {
+                                        check(workspace.state.id == state.id &&
+                                            !workspace.state.busy &&
+                                            agent.trackedPickleTasks().any { it.reference == item.reference }) {
+                                            "연결 또는 저장된 업무가 변경되었습니다. 다시 선택하세요."
+                                        }
+                                        agent.submitRemoteMcp(state.id, "pickle_status", item.reference.statusArguments())
+                                    }
+                                })
+                            }
+                        }
+                    }
+                    Note("업무를 선택하면 조회 승인 요청을 만듭니다. 승인 전에는 전송하지 않으며 자동 재접수하지 않습니다.")
+                }
+            }
             if (state.tools.isNotEmpty()) {
                 Box {
                     ToolOutlinedButton(onClick = { menu = true }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
@@ -172,29 +209,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
             selected?.let { tool ->
                 if (tool.description.isNotBlank()) Text(tool.description, style = MaterialTheme.typography.bodySmall)
-                if (pickle && tool.name == "pickle_status") {
-                    if (trackedPickle.isNotEmpty()) {
-                        Box {
-                            ToolOutlinedButton(onClick = { savedMenu = true }, enabled = !state.busy && !taskRunning,
-                                modifier = Modifier.fillMaxWidth()) {
-                                Text("저장된 피클 업무 선택 (${trackedPickle.size}개)")
-                            }
-                            DropdownMenu(expanded = savedMenu, onDismissRequest = { savedMenu = false }) {
-                                trackedPickle.forEach { item ->
-                                    DropdownMenuItem(text = {
-                                        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
-                                            java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))
-                                        Text("${item.reference.id} · $time")
-                                    }, onClick = {
-                                        arguments = item.reference.statusArguments().toString()
-                                        savedMenu = false
-                                    })
-                                }
-                            }
-                        }
-                    } else Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
-                    Note("선택한 업무는 다시 승인한 뒤 조회합니다. 저장 기간과 용량은 기존 작업 영수증을 따릅니다.")
-                }
+                if (pickle && tool.name == "pickle_status") Note("직접 ID를 입력하거나 위 저장된 업무를 선택하세요. 저장 기간과 용량은 기존 작업 영수증을 따릅니다.")
                 if (pickle && tool.name == "pickle_submit") Note("접수 ID를 기존 영수증에 보관합니다. 오류 또는 시간 초과 시 작업함을 먼저 확인하세요. 자동 재접수하지 않습니다.")
                 if (pickle && tool.name == "pickle_recover") Note("승인하면 최근 10개 행의 원문이 휴대폰에 수신됩니다. 일치하는 후보만 표시하며 자동 선택하지 않습니다.")
                 UiDetails("입력 규격", tool.schema)
@@ -267,10 +282,27 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 })
                 if (remote != null) {
                     val text = remote.toString(2)
-                    SelectionContainer {
-                        Text(text.take(8192), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                    val pickleSummary = if (PickleBridgeProtocol.matches(targetEndpoint) &&
+                        row.optString("targetTool") in setOf("pickle_submit", "pickle_status", "pickle_recover") &&
+                        result?.optBoolean("remoteToolError") == false) {
+                        val item = remote.optJSONArray("content")?.optJSONObject(0)
+                        (item?.takeIf { it.optString("type") == "text" }?.opt("text") as? String)
+                            ?.map { if (it.isISOControl() && it != '\n') ' ' else it }?.joinToString("")?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                    } else null
+                    if (pickleSummary != null) {
+                        val summary = pickleSummary.take(8192).let {
+                            if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it
+                        }
+                        SelectionContainer { Text(summary, style = MaterialTheme.typography.bodyMedium) }
+                        if (summary.length < pickleSummary.length) Note("요약이 길어 일부만 표시합니다.")
+                        UiDetails("응답 원문 (JSON)", text.take(8192))
+                    } else {
+                        SelectionContainer {
+                            Text(text.take(8192), style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace))
+                        }
                     }
-                    if (text.length > 8192) Note("응답이 길어 화면에는 처음 8,192자만 표시합니다.")
+                    if (text.length > 8192) Note("응답 원문이 길어 화면에는 처음 8,192자만 표시합니다.")
                 }
                 if (taskRunning && !approval) ToolOutlinedButton(onClick = {
                     model.attempt { agent.cancelReviewExecution(id) }

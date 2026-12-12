@@ -31,6 +31,76 @@ class NaverNavigationRegressionTest {
             DisplayIntent.Answer(AnswerRef(AnswerSource.MOBILE_AGENT, 1L), ReturnTarget.NAVIGATION)), false))
     }
 
+    @Test fun explicitCaptionPromptCloseRequiresCurrentPageAndDoesNotAdmitUnconfirmedClose() {
+        val page = PageSession(7L, PageMode.PROMPT, PagePhase.READY, PageContent("standby", "OpenRayneo", "실시간 힌트 준비됨"))
+        val ready = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.PromptStandby)
+        val stale = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePromptForCaption(6L))
+        assertEquals(ready, stale.state)
+        assertFalse(stale.effects.any { it is GlassesEffect.ClosePage })
+        val close = GlassesCoordinator.reduce(ready, GlassesEvent.ClosePromptForCaption(7L))
+        assertEquals(PagePhase.CLOSING, close.state.session?.phase)
+        assertTrue(close.state.session?.captionCloseRequiresPeer == true)
+        assertTrue(close.effects.any { it is GlassesEffect.ClosePage })
+        assertFalse(close.state.canSelectPhoneCaption(false))
+        val unrelated = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(6L, PageSignal.Closed()))
+        assertEquals(close.state, unrelated.state)
+        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        assertTrue(confirmed.state.canSelectPhoneCaption(false))
+        assertFalse(confirmed.state.canSelectPhoneCaption(true))
+        val failed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed("write failed")))
+        val timedOut = GlassesCoordinator.reduce(close.state, GlassesEvent.CloseTimedOut(7L))
+        for (result in listOf(failed, timedOut)) {
+            assertEquals(DisplayOwnership.YIELDED, result.state.ownership)
+            assertFalse(result.state.canSelectPhoneCaption(false))
+            assertFalse(result.effects.any { it is GlassesEffect.StartPage })
+        }
+    }
+
+    @Test fun ownedHintCanBeClosedForCaptionButUnrelatedRecordCannotBeStopped() {
+        val page = PageSession(9L, PageMode.PROMPT, PagePhase.READY,
+            PageContent("standby", "", ""), nativeHint = NativeHintStart("hint", "ko-KR", "", "ahead"))
+        val active = GlassesState(link = LinkState(LinkPhase.FULL), session = page,
+            intent = DisplayIntent.PromptStandby)
+        val identity = Any()
+        val snapshot = NavigationEntryPolicy.Snapshot(identity, "current-link", 3, true, false)
+        val release = NavigationEntryPolicy.captionPromptRelease(active, snapshot, true)
+        assertEquals(9L, release?.pageId)
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active, snapshot, false))
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(reconnectPending = true), true))
+        assertNull(NavigationEntryPolicy.captionPromptRelease(active.copy(ownership = DisplayOwnership.YIELDED), snapshot, true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(recordGeneration = 4), true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(linkScope = "later"), true))
+        assertNotEquals(release, NavigationEntryPolicy.captionPromptRelease(active, snapshot.copy(serviceIdentity = Any()), true))
+        val closing = GlassesCoordinator.reduce(active, GlassesEvent.ClosePromptForCaption(9L))
+        assertEquals(PagePhase.CLOSING, closing.state.session?.phase)
+        assertTrue(closing.state.session?.captionCloseRequiresPeer == true)
+        assertFalse(closing.state.canSelectPhoneCaption(false))
+        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        assertTrue(closed.state.canSelectPhoneCaption(false))
+        // The separate BridgeService capture gate still blocks until record drain.
+        assertFalse(closed.effects.any { it is GlassesEffect.StartPage })
+    }
+
+    @Test fun captionMayConsumeOnlyConfirmedEndedHintEvidence() {
+        val ended = GlassesState(link = LinkState(LinkPhase.FULL),
+            ownership = DisplayOwnership.YIELDED, nativeHintEnded = true)
+        assertTrue(ended.canSelectPhoneCaption(false))
+        assertFalse(ended.canSelectPhoneCaption(true))
+        assertFalse(ended.copy(nativeHintEnded = false).canSelectPhoneCaption(false))
+        assertFalse(ended.copy(error = "unconfirmed").canSelectPhoneCaption(false))
+        assertFalse(ended.copy(nativeNavigationClosePending = true).canSelectPhoneCaption(false))
+        assertFalse(ended.copy(disconnecting = true).canSelectPhoneCaption(false))
+        val external = GlassesCoordinator.reduce(ended, GlassesEvent.ExternalPage("new external page")).state
+        assertFalse(external.canSelectPhoneCaption(false))
+        val selected = GlassesCoordinator.reduce(ended,
+            GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone("ko-KR"), media = true))
+        assertEquals(DisplayOwnership.APP, selected.state.ownership)
+        assertFalse(selected.state.nativeHintEnded)
+        assertTrue(selected.state.mediaCaptionMode)
+        assertTrue(selected.effects.any { it is GlassesEffect.StartPage })
+    }
+
     @Test fun nativeReplyHandoffNeedsOwnedCompletedTurnAndNoCompetingPage() {
         val idle = GlassesState(link = LinkState(LinkPhase.FULL))
         val p = NavigationEntryPolicy
@@ -604,9 +674,7 @@ class NaverNavigationRegressionTest {
 
     // Standard RGB PNG using only classes on Android's unit-test compile
     // classpath. A constant image fits one fragment; seeded noise spans many.
-    private fun fixturePng(noise: Boolean): ByteArray {
-        val width = 184
-        val height = 90
+    private fun fixturePng(noise: Boolean, width: Int = 184, height: Int = 90): ByteArray {
         val result = java.io.ByteArrayOutputStream()
         val output = java.io.DataOutputStream(result)
         output.write(byteArrayOf(137.toByte(), 80, 78, 71, 13, 10, 26, 10))
@@ -1136,6 +1204,40 @@ class NaverNavigationRegressionTest {
         assertNull(session.peerEndReason(end("other",2)))
         assertNull(session.peerEndReason(end(sid,2).copy(mode=1)))
         assertNull(session.peerEndReason(end(sid,8)))
+    }
+
+    @Test fun observedSquareMiniProfilePreservesLegacyAndExactPngDimensions() {
+        val id = "current-query"
+        val body = org.json.JSONObject().put("request_id", id).put("code", 0).put("protocol_version", 1)
+            .put("supported_engine_profiles", org.json.JSONArray().put("PHONE_GUIDANCE_V1").put("AMAP_PB_V1"))
+            .put("supported_map_profiles", org.json.JSONArray().put("REMOTE_RASTER_FRAME_V1").put("REMOTE_VECTOR_TILE_V1").put("NONE"))
+            .put("guidance_supported", true).put("map_supported", true)
+            .put("map_frame_codec", "PNG").put("single_frame_in_flight", true)
+            .put("map_frame_fragment_size", 4096)
+            .put("mini_max_png_bytes", 65536).put("mini_max_fragment_count", 16)
+            .put("overview_map_width", 540).put("overview_map_height", 220)
+            .put("overview_max_png_bytes", 262144).put("overview_max_fragment_count", 64)
+        fun parse(w: Int, h: Int) = NativeNavigationCapabilities.parse(
+            ProtocolCodec.Message(0x31, body.put("mini_map_width", w).put("mini_map_height", h).toString(), null, 1, 0, 2), id)
+        for ((w, h) in listOf(184 to 90, 154 to 154)) {
+            val caps = checkNotNull(parse(w, h))
+            val limits = checkNotNull(caps.raster)
+            assertEquals(w, limits.mini.width)
+            assertEquals(h, limits.mini.height)
+            assertFalse(caps.shouldRetryIncompleteRaster(1))
+            val key = NativeRasterFrame.Key(NativeRouteScene.Identity("0123456789abcdef0123456789abcdef", 1, 1, "fixture-route"), 1, 1)
+            val encoded = NativeRasterFrame.encode(limits, key, NativeRasterFrame.View.MINI, fixturePng(false, w, h))
+            val header = org.json.JSONObject(encoded.fragments.first().header)
+            assertEquals(w, header.getInt("width"))
+            assertEquals(h, header.getInt("height"))
+            assertTrue(runCatching {
+                NativeRasterFrame.encode(limits, key, NativeRasterFrame.View.MINI, fixturePng(false, h, w + 1))
+            }.isFailure)
+        }
+        assertNull(parse(154, 90)?.raster)
+        assertNull(parse(185, 90)?.raster)
+        body.put("map_frame_fragment_size", 2048)
+        assertNull(parse(154, 154)?.raster)
     }
 
     @Test fun observedModeTwoCapabilityReplyRequiresExactRequestId() {
