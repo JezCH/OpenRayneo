@@ -33,10 +33,25 @@ internal object KoreanRewriteQuantity {
     // Explicit measured units from the upstream K-2 measurement vocabulary.
     // Additional SI/area notation is relevant to EDITH's report drafts.
     private val unit = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*)\s*(킬로미터|키로미터|센티미터|밀리미터|킬로그램|키로그램|밀리그램|밀리리터|미터|그램|리터|인치|피트|마일|톤|km²|km2|cm²|cm2|mm²|mm2|m²|m2|㎡|m³|m3|㎥|cm³|cm3|mm³|mm3|km|cm|mm|kg|mg|mL|ml|kWh|kW|MPa|kPa|Pa|dB|Hz|°C|℃|m|g|L|t)(?![A-Za-z0-9])""")
+    // K-2's spoken numeral and colloquial measurement vocabulary. Do not
+    // infer authorship from this uncalibrated signal; protect literal values.
+    private val nativeNumber = """(?:열한|열두|열세|열네|열다섯|열여섯|열일곱|열여덟|열아홉|스물한|스물두|스물세|스물네|다섯|여섯|일곱|여덟|아홉|스무|스물|서른|마흔|쉰|예순|일흔|여든|아흔|한|두|세|네|열)|(?=[일이삼사오육칠팔구십백천]*[십백천])(?:[이삼사오육칠팔구]?천)?(?:[이삼사오육칠팔구]?백)?(?:[이삼사오육칠팔구]?십)?[일이삼사오육칠팔구]?"""
+    private val shortUnit = """(?:센티|미리|밀리|킬로|키로)(?!미터|그램|리터|와트|바이트|암페어)"""
+    private val koreanUnit = """(?:센티미터|밀리미터|킬로미터|키로미터|킬로그램|키로그램|밀리그램|밀리리터|미터|그램|리터|인치|피트|마일|톤|$shortUnit)"""
+    // Require a word boundary or a complete common particle/quantity suffix.
+    // For example, a meter reading is not a reference to a 미터기 device.
+    private val unitTail = """(?=$|[^가-힣A-Za-z0-9]|(?:은|는|이|가|을|를|의|에|와|과|도|만|으로|로|보다|부터|까지|씩|쯤|가량|정도|이상|이하|미만|초과|당|짜리|밖에)(?=$|[^가-힣A-Za-z0-9]))"""
+    private val spoken = Regex("""(?<![가-힣0-9])($nativeNumber)[ \t\u00a0]*($koreanUnit)$unitTail""")
+    private val digitShort = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*)[ \t\u00a0]*($shortUnit)$unitTail""")
+    // Currency denomination is also a fact, even when the digits are unchanged.
+    private val currency = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*(?:[ \t\u00a0]*[백천만억조]{1,4})?)[ \t\u00a0]*(달러|유로|엔|원)$unitTail""")
     private fun tokens(pattern: Regex, text: String) = pattern.findAll(text).map {
-        it.groupValues[1] to it.groupValues[2]
+        it.groupValues[1].filterNot { ch -> ch.isWhitespace() || ch == '\u00a0' } to it.groupValues[2]
     }.toList()
     fun preserves(source: String, edited: String): Boolean =
         tokens(magnitude, source) == tokens(magnitude, edited) &&
-            tokens(unit, source) == tokens(unit, edited)
+            tokens(unit, source) == tokens(unit, edited) &&
+            tokens(spoken, source) == tokens(spoken, edited) &&
+            tokens(digitShort, source) == tokens(digitShort, edited) &&
+            tokens(currency, source) == tokens(currency, edited)
 }
