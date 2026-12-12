@@ -173,6 +173,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                observeToolResult: ((String, Result<JSONObject>) -> Unit)? = null,
                diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
                diagnosticTextAllowed: Boolean = true,
+               replyCoachRecipient: AiModelSelection.Profile? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // This exclusion is a live-only policy; never admit an excluded row to durable storage.
@@ -191,9 +192,23 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (input?.optString("recordId")?.isNotBlank() == true) input.put("derivedId", id)
         val config = selectedConfig()
         val useDirect = !AiModelSelection.legacy(config)
+        val hasCoachReference = ReplyCoachPolicy.REFERENCE_FIELDS.any { (field, _) -> input?.has(field) == true }
+        require(hasCoachReference == (replyCoachRecipient != null)) { "대화 참고 정보의 수신 모델 확인이 필요합니다." }
+        if (input != null) for ((field, revision) in ReplyCoachPolicy.REFERENCE_FIELDS) {
+            if (!input.has(field)) continue
+            require(!diagnosticTextAllowed && input.optString("recordId").isNotBlank() &&
+                input.optString("purpose").isBlank() && !input.has("references") && !input.has("history") &&
+                useDirect && kind == "hint" && hintLifetimeMs > 0L &&
+                ReplyCoachPolicy.contextAdmitted(input.optBoolean("realtimeHint"), input.optBoolean("replyCoach"),
+                    input.optString("source"), input.optLong(revision), input.optBoolean("backfill"), toolPermission != null) &&
+                automaticContext == null && memoryAllowed == null) { "대화 참고 정보는 현재 선택 모델의 실시간 응답 제안에만 사용할 수 있습니다." }
+            val value = input.get(field) as? String ?: error("대화 참고 정보 형식 오류")
+            ReplyCoachPolicy.validateReference(field, value)
+        }
         val profile = if (useDirect) checkNotNull(AiModelSelection.direct(config)) {
             "선택 모델 연결 설정이 필요합니다."
         } else null
+        check(replyCoachRecipient == null || profile == replyCoachRecipient) { "상황 메모의 수신 모델이 변경되었습니다." }
         check(!useDirect || (kind == "hint" && hintLifetimeMs > 0)) {
             "선택 모델은 현재 대화 기반 앱 도구를 지원합니다. 별도 외부 Agent 작업은 기존 연결 방식에서 실행하세요."
         }
@@ -296,7 +311,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             // Only connections the user saved can take over a free turn whose provider ran out of
             // quota. The selected profile itself is never replaced while it still has room.
-            val alternates = if (input?.optString("purpose") == "navigation_recovery") emptyList()
+            val alternates = if (input?.optString("purpose") == "navigation_recovery" ||
+                input?.has(ReplyCoachPolicy.CONTEXT_FIELD) == true ||
+                input?.has(ReplyCoachPolicy.CHOICE_FIELD) == true) emptyList()
                 else runCatching { AiModelSelection.profiles(selectedConfig()).filter { it.configured } }
                     .getOrDefault(emptyList<AiModelSelection.Profile>())
             val directPreview: ((String) -> Unit)? =
@@ -312,8 +329,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         if (valid()) request.preview?.invoke(accepted)
                     }
                 } else null
+            synchronized(lock) {
+                if (current() && requests[id] === request && request.state == "running")
+                    request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
+            }
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
                 alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview) { rawResult ->
+                synchronized(lock) {
+                    if (current() && requests[id] === request && request.state == "running")
+                        request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
+                }
                 main.post {
                     // The repository/consent can change after the inference worker finishes
                     // but before this posted callback delivers a reply to the phone or HUD.
@@ -329,6 +354,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         else {
                             val completed = result.getOrNull()
                             request.state = if (result.isSuccess) "completed" else "failed"
+                            request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SETTLED)
                             request.evidence.modelTiming.endTurn(SystemClock.elapsedRealtime() - request.queuedSinceElapsed)
                             result.exceptionOrNull()?.let(request.evidence::failed)
                             // Link the answer to the row exactly where the external-Agent branch
@@ -364,8 +390,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                         complete(result.map { it.text })
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
-                        if (result.isSuccess) synchronized(lock) {
-                            if (current()) { request.delivered = true; persist(writeOutbox = false) }
+                        synchronized(lock) {
+                            if (current() && requests[id] === request)
+                                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
+                            if (current() && result.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
                         }
                     }
                 }
@@ -379,6 +407,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         synchronized(lock) {
             if (!current()) return@synchronized
             request.delivered = true
+            if (requests[request.id] === request)
+                request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
             receipts().noteDelivered(request.id)
             // The callback already returned; do not crash the service or execute it again
             // in this process merely because the delivery marker could not be saved.

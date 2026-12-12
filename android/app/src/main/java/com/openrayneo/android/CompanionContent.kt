@@ -278,21 +278,39 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         return JSONObject().put("readBack", true).put("message", LocalScheduleRead.answer(day, rows))
     }
-    /** Two fresh reads on the same device generation, no cached empty-list inference,
-     * no mutation or cursor advancement. Failure is reported by the existing caller. */
+    /** Preserve verified sections, never infer an empty list from an error.
+     * If the first wire read fails, stop rather than send another ambiguous request.
+     * The existing operation permission and generation still fence delivery. */
     fun localBriefing(): JSONObject {
         val target = requireContentTarget()
-        val schedules = events(0, target).map { row ->
-            LocalScheduleRead.Entry(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+        val scheduleRows = events(0, target)
+        val schedule = try {
+            val schedules = scheduleRows.map { row ->
+                LocalScheduleRead.Entry(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+            }
+            LocalScheduleRead.answer(LocalScheduleRead.Day.TODAY, schedules)
+        } catch (_: org.json.JSONException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        } catch (_: DateTimeException) {
+            null
         }
-        val schedule = LocalScheduleRead.answer(LocalScheduleRead.Day.TODAY, schedules)
-        val pending = TodoHudItem.snapshot(events(1, target))
-        val unknown = synchronized(todoStateLock) {
-            check(receiptTarget() == target) { "안경 연결이 변경되었습니다." }
-            state.todos.count { it.optString("syncState") == "outcome_unknown" }
+        val todoSummary = try {
+            val pending = TodoHudItem.snapshot(events(1, target))
+            val unknown = synchronized(todoStateLock) {
+                requireContentTarget(target)
+                state.todos.count { it.optString("syncState") == "outcome_unknown" }
+            }
+            pending.size to unknown
+        } catch (failure: Exception) {
+            if (failure is InterruptedException || failure is java.util.concurrent.CancellationException) throw failure
+            requireContentTarget(target)
+            null
         }
-        return JSONObject().put("readBack", true)
-            .put("message", LocalScheduleRead.briefingAnswer(schedule, pending.size, unknown))
+        requireContentTarget(target)
+        return JSONObject().put("readBack", schedule != null && todoSummary != null)
+            .put("message", LocalScheduleRead.briefingAnswer(schedule, todoSummary?.first, todoSummary?.second))
     }
     private fun retainedTodoCursor(rows: List<JSONObject>): TodoHudPages.Cursor? =
         state.todoCursor?.takeIf { it.revision == linkRevision &&

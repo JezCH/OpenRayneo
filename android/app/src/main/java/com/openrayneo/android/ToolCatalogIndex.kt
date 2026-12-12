@@ -122,6 +122,9 @@ internal object ToolCatalogIndex {
         Entry("location_current", ToolSchemaScope.Group.CONTEXT, alwaysOn = true, aliases = listOf(
             "위치", "어디", "근처", "주변", "location", "whereami", "nearby"
         )),
+        Entry("get_phone_status", ToolSchemaScope.Group.DEVICE, aliases = listOf(
+            "휴대폰상태", "휴대폰전체상태", "핸드폰상태", "스마트폰상태", "폰상태", "폰전체상태", "휴대폰현황", "폰현황", "갤럭시상태", "갤럭시전체상태", "휴대폰배터리", "phonestatus", "phonebattery"
+        )),
         Entry("device_brightness", ToolSchemaScope.Group.DEVICE, aliases = listOf(
             "밝기", "밝게", "밝아", "어둡게", "어두워", "brightness", "dimmer", "brighter"
         ), subjects = listOf("밝기", "brightness"), verbs = listOf("올려", "높여", "낮춰", "내려", "up", "down")),

@@ -111,8 +111,8 @@ internal object NativeRasterFrame {
         val maxFragments = if (view == View.MINI) 16 else 64
         require(limits.fragmentBytes == 4096 && size.maxBytes in 1..maxBytes &&
             size.maxFragments in 1..maxFragments)
-        require(size.width == (if (view == View.MINI) 184 else 540) &&
-            size.height == (if (view == View.MINI) 90 else 220))
+        require(if (view == View.MINI) NativeNavigationCapabilities.supportsMiniSize(size.width, size.height)
+            else size.width == 540 && size.height == 220)
         require(png.size in 1..size.maxBytes)
         // Snapshot before hashing/fragmenting so the payload cannot change between operations.
         val snapshot = png.copyOf()

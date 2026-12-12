@@ -310,16 +310,22 @@ internal class LiveTranslator(
 
     /** Reuse the installed ASR; never change the user's everyday ASR settings or fall back to cloud. */
     fun mediaCaptionConfig(language: String, koreanModel: KoreanMediaModel = KoreanMediaModel.DEFAULT,
-                           twoPass: Boolean = false, credentials: JSONObject = JSONObject()): JSONObject {
+                           twoPass: Boolean = false, credentials: JSONObject = JSONObject(),
+                           translateToKorean: Boolean = false): JSONObject {
         require(language in setOf("auto", "en", "ja", "zh", "ko"))
         require(koreanModel == KoreanMediaModel.DEFAULT || language == "ko" || (language == "auto" && !twoPass))
+        val requiresTags = SpeechEnginePolicy.requiresTaggedCaption(language, translateToKorean, twoPass,
+            koreanModel != KoreanMediaModel.DEFAULT)
+        if (requiresTags) require(LocalModels.senseVoice.installed(context)) {
+            "자동 언어 감지·한국어 번역용 SenseVoice 모델을 먼저 준비하세요"
+        }
         if (language == "auto" && koreanModel != KoreanMediaModel.DEFAULT) {
-            require(LocalModels.senseVoice.installed(context)) { "자동 언어 감지용 SenseVoice 모델을 먼저 준비하세요" }
             require(LocalModels.koreanPreviewModels(koreanModel).first().installed(context)) { "선택한 한국어 스트리밍 모델을 먼저 준비하세요" }
         }
         require(!twoPass || language == "auto")
         require(!twoPass || LocalModels.nemotron.installed(context)) { "고속 2단계 인식용 Nemotron 모델을 먼저 준비하세요" }
         val engine = koreanModel.engine?.takeIf { language == "ko" } ?: when {
+            requiresTags -> SpeechEnginePolicy.SENSEVOICE_LEGACY
             language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
             // Fixed English has no need for SenseVoice language detection. Keep the automatic
             // route on the installed language-tagged engine (including optional two-pass).
@@ -334,13 +340,14 @@ internal class LiveTranslator(
         return speech.put("mediaTwoPass", twoPass).put("mediaKoreanPreview", koreanModel.name)
     }
     fun startMediaCaption(id: String, options: MediaCaptionOptions, credentials: JSONObject = JSONObject()) =
-        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
+        startSpeech(mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, credentials,
+            translateToKorean = options.translateToKorean).put("mediaAdaptiveInterim", true).put("mediaRawPcm", !options.enhancePlayback)
             .put("mediaTranslationDrafts", MediaTranslationRoute.required(options.language, options.translateToKorean)), true, false, id,
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
     fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
-        startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials)
+        startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials, translateToKorean = true)
             .put("ambientKoreanPreview", true), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
@@ -348,6 +355,12 @@ internal class LiveTranslator(
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
                             keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
                             nativeDualMode: Boolean = false) {
+        // Only LocalASR currently delivers authoritative detected-language callbacks.
+        // Do not start an apparently active automatic translation that discards every
+        // untagged interim and cannot route foreign-language finals.
+        require(!autoKorean || SpeechRounds.engine(speech) == SpeechEnginePolicy.SENSEVOICE_LEGACY) {
+            "자동 한국어 자막에 언어 판별 결과를 제공하는 SenseVoice 모델이 필요합니다"
+        }
         stop()
         nativeDual = nativeDualMode
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
