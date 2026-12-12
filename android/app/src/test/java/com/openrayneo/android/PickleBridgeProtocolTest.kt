@@ -67,8 +67,26 @@ class PickleBridgeProtocolTest {
     }
 
     @Test fun numericTaskTextStoredAsASheetNumberIsTheSameExactText() {
-        assertNotNull(PickleBridgeProtocol.submittedReference(proposal("2026"),
-            wrapped(submitted("a1b2c3d4", responseTask = 2026, requestTask = "2026"))))
+        val id = "a1b2c3d4"
+        for ((original, numeric) in listOf<Pair<String, Number>>(
+            "2026" to 2026, "9000000000" to 9000000000L, "2.5" to 2.5
+        )) {
+            val reference = checkNotNull(PickleBridgeProtocol.submittedReference(proposal(original),
+                wrapped(submitted(id, responseTask = numeric, requestTask = original))))
+            val args = reference.statusArguments()
+            PickleBridgeProtocol.validateEndpoint("pickle_status", args, endpoint)
+            val data = PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row(id, numeric, status = "done")))
+                .getJSONObject("structuredContent")
+            assertEquals(original, data.getString("task"))
+            assertEquals("done", data.getString("status"))
+            rejected { PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row(id, "different"))) }
+        }
+        val leadingZero = checkNotNull(PickleBridgeProtocol.submittedReference(proposal("0012"),
+            wrapped(submitted(id, responseTask = "0012", requestTask = "0012"))))
+        rejected { PickleBridgeProtocol.result("pickle_status", leadingZero.statusArguments(),
+            JSONObject().put("ok", true).put("row", row(id, 12))) }
         // A leading zero really is different text: 0012 is not 12.
         rejected {
             PickleBridgeProtocol.result("pickle_submit", JSONObject().put("task", "0012"),
@@ -110,6 +128,29 @@ class PickleBridgeProtocolTest {
         rejected { PickleBridgeProtocol.validate("pickle_submit", JSONObject().put("task", " 뒤 공백")) }
         rejected { PickleBridgeProtocol.validate("pickle_submit", JSONObject().put("task", "가".repeat(2001))) }
         rejected { PickleBridgeProtocol.validate("pickle_submit", JSONObject().put("task", "ok").put("extra", 1)) }
+    }
+
+    @Test fun reportedFailureCanMeanAnOwnerQuestionWithoutChangingTheWireStatus() {
+        val args = JSONObject().put("id", "a1b2c3d4").put("expected_task", task)
+        for (reply in listOf("연결 오류", "계속 진행할까요?")) {
+            val response = PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row("a1b2c3d4", task, status = "failed", reply = reply)))
+            assertEquals("failed", response.getJSONObject("structuredContent").getString("status"))
+            val text = response.getJSONArray("content").getJSONObject(0).getString("text")
+            assertTrue(text.contains("failed (실패 또는 사용자 확인 필요)"))
+            assertTrue(text.contains(reply))
+            assertTrue(text.contains("실제 업무 효과 미확인"))
+        }
+        val confirmation = PickleBridgeProtocol.result("pickle_status", args,
+            JSONObject().put("ok", true).put("row", row("a1b2c3d4", task, status = "needs_confirmation")))
+        assertEquals("needs_confirmation", confirmation.getJSONObject("structuredContent").getString("status"))
+        assertTrue(confirmation.getJSONArray("content").getJSONObject(0).getString("text").contains("피클 결과 본문 없음"))
+        val recovered = PickleBridgeProtocol.result("pickle_recover", JSONObject().put("task", task),
+            JSONObject().put("ok", true).put("rows", JSONArray().put(row("a1b2c3d4", task, status = "failed"))))
+        assertEquals("failed", recovered.getJSONObject("structuredContent").getJSONArray("candidates")
+            .getJSONObject(0).getString("status"))
+        assertTrue(recovered.getJSONArray("content").getJSONObject(0).getString("text")
+            .contains("failed (실패 또는 사용자 확인 필요)"))
     }
 
     @Test fun recoveryReturnsOnlyExactUniqueCandidates() {

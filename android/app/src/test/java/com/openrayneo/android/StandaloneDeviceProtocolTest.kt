@@ -507,6 +507,43 @@ class StandaloneDeviceProtocolTest {
         assertTrue(writes.isEmpty())
     }
 
+    @Test fun nativeHintPreservesPartialAndFinalAcrossCoordinatorAndWire() {
+        val hint = NativeHintStart("native-hint-test", "auto", "", "ahead", mode = "classic")
+        val initial = GlassesState(link = LinkState(LinkPhase.FULL))
+        var current = GlassesCoordinator.reduce(initial, GlassesEvent.StartNativeHint(hint)).state
+        val page = checkNotNull(current.session)
+        val scheduled = mutableListOf<Runnable>()
+        val results = mutableListOf<org.json.JSONObject>()
+        val display = GlassesDisplay({ bytes, claim, done ->
+            assertTrue(claim())
+            val frame = ProtocolCodec.StreamDecoder().append(bytes).single()
+            assertEquals(0x17, frame.protocol)
+            val message = ProtocolCodec.message(frame.payload)
+            if (message.type == 5) results.add(org.json.JSONObject(checkNotNull(message.json)))
+            done(Result.success(Unit))
+        }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {}, { _, _ -> }, { _, _ -> }, {})
+        display.start(page)
+        scheduled.toList().forEach { it.run() }
+        fun publish(final: Boolean) {
+            val transition = GlassesCoordinator.reduce(current,
+                GlassesEvent.StandbyText(TranslationView("AI 힌트", "같은 문장", final)))
+            current = transition.state
+            val update = transition.effects.filterIsInstance<GlassesEffect.UpdatePage>().single()
+            assertEquals(final, update.content.final)
+            display.update(update.id, update.content)
+        }
+        publish(false)
+        publish(true) // Identical text is still a distinct final result.
+        assertEquals(listOf(0, 1), results.map { it.getInt("status") })
+        assertTrue(results.all { it.getInt("mode") == 4 && it.getString("sid") == hint.sid &&
+            it.getJSONObject("content").getString("target_translation") == "같은 문장" })
+        // The old phone-owned prompt remains a complete display, not a native hint.
+        val phone = GlassesCoordinator.reduce(initial, GlassesEvent.OpenStandby).state
+        val generic = GlassesCoordinator.reduce(phone,
+            GlassesEvent.StandbyText(TranslationView("AI 힌트", "작성 중", final = false))).state
+        assertTrue(checkNotNull(generic.session).content.final)
+    }
+
     @Test fun acceptedPlaybackReasonThreeIsPeerInterruptionNotLocalCaptureFailure() {
         val subtitle = NativeSubtitleStart.phone("ko-KR")
         val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("media", ""),

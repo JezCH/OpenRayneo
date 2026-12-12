@@ -383,3 +383,9 @@ SDK 源、Dart VM 指令边界与对象池统一保留在 [JADX](../analysis/rev
 （记录保持最高级别，`NavigationEvidenceLatch`）；连接改变时全部清除，与初始化事实相同。
 能力重查期间保留上次回信作为证据，但所有写入门控只使用本次连接已回信的值
 （`verifiedNativeNavCapabilities`，查询中为 null），因此旧 profile 不会打开新的变更。
+
+### 13.1 Android 순정 PNG 지도 규격 호환
+- 실기기 관측(사용자 v3058, `4bb62dc`, 2026-12-11): 동일 연결의 상관 일치하는 `0x31` 회신 8회에서 PHONE_GUIDANCE_V1 / REMOTE_RASTER_FRAME_V1 / PNG / single=true / fragment=4096 / mini=154×154, 65536 B, 16 fragments / overview=540×220, 262144 B, 64 fragments를 보고했다. 구형 복구 규격인 184×90 고정 검증으로 `raster=false`가 되어 START 이전에 차단됐다. 최초 사용자 체감 회귀 시점은 미확인이다.
+- Android 호환 계약: 현재 회신에서 확인된 mini 크기 184×90 또는 154×154만 허용하고 협상 크기를 실제 지도 렌더 및 PNG 인코더/전송 검증까지 전달한다. overview, fragment, 용량·개수 상한, 요청 ID/세션 상관 및 CRC 검증은 기존대로 유지한다. 미확인 규격을 임의로 허용하지 않는다.
+- 수정 후보 [#576](https://github.com/JezCH/OpenRayneo/pull/576), 원래 코드 수정 `0346559`; Android 컴파일 및 validation 단위 테스트는 해당 후보에서 통과. 물리 START/READY, guidance, raster COMMITTED 및 HUD는 미검증이다. 자막의 별도 화면 점유 회귀와 수정 후보는 [#577](https://github.com/JezCH/OpenRayneo/pull/577)에 기록되어 있다.
+

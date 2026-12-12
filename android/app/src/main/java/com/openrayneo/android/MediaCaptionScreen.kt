@@ -103,7 +103,17 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
     val englishDownloading = !ambient && sourceLanguage == "en" && LocalModels.nemotron.downloading
-    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
+    val needsTaggedAsr = when (request) {
+        RealtimeCaptionRequest.AmbientKorean -> true
+        is RealtimeCaptionRequest.Media -> request.options.let {
+            SpeechEnginePolicy.requiresTaggedCaption(it.language, it.translateToKorean, it.twoPass,
+                it.koreanModel != KoreanMediaModel.DEFAULT)
+        }
+        else -> false
+    }
+    val taggedAsr = LocalModels.senseVoice
+    val taggedDownloading = needsTaggedAsr && taggedAsr.downloading
+    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading || taggedDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
@@ -115,6 +125,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         else if (request is RealtimeCaptionRequest.AmbientTranslation && request.local && !prepared) "저장된 로컬 번역 모델 연결을 먼저 확인하세요"
         else runCatching { model.service().checkRealtimeCaption(request, requirePrepared = false) }
             .exceptionOrNull()?.let { it.message ?: "자막 시작 조건 확인 실패" }
+    val releasablePrompt = if (editable && problem != null) runCatching {
+        model.service().captionPromptToRelease()
+    }.getOrNull() else null
     fun begin(item: RealtimeCaptionRequest) {
         model.attempt {
             val service = model.service()
@@ -208,6 +221,20 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 else if (capture.peerInterruptedReason != null) Note(capture.detail + " · 다시 시작할 수 있는지 확인하세요.")
                 problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                if (needsTaggedAsr && (!taggedAsr.installed(context) || taggedDownloading)) {
+                    ToolOutlinedButton(onClick = { taggedAsr.download(context.applicationContext) },
+                        enabled = editable && !taggedDownloading, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (taggedDownloading) "언어 감지 모델 받는 중 ${(taggedAsr.progress * 100).toInt()}%"
+                            else "SenseVoice 언어 감지 모델 받기 (${taggedAsr.size})")
+                    }
+                    taggedAsr.message?.let { Note(it) }
+                }
+                releasablePrompt?.let { ticket ->
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(ticket) } },
+                        enabled = editable, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (ticket.snapshot.recording) "실시간 힌트 기록 저장·종료" else "기존 안경 화면 종료")
+                    }
+                }
                 if (!ambient) {
                     SectionLabel("재생음 수집 방식")
                     Column(Modifier.selectableGroup()) {

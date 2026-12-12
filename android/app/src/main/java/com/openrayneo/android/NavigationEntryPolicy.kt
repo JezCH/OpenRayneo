@@ -15,6 +15,17 @@ internal object NavigationEntryPolicy {
     }
 
     data class Consent(val key: String, val title: String, val snapshot: Snapshot)
+    data class CaptionPromptRelease(val pageId: Long, val snapshot: Snapshot)
+
+    /** An explicit stop-and-save action applies to the exact local realtime
+     * capture, not an independent daily/meeting/always-on or native record. */
+    fun captionPromptRelease(state: GlassesState, snapshot: Snapshot,
+                             ownsRealtimeCapture: Boolean): CaptionPromptRelease? {
+        if (snapshot.reconnectPending || (snapshot.recording && !ownsRealtimeCapture)) return null
+        val page = state.session ?: return null
+        return if (canReleasePassivePrompt(state, captureBusy = false))
+            CaptionPromptRelease(page.id, snapshot) else null
+    }
 
     /** An explicit route request may release an app-owned passive AI prompt,
      * but never a recording, caption, native voice page or unknown external page.

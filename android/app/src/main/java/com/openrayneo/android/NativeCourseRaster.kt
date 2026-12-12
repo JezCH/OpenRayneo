@@ -77,9 +77,13 @@ internal object NativeCourseRaster {
 
         fun render(view: NativeRasterFrame.View, measured: NaverWalkingCourse.Point? = null,
                    travelBearingDegrees: Float? = null,
-                   maxPngBytes: Int? = null): ByteArray {
-            val width = if (view == NativeRasterFrame.View.MINI) 184 else 540
-            val height = if (view == NativeRasterFrame.View.MINI) 90 else 220
+                   maxPngBytes: Int? = null,
+                   viewLimits: NativeNavigationCapabilities.ViewLimits? = null): ByteArray {
+            // Local previews keep the legacy size; live rendering uses the current negotiated view.
+            val width = viewLimits?.width ?: if (view == NativeRasterFrame.View.MINI) 184 else 540
+            val height = viewLimits?.height ?: if (view == NativeRasterFrame.View.MINI) 90 else 220
+            require(if (view == NativeRasterFrame.View.MINI) NativeNavigationCapabilities.supportsMiniSize(width, height)
+                else width == 540 && height == 220)
             val stockBound = if (view == NativeRasterFrame.View.MINI) 65_536 else 262_144
             val upperBound = minOf(stockBound, maxPngBytes ?: stockBound)
             val margin = if (view == NativeRasterFrame.View.MINI) 9.0 else 14.0

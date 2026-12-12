@@ -32,7 +32,7 @@ import org.json.JSONObject
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
                                  focusRequest: Int = 0, onCategoryChanged: (Int) -> Unit = {}, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
     val vocabularyDraft = drafts[vocabularyKey].orEmpty()
     val vocabularyValidation = remember(vocabularyDraft) {
@@ -291,7 +291,25 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         OpticalCheckRow(checked = replyCoach, onCheckedChange = { drafts[ReplyCoachPolicy.KEY] = it.toString() }) {
             Text("실시간 힌트 · 대화 응답 제안")
         }
-        if (replyCoach) Note("선택한 AI에 기존 실시간 듣기 문맥을 보내 확인할 쟁점과 응답 초안 2개를 표시합니다. 듀얼 마이크의 바깥 채널 발화가 대상이며 화자 신원은 확정하지 않습니다. 대화 참여자 동의와 장소의 보안 규칙을 확인하세요.")
+        if (replyCoach) {
+            val scene = ReplyCoachPolicy.scene(drafts[ReplyCoachPolicy.SCENE_KEY].orEmpty())
+            val count = ReplyCoachPolicy.optionCount(drafts[ReplyCoachPolicy.COUNT_KEY].orEmpty())
+            Text("대화 상황")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ReplyCoachPolicy.Scene.entries.forEach { option ->
+                    FilterChip(selected = scene == option, onClick = { drafts[ReplyCoachPolicy.SCENE_KEY] = option.id },
+                        label = { Text(option.label) }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
+                }
+            }
+            Text("응답 초안 수")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                (2..3).forEach { n ->
+                    FilterChip(selected = count == n, onClick = { drafts[ReplyCoachPolicy.COUNT_KEY] = n.toString() },
+                        label = { Text("${n}개") }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
+                }
+            }
+            Note("선택한 AI에 기존 실시간 듣기 문맥을 보내 확인할 쟁점과 응답 초안 ${count}개를 요청합니다. 듀얼 마이크의 바깥 채널 발화가 대상이며 화자 신원은 확정하지 않습니다. 대화 참여자 동의와 장소의 보안 규칙을 확인하세요.")
+        }
         UiDetails("대화 응답 제안 상세", "기존 실시간 듣기 모드에서만 일반 힌트를 대체합니다. 별도 녹음·모델·자동 실행 없이 같은 요청에서 제안하며, 완성된 카드만 표시합니다. 종일 기록·직접 깨우기·번역 및 자막 원문은 변경하지 않습니다. 새 발화나 만료 시 이전 제안을 지웁니다. 사용자가 직접 판단하여 응답하세요.")
         val fastRealtimeHints = drafts["fastRealtimeHints"] == "true"
         OpticalCheckRow(checked = fastRealtimeHints, enabled = !replyCoach, onCheckedChange = { drafts["fastRealtimeHints"] = it.toString() }) {
