@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.Manifest
 import android.app.*
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.*
 import org.json.JSONObject
@@ -5499,7 +5501,13 @@ internal class BridgeService : Service() {
                 record.source == ConversationSource.REALTIME)
     }
 
-    fun releasePromptForCaption(expected: NavigationEntryPolicy.CaptionPromptRelease) {
+    fun releasePromptForCaption(request: RealtimeCaptionRequest,
+                                expected: NavigationEntryPolicy.CaptionPromptRelease) {
+        // A press is a fresh decision: the selected request's own preparation is
+        // verified again, then the exact owned prompt. An unprepared request never
+        // closes the screen the user is looking at, and nothing is started here.
+        val unmet = MediaCaptionStartPolicy.unmet(captionPreparation(request))
+        check(unmet == null) { unmet?.label ?: "자막 준비 상태가 바뀌었습니다. 다시 확인하세요." }
         check(captionPromptToRelease() == expected) { "안경 화면 또는 기록 상태가 바뀌었습니다. 다시 확인하세요." }
         // Same record finalization boundary as explicit navigation handoff.
         // Suppress the generic capture-stop PauseDisplay: this exact close
@@ -5509,6 +5517,40 @@ internal class BridgeService : Service() {
             conversations.stop()
         }
         dispatch(GlassesEvent.ClosePromptForCaption(expected.pageId))
+    }
+
+    /** The selected request's own preparation boundary, built from service facts.
+     *  The media screen judges the same boundary from what it observes, and the
+     *  prompt release re-checks it here. */
+    private fun captionPreparation(request: RealtimeCaptionRequest): MediaCaptionStartPolicy.Preparation {
+        val options = (request as? RealtimeCaptionRequest.Media)?.options
+        val models = options?.let { MediaCaptionStartPolicy.models(it) }
+        val mediaDownloading = options != null && models != null &&
+            (models.tagged && LocalModels.senseVoice.downloading ||
+                models.koreanPreview && LocalModels.koreanPreviewModels(options.koreanModel).first().downloading ||
+                models.nemotron && LocalModels.nemotron.downloading)
+        val local = request is RealtimeCaptionRequest.AmbientTranslation && request.local
+        return MediaCaptionStartPolicy.Preparation(
+            linked = !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting,
+            downloading = mediaDownloading ||
+                (request == RealtimeCaptionRequest.AmbientKorean && LocalModels.senseVoice.downloading),
+            media = options?.let { media ->
+                val status = if (media.backend == MediaCaptionBackend.SHIZUKU) ShizukuPlayback.status()
+                    else ShizukuPlayback.Status.READY
+                MediaCaptionStartPolicy.Media(
+                    audioGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                    backend = media.backend,
+                    shizukuReady = status == ShizukuPlayback.Status.READY,
+                    shizukuDetail = status.detail,
+                    models = MediaCaptionStartPolicy.models(media),
+                    taggedInstalled = LocalModels.senseVoice.installed(this),
+                    koreanPreviewInstalled = LocalModels.koreanPreviewModels(media.koreanModel).first().installed(this),
+                    nemotronInstalled = LocalModels.nemotron.installed(this),
+                )
+            },
+            localTranslationRequired = local,
+            localTranslationReady = local && translator.offline.readyFor(settings.read()),
+        )
     }
 
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
