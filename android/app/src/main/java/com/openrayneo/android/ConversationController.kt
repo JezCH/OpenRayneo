@@ -449,8 +449,12 @@ internal class ConversationController(private val context: Context, private val 
         val info = Round(channel, baseFrame, watchdog = if (SpeechRounds.model(config) != null)
             LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null)
         lateinit var round: SpeechRound
+        // A finishing round may still contribute its final transcript. Once
+        // removed from rounds, neither a duplicate terminal event nor delayed
+        // text belongs to this record, even within the same generation/epoch.
+        fun registered() = token == generation && epoch == asrEpoch && rounds[round] === info
         round = SpeechRounds.create(context, config, { text, begin, end, _, words -> worker.post {
-            if (token == generation && epoch == asrEpoch && state.running) {
+            if (registered() && state.running) {
                 val base = baseFrame * 1000 / 16000
                 if (state.source == ConversationSource.NATIVE && wake != null && wake == roundId) {
                     nativePartialPending = false
@@ -473,15 +477,15 @@ internal class ConversationController(private val context: Context, private val 
                 drainSentences()
             }
         } }, { message -> worker.post {
+            if (!registered()) return@post
             rounds.remove(round)
-            if (token != generation || epoch != asrEpoch) return@post
             if (activeASR[channel] === round) activeASR.remove(channel)
             if (info.watchdog != null) localAsrFault("채널 $channel: $message")
             else if (replaying) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; stop() }
             else { pauseLive("채널 $channel: $message"); if (closing && stopWriterReady) completeStop() }
         } }, { worker.post {
-            rounds.remove(round)
-            if (token == generation && epoch == asrEpoch) {
+            if (registered()) {
+                rounds.remove(round)
                 drainSentences()
                 val end = info.endFrame
                 val localEnd = if (fixedSelf(channel)) inputThrough[channel] ?: 0 else engine(channel).analyzedThroughMS * 16
@@ -491,9 +495,10 @@ internal class ConversationController(private val context: Context, private val 
                 drainAgent()
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { text -> worker.post {
-            // Live partial for the native assistant page; the final sentence still goes through drainSentences.
-            if (token == generation && epoch == asrEpoch && state.running) {
-                if (wake == roundId && text.isNotBlank()) {
+            // A draining round may commit a final, but only the active wake's
+            // current input owner can extend its interim or endpoint state.
+            if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
+                if (text.isNotBlank()) {
                     nativePartialPending = true
                     nativePartialAt = android.os.SystemClock.elapsedRealtime()
                     if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
@@ -502,8 +507,7 @@ internal class ConversationController(private val context: Context, private val 
                 if (!disposed) partial?.invoke(text, wake)
             }
         } }, if (state.source != ConversationSource.NATIVE || wake == null) null else { speaking -> worker.post {
-            if (token == generation && epoch == asrEpoch && state.running && wake == roundId &&
-                activeASR[channel] === round) {
+            if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
                 val changed = if (speaking) nativeSpeechChannels.add(channel) else nativeSpeechChannels.remove(channel)
                 if (changed) {
                     nativeSpeechChangedAt = android.os.SystemClock.elapsedRealtime()
@@ -546,9 +550,14 @@ internal class ConversationController(private val context: Context, private val 
             lanes().forEach { laneStarts[it] = base }
         } }
     }
-    fun endRound() { writer.post { worker.post {
-        if (state.running && !closing && !liveBackfill) { engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent() }
-    } } }
+    fun endRound() {
+        val token = generation
+        writer.post { worker.post {
+            if (token == generation && state.running && !closing && !liveBackfill) {
+                engines.values.forEach { it.flush() }; drainSentences(); finishRounds(); drainAgent()
+            }
+        } }
+    }
     /** Decoder loss is before the raw writer; backfill cannot recover it.
      * Latch synchronously even if a stop is already being finalized. */
     @Synchronized fun captureInputLoss(message: String) {
