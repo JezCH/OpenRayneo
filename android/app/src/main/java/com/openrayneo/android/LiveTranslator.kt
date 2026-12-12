@@ -612,6 +612,10 @@ internal class LiveTranslator(
                     autoKoreanPartial = false
                     // Do not replay an older translated pair over the abandoned draft.
                     mediaFinalSource = ""; mediaFinalTarget = ""
+                    // Every queued job belongs to this old round and is now
+                    // below the rendered boundary. Retain the translation engine
+                    // and session; an executing JNI call is not interrupted.
+                    (autoKoreanSession ?: mediaSessionId)?.let(mediaTranslation::discardPending)
                 }
             }
             resetAutoDraft()
