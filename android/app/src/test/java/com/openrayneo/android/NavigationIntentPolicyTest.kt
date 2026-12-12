@@ -112,6 +112,31 @@ class NavigationIntentPolicyTest {
             assertNull(utterance, NativeDirectNavigationPolicy.decode(
                 """{"route":"native_navigation","destination":"버거킹"}""", utterance))
         }
+        // The model can propose a route, but only an unambiguous, complete object can select it.
+        val route = NativeExplicitVoicePolicy
+        assertTrue(requireNotNull(route.decode("""{"route":"agent"}""", true)).agent)
+        assertEquals("답변", route.decode("""{"route":"answer","answer":"답변"}""", true)?.answer)
+        assertEquals("일반 답변", route.decode("일반 답변", true)?.answer)
+        assertFalse(requireNotNull(route.decode("""{"route":"agent"}""", false)).agent)
+        for (raw in listOf(
+            """{"route":"answer","route":"agent"}""",
+            """{"route":"agent","route":"answer","answer":"답변"}""",
+            """{"route":"agent"} {"route":"answer","answer":"답변"}""",
+            """{"route":"agent",}""",
+            """{'route':'agent'}""",
+            """{route:'agent'}""",
+            """{"route":"agent","extra":null}""",
+            """{"route":"answer","answer":"하나","answer":"둘"}"""
+        )) assertNull(raw, route.decode(raw, true))
+        val command = "버거킹까지 길 안내 해줘"
+        assertEquals("버거킹", NativeDirectNavigationPolicy.decode(
+            """{"route":"native_navigation","destination":"버거킹"}""", command)?.destination)
+        for (raw in listOf(
+            """{"route":"native_navigation","destination":"다른 곳","destination":"버거킹"}""",
+            """{"route":"answer","route":"native_navigation","destination":"버거킹"}""",
+            """{"route":"native_navigation","destination":"버거킹"} {}""",
+            """{'route':'native_navigation','destination':'버거킹'}"""
+        )) assertNull(raw, NativeDirectNavigationPolicy.decode(raw, command))
         // The reasons are kept apart, so a later slice can tell "asked for state" from "denied".
         assertTrue(NavigationIntentPolicy.parse("버거킹을 차로 길 안내 해줘").mode == NavigationIntentPolicy.Mode.CAR)
         assertTrue(NavigationIntentPolicy.parse("대중교통으로 강남역까지 안내해줘").mode == NavigationIntentPolicy.Mode.PUBLIC)
