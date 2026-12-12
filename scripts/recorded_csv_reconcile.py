@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit local CSV/XLSX reconciliation trial for an inert EDITH skill candidate."""
+"""Explicit local CSV/XLSX/PDF/tax XML reconciliation trial for an inert EDITH skill candidate."""
 import argparse
 import csv
 import io
@@ -212,7 +212,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reconcile-candidate", required=True, type=Path)
     p.add_argument("--map-tool", required=True, help="SOURCE=csv_reconcile or SOURCE=table_reconcile")
-    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX/PDF path")
+    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX/PDF path or selected tax XML source")
     p.add_argument("--actual", required=True, help="DECLARED_ID=local CSV/XLSX path")
     p.add_argument("--key", action="append", required=True, help="Expected column=actual column")
     p.add_argument("--amount", action="append", required=True, help="Expected column=actual column")
@@ -221,6 +221,7 @@ def main(argv=None):
     p.add_argument("--actual-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
     p.add_argument("--expected-sheet", help="Explicit worksheet name for expected .xlsx")
     p.add_argument("--actual-sheet", help="Explicit worksheet name for actual .xlsx")
+    p.add_argument("--expected-tax-xml", action="store_true", help="Explicit KEC tax XML file or directory, ordinary 0101 only")
     p.add_argument("--expected-pdf-template", type=Path, help="Explicit fixed-form JSON template for expected PDF")
     p.add_argument("--result-output", required=True, type=Path)
     a = p.parse_args(argv)
@@ -241,7 +242,14 @@ def main(argv=None):
         left, right = Path(left_path).expanduser(), Path(right_path).expanduser()
         if left.samefile(right):
             raise ReconcileError("Expected and actual must be distinct files")
-        pdf_input = left.suffix.lower() == ".pdf"
+        xml_input = a.expected_tax_xml
+        if (xml_input and (target != "table_reconcile" or a.scale != 0 or a.expected_sheet is not None
+                           or a.expected_pdf_template is not None or a.expected_encoding != "utf-8-sig"
+                           or right.suffix.lower() not in {".csv", ".xlsx"})):
+            raise ReconcileError("Tax XML requires table_reconcile, scale 0 and actual CSV/XLSX")
+        if not xml_input and (left.suffix.lower() == ".xml" or left.is_dir() or right.suffix.lower() == ".xml"):
+            raise ReconcileError("XML is supported only as explicit expected tax XML")
+        pdf_input = not xml_input and left.suffix.lower() == ".pdf"
         if (pdf_input != (a.expected_pdf_template is not None) or right.suffix.lower() == ".pdf"
                 or (pdf_input and (target != "table_reconcile" or a.expected_sheet is not None
                                   or a.expected_encoding != "utf-8-sig"))):
@@ -250,6 +258,8 @@ def main(argv=None):
                   (right, a.actual_sheet, a.actual_encoding, "actual")]
         # Validate both format choices before reading either input.
         for path, sheet, encoding, side in inputs:
+            if side == "expected" and xml_input:
+                continue
             excel = path.suffix.lower() == ".xlsx"
             if excel != (sheet is not None) or (excel and (target != "table_reconcile" or encoding != "utf-8-sig")):
                 raise ReconcileError(f"{side}: Excel requires table_reconcile and an explicit sheet; no CSV encoding")
@@ -258,7 +268,15 @@ def main(argv=None):
         tables = []
         for index, (path, sheet, encoding, side) in enumerate(inputs):
             columns = ([v[index] for v in keys], [v[index] for v in amounts])
-            if index == 0 and pdf_input:
+            if index == 0 and xml_input:
+                from recorded_tax_xml import read_batch
+                cols = columns[0] + columns[1]
+                try:
+                    rows, xml_names = read_batch(path, *columns, local_bytes, MAX_BYTES)
+                except ValueError as error:
+                    raise ReconcileError(str(error)) from None
+                tables.append(index_rows(iter([cols] + rows), *columns, a.scale, side))
+            elif index == 0 and pdf_input:
                 from recorded_pdf_fields import extract_forms
                 cols = columns[0] + columns[1]
                 try:
@@ -285,6 +303,12 @@ def main(argv=None):
             report.setdefault("inputs", {"actual": {"format": "csv"}})["expected"] = {"format": "pdf", "one_form_per_page": True}
             for item in report["missing"] + report["changed"]:
                 item["expected_page"] = item["expected_record"] - 1
+        if xml_input:
+            report["scope"] = "selected KEC 0101 XML fields and CSV/XLSX values only; signature, tax status and ERP unverified"
+            report["record_numbering"] = "expected_record = selected XML ordinal + 1; actual_record = CSV record or worksheet row"
+            report.setdefault("inputs", {"actual": {"format": "csv"}})["expected"] = {"format": "tax_xml", "files": xml_names}
+            for item in report["missing"] + report["changed"]:
+                item["expected_file"] = xml_names[item["expected_record"] - 2]
         # No input edits, external transmission, model call, or automatic activation.
         with open(a.result_output.expanduser(), "x", encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
