@@ -8,6 +8,16 @@ import org.junit.Test
 class CaptionPipelineTest {
 
     @Test
+    fun fixedLanguagePlaybackUsesAsyncOnlyForLiveSenseVoiceCaptions() {
+        val policy = CaptionSenseVoiceScheduling
+        assertTrue(policy.fixedMediaAsync(true, true, true, false))
+        assertFalse(policy.fixedMediaAsync(false, true, true, false))
+        assertFalse(policy.fixedMediaAsync(true, false, true, false))
+        assertFalse(policy.fixedMediaAsync(true, true, false, false))
+        assertFalse(policy.fixedMediaAsync(true, true, true, true))
+    }
+
+    @Test
     fun testSpacingFromTokens() {
         val tokens = arrayOf("▁안", "녕", "하", "세", "요", ".", "▁오", "늘", "▁날", "씨", "가", "▁좋", "네", "요", ".")
         assertEquals("안녕하세요. 오늘 날씨가 좋네요.", CaptionText.fromTokens(tokens))
