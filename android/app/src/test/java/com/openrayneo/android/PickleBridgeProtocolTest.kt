@@ -130,6 +130,29 @@ class PickleBridgeProtocolTest {
         rejected { PickleBridgeProtocol.validate("pickle_submit", JSONObject().put("task", "ok").put("extra", 1)) }
     }
 
+    @Test fun reportedFailureCanMeanAnOwnerQuestionWithoutChangingTheWireStatus() {
+        val args = JSONObject().put("id", "a1b2c3d4").put("expected_task", task)
+        for (reply in listOf("연결 오류", "계속 진행할까요?")) {
+            val response = PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row", row("a1b2c3d4", task, status = "failed", reply = reply)))
+            assertEquals("failed", response.getJSONObject("structuredContent").getString("status"))
+            val text = response.getJSONArray("content").getJSONObject(0).getString("text")
+            assertTrue(text.contains("failed (실패 또는 사용자 확인 필요)"))
+            assertTrue(text.contains(reply))
+            assertTrue(text.contains("실제 업무 효과 미확인"))
+        }
+        val confirmation = PickleBridgeProtocol.result("pickle_status", args,
+            JSONObject().put("ok", true).put("row", row("a1b2c3d4", task, status = "needs_confirmation")))
+        assertEquals("needs_confirmation", confirmation.getJSONObject("structuredContent").getString("status"))
+        assertTrue(confirmation.getJSONArray("content").getJSONObject(0).getString("text").contains("피클 결과 본문 없음"))
+        val recovered = PickleBridgeProtocol.result("pickle_recover", JSONObject().put("task", task),
+            JSONObject().put("ok", true).put("rows", JSONArray().put(row("a1b2c3d4", task, status = "failed"))))
+        assertEquals("failed", recovered.getJSONObject("structuredContent").getJSONArray("candidates")
+            .getJSONObject(0).getString("status"))
+        assertTrue(recovered.getJSONArray("content").getJSONObject(0).getString("text")
+            .contains("failed (실패 또는 사용자 확인 필요)"))
+    }
+
     @Test fun recoveryReturnsOnlyExactUniqueCandidates() {
         val rows = JSONArray()
             .put(row(12345678, "같은 업무", status = "done"))
