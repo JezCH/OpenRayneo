@@ -3140,7 +3140,8 @@ internal class BridgeService : Service() {
         when (effect) {
             is GlassesEffect.StartPage -> display.start(effect.session)
             is GlassesEffect.UpdatePage -> display.update(effect.id, effect.content)
-            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id)
+            is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id ||
+                state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
             GlassesEffect.ResetPage -> display.reset()
             is GlassesEffect.StartAudio -> { audioOwner = effect.id; audio.start(effect.channels) }
             GlassesEffect.StopAudio -> { audioOwner = null; audio.stop() }
@@ -3157,7 +3158,8 @@ internal class BridgeService : Service() {
                 // For the explicit hint handoff, keep the SID alive for the existing
                 // navigation write + peer-reply budget, rather than dropping a queued
                 // close after the legacy page UI timeout. No other close is changed.
-                val timeout = if (phoneNavigationHandoff?.pageId == effect.id)
+                val timeout = if (phoneNavigationHandoff?.pageId == effect.id ||
+                    state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
                     NativeNavigationStartup.WriteDeadline.WRITE_MS + NativeNavigationStartup.WriteDeadline.REPLY_MS else 1_500L
                 closeTask = Runnable { dispatch(GlassesEvent.CloseTimedOut(effect.id)) }.also { main.postDelayed(it, timeout) }
             }
@@ -5364,6 +5366,41 @@ internal class BridgeService : Service() {
         }
     }
     fun pausePrompt() { stopConversation(); dispatch(GlassesEvent.PauseDisplay) }
+
+    /** Explicit caption entry may release an owned prompt or save/stop the
+     * exact realtime hint record that owns it. Never stop other recordings
+     * or a native Assistant page. No auto-start; peer close and record drain
+     * must both finish before the ordinary caption gate opens. */
+    fun captionPromptToRelease(): NavigationEntryPolicy.CaptionPromptRelease? {
+        if (destroyed || !foreground || nativeStartProbe != null || nativeRouteWaiting ||
+            phoneNavigationHandoff != null || phoneCapabilityWait != null ||
+            pendingNativeHint != null || prompterReserved || migration.state.busy ||
+            mediaCaptionState.busy || translator.active || reconnectCapture.pending ||
+            voiceAlwaysOnStart.pending || wakePending || agent.running || codex.running ||
+            speechOutput.speaking || deviceSettings.state.initialization.recorder.occupied) return null
+        val page = state.session ?: return null
+        val record = conversations.state
+        if (record.stopping || record.reprocessing || voiceTransport.source != null ||
+            voiceTransport.nativeActive || voiceTransport.peerVoiceOpen ||
+            (audioOwner != null && audioOwner != page.id)) return null
+        val snapshot = navigationEntrySnapshot()
+        return NavigationEntryPolicy.captionPromptRelease(state, snapshot,
+            ownsRealtimeCapture = conversationOwnsDisplay && record.running &&
+                record.source == ConversationSource.REALTIME)
+    }
+
+    fun releasePromptForCaption(expected: NavigationEntryPolicy.CaptionPromptRelease) {
+        check(captionPromptToRelease() == expected) { "안경 화면 또는 기록 상태가 바뀌었습니다. 다시 확인하세요." }
+        // Same record finalization boundary as explicit navigation handoff.
+        // Suppress the generic capture-stop PauseDisplay: this exact close
+        // must wait for the matching terminal reply.
+        if (expected.snapshot.recording) {
+            conversationOwnsDisplay = false
+            conversations.stop()
+        }
+        dispatch(GlassesEvent.ClosePromptForCaption(expected.pageId))
+    }
+
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
         when (request) {
             RealtimeCaptionRequest.AmbientOriginal, RealtimeCaptionRequest.AmbientKorean -> {
@@ -5376,7 +5413,7 @@ internal class BridgeService : Service() {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
                 if (request == RealtimeCaptionRequest.AmbientKorean) {
-                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read())
+                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read(), translateToKorean = true)
                     if (requirePrepared) check(translator.mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
                 } else translator.captionConfig(settings.read())
             }
@@ -5683,15 +5720,25 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경 미디어 자막 연결 필요: " + state.link.detail + (state.link.lastFailure?.let { " · 최근 원인: $it" } ?: "")
         }
-        check(!mediaCaptionState.busy && state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
-            audioOwner == null &&
+        check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen)) {
+            when {
+                voiceTransport.peerVoiceOpen -> "안경 AI 대화 화면을 종료한 후 다시 시작하세요"
+                state.session?.phase == PagePhase.CLOSING -> "기존 안경 화면 종료 대기 중"
+                captionPromptToRelease()?.snapshot?.recording == true -> "실시간 힌트 기록을 저장·종료한 후 자막을 시작하세요"
+                captionPromptToRelease() != null -> "기존 안경 화면을 종료하면 자막을 시작할 수 있습니다"
+                state.session != null -> "현재 안경 화면을 종료한 후 다시 시작하세요"
+                else -> "안경 화면 소유 상태를 확인한 후 다시 시작하세요"
+            }
+        }
+        check(!mediaCaptionState.busy && audioOwner == null &&
             !conversations.state.running && !conversations.state.stopping && !reconnectCapture.pending &&
             voiceTransport.source == null && !voiceTransport.nativeActive && !translator.active && !prompterReserved &&
             !agent.running && !codex.running && !speechOutput.speaking && !migration.state.busy) {
             "현재 기록·안경 화면·AI 작업을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "번역 모델 준비가 끝난 후 시작하세요" }
-        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, settings.read())
+        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, settings.read(),
+            translateToKorean = options.translateToKorean)
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
         if (options.backend == MediaCaptionBackend.SHIZUKU) {
@@ -5814,7 +5861,7 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
             !agent.running && !codex.running) { "진행 중인 기록·화면·AI 작업을 먼저 종료하세요" }
         val config = settings.read()
-        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read()) else translator.captionConfig(config)
+        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read(), translateToKorean = true) else translator.captionConfig(config)
         if (wake && allowAI) check(aiConfigured()) { "먼저 모델 선택에서 AI 연결을 설정하세요" }
         cancelKoreanWake()
         cancelVoiceAlwaysOnStart()
