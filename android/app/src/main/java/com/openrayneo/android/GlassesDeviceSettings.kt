@@ -76,6 +76,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
     private var recorderReadbackScheduled = false
+    // Read-only re-asks tied to one explicit stock start wait, not to the connection.
+    private var startWaitReads = 0
     private val recorderDemand = RecorderReadbackDemand()
     @Volatile private var offlineInventoryRevision = 0L
     @Volatile private var closed = false
@@ -97,9 +99,11 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 if (initialize) readLauncherSnapshot(4, "request_general_settings", "generalSettings",
                     prefer = { it.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null })
                 else readSettingsForVoice()
-            }.getOrNull()
-            report(InitializationFact.SETTINGS,
-                if (settings?.length()?.let { it > 0 } == true) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
+            }
+            // A read that failed (timeout, rejected write, missing link) is not the same evidence as
+            // a reply that arrived without the fact: the ledger's own vocabulary keeps them apart so
+            // a diagnosis can tell "안경이 답하지 않았다" from "답에 그 값이 없었다".
+            report(InitializationFact.SETTINGS, outcomeOf(settings) { it != null && it.length() > 0 }, epoch)
             // Query only: never start, stop, resume, import, or delete the
             // device's native recording. Firmware 0x09 type 1 is read-only.
             // observeRecorder receives the actual reports in arrival order on
@@ -109,15 +113,19 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
                     NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
                 }
-            }.getOrNull()?.let { NativeRecorderState.fromReport(5, it.opt("action"), it.opt("state")) }?.takeIf { it.confirmed }
-            report(InitializationFact.RECORDER, if (recorder != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull()
-            val battery = (status?.opt("battery") as? Number)?.toDouble()
-            val brightness = (status?.opt("brightness") as? Number)?.toDouble()
+            }
+            report(InitializationFact.RECORDER,
+                outcomeOf(recorder) { row -> row != null &&
+                    NativeRecorderState.fromReport(5, row.opt("action"), row.opt("state")).confirmed },
+                epoch)
+            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }
+            val reported = status.getOrNull()
+            val battery = (reported?.opt("battery") as? Number)?.toDouble()
+            val brightness = (reported?.opt("brightness") as? Number)?.toDouble()
             val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
                 brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
-            report(InitializationFact.STATUS, if (meaningfulStatus) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            val readback = DeviceReadback.from(meaningfulStatus, settings?.length()?.let { it > 0 } == true)
+            report(InitializationFact.STATUS, outcomeOf(status) { meaningfulStatus }, epoch)
+            val readback = DeviceReadback.from(meaningfulStatus, settings.getOrNull()?.length()?.let { it > 0 } == true)
             // Clock sync is a documented send-only command, not an ACK or
             // evidence that firmware applied the clock. No account or pairing writes.
             val clock = if (initialize) runCatching {
@@ -132,9 +140,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 requests.request(0x09, 1, null) { type, body ->
                     type == 1 && body.opt("OsVersion") is String && body.optString("OsVersion").isNotBlank()
                 }?.optString("OsVersion")?.takeIf { it.length in 1..128 }
-            }.getOrNull()
-            report(InitializationFact.FIRMWARE, if (version != null) FactOutcome.REPORTED else FactOutcome.ABSENT, epoch)
-            Triple(readback, clock, version)
+            }
+            report(InitializationFact.FIRMWARE, outcomeOf(version) { it != null }, epoch)
+            Triple(readback, clock, version.getOrNull())
         }) { result ->
             if (!closed && token == revision && epoch == connectionEpoch) {
                 val actual = result.getOrNull()
@@ -152,7 +160,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
 
-    /** Ask once more, read-only, while the glasses' own recorder state is unread.
+    /**
+     * Ask once more, read-only, while the glasses' own recorder state is unread.
      * Bounded by [RecorderReadbackPolicy]; a confirmed state ends the sequence. */
     fun refreshRecorderIfUnconfirmed() {
         if (closed || recorderReadbackScheduled) return
@@ -173,6 +182,41 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             }
         }, delay)
     }
+
+    /** A read's result as the ledger records it: a failed read is not a reply that lacked the fact. */
+    private inline fun <T> outcomeOf(read: Result<T>, reported: (T) -> Boolean): FactOutcome = when {
+        read.isFailure -> FactOutcome.FAILED
+        reported(read.getOrThrow()) -> FactOutcome.REPORTED
+        else -> FactOutcome.ABSENT
+    }
+
+    /**
+     * While the user's own stock start is waiting, ask once more inside a budget that belongs to
+     * that wait — the automatic sequence ended for this connection, but the user's request is a
+     * new, bounded reason to read again, and the device's own report is the only evidence that
+     * can let it proceed. [active] is the wait itself, so ending it returns the budget and this
+     * can never become a background poll.
+     */
+    fun rereadRecorderForStartWait(active: Boolean) {
+        if (closed) return
+        if (!active) { startWaitReads = 0; return }
+        if (state.initialization.recorder.confirmed || recorderReadbackScheduled) return
+        val delay = RecorderReadbackPolicy.startWaitDelayMs(startWaitReads) ?: return
+        startWaitReads++
+        recorderReadbackScheduled = true
+        val epoch = connectionEpoch
+        main.postDelayed({
+            if (closed || epoch != connectionEpoch) return@postDelayed
+            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+            val ticket = recorderDemand.revision
+            runCatching { queryRecorderState(epoch, ticket) }.onFailure {
+                recorderReadbackScheduled = false
+            }
+        }, delay)
+    }
+
+    /** True while a read this connection scheduled is still unanswered. Read-only view. */
+    val recorderReadScheduled: Boolean get() = recorderReadbackScheduled
 
     /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
     private fun queryRecorderState(epoch: Long, ticket: Long) {
@@ -305,7 +349,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
             offlineImportNotice = state.offlineImportNotice, nativeLive = state.nativeLive)
         reported.clear()
-        recorderAttempts = 0; recorderReadbackScheduled = false; recorderDemand.reset()
+        recorderAttempts = 0; recorderReadbackScheduled = false; startWaitReads = 0; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
         changed()
     }

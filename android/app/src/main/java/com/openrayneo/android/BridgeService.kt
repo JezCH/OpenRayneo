@@ -283,7 +283,9 @@ internal class BridgeService : Service() {
         voiceTransport.nativeActive || voiceTransport.peerVoiceOpen -> "안경 AI 종료 회신 대기 · 안경의 AI 화면을 종료하세요"
         conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
         deviceSettings.state.mutating -> "안경 설정 변경 대기"
-        !deviceSettings.state.initialization.recorder.confirmed -> "안경 녹음 상태 미확인 · 다시 읽는 중"
+        !deviceSettings.state.initialization.recorder.confirmed ->
+            RecorderReadbackPolicy.waitReason(deviceSettings.state.initialization.recorder,
+                deviceSettings.recorderReadScheduled)
         deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
         state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
         !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
@@ -1227,6 +1229,11 @@ internal class BridgeService : Service() {
     }
 
     private fun pumpNativeNavigation() {
+        // A waiting stock start is the user's own bounded reason to read the recorder once more:
+        // the automatic sequence belongs to the connection, and once it ends nothing else asks.
+        // Ending the wait returns the budget, so this never becomes a background poll.
+        deviceSettings.rereadRecorderForStartWait(queuedNativeDestination != null &&
+            SystemClock.elapsedRealtime() < nativeRouteStartDeadline())
         pollPhoneCapabilityWait()
         pollNativeReconnectRoute()
         pollPhoneNavigationHandoff()
