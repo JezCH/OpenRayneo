@@ -57,16 +57,18 @@ internal object KoreanRewriteLexicon {
 
     private fun hits(text: String, genre: Genre): List<Hit> {
         if (text.isBlank() || text.length > 6000) return emptyList()
-        val quotes = quotePattern.findAll(text).map { it.range }.toList()
+        val code = KoreanRewriteStructure.codeRanges(text)
+        val prose = KoreanRewriteStructure.maskRanges(text, code)
+        val protected = code + quotePattern.findAll(prose).map { it.range }.toList()
         return compiled.mapNotNull { entry ->
             if ((entry.rule.skipMask and genre.mask) != 0) return@mapNotNull null
             val ranges = entry.regex.findAll(text).filter { match ->
-                if (match.value.isEmpty() || quotes.any {
+                if (match.value.isEmpty() || protected.any {
                         match.range.first <= it.last && match.range.last >= it.first
                     }) return@filter false
                 val start = (match.range.first - 12).coerceAtLeast(0)
                 val end = (match.range.last + 13).coerceAtMost(text.length)
-                entry.exclusion?.containsMatchIn(text.substring(start, end)) != true
+                entry.exclusion?.containsMatchIn(prose.substring(start, end)) != true
             }.map { it.range }.toList()
             if (ranges.isEmpty()) null else Hit(entry.rule, ranges)
         }.sortedWith(compareByDescending<Hit> { it.rule.priority }.thenByDescending { it.count })

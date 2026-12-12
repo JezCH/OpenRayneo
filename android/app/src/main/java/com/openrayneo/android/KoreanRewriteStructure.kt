@@ -45,9 +45,8 @@ internal object KoreanRewriteStructure {
         Regex("""중요한\s*역할을\s*(?:한다|했다|할)"""), Regex("""시사하는\s*바가\s*크"""), Regex("""의미가\s*크다""")
     )
     // A closing fence may be longer, but must use the same character.
-    private val fencedCode = Regex("(?m)^ {0,3}((`|~)\\2{2,})[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1\\2*[ \\t]*$|\\z)")
-    // Match the same complete backtick run, including spans containing shorter runs.
-    private val inlineCode = Regex("(?<!`)(`+)(?!`)[\\s\\S]*?(?<!`)\\1(?!`)")
+    private val fencedCode = Regex("(?m)^ {0,3}((`|~)\\2{2,}+)[^\\n]*\\n[\\s\\S]*?(?:^ {0,3}\\1\\2*[ \\t]*$|\\z)")
+    private val tickRun = Regex("`+")
     // Upstream CLI finalizer appends this metadata; phone edits return only prose.
     private val summaryBlock = Regex("""<!--\s*HUMANIZE-SUMMARY\b[\s\S]*?(?:-->|\z)""")
     private val quotes = Regex(""""[^"]+"|“[^”]+”|‘[^’]+’|「[^」]+」|『[^』]+』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9])""")
@@ -57,9 +56,49 @@ internal object KoreanRewriteStructure {
     private fun mask(regex: Regex, text: String) = regex.replace(text) { m ->
         m.value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
     }
-    private fun codes(text: String): List<String> = fencedCode.findAll(text).map { it.value }.toList() +
-        inlineCode.findAll(mask(fencedCode, text)).map { it.value }.toList()
-    private fun withoutCode(text: String) = mask(inlineCode, mask(fencedCode, text))
+    // Match whole runs by length, without backtracking across long malformed input.
+    // Do not pair inline delimiters across a fenced block.
+    private fun inlineRanges(text: String, start: Int, end: Int): List<IntRange> {
+        val runs = tickRun.findAll(text.substring(start, end)).map { it.range }.toList()
+        val next = IntArray(runs.size) { -1 }
+        val lastByLength = HashMap<Int, Int>()
+        for (i in runs.indices.reversed()) {
+            val length = runs[i].last - runs[i].first + 1
+            next[i] = lastByLength.put(length, i) ?: -1
+        }
+        val spans = ArrayList<IntRange>()
+        var i = 0
+        while (i < runs.size) {
+            val j = next[i]
+            if (j < 0) { i++; continue }
+            spans.add((start + runs[i].first)..(start + runs[j].last))
+            i = j + 1
+        }
+        return spans
+    }
+
+    internal fun codeRanges(text: String): List<IntRange> {
+        val spans = ArrayList<IntRange>()
+        var start = 0
+        for (fence in fencedCode.findAll(text)) {
+            spans.addAll(inlineRanges(text, start, fence.range.first))
+            spans.add(fence.range)
+            start = fence.range.last + 1
+        }
+        spans.addAll(inlineRanges(text, start, text.length))
+        return spans
+    }
+
+    internal fun maskRanges(text: String, spans: List<IntRange>): String {
+        if (spans.isEmpty()) return text
+        val chars = text.toCharArray()
+        for (span in spans) for (i in span) if (chars[i] != '\n') chars[i] = ' '
+        return String(chars)
+    }
+
+    internal fun maskCode(text: String): String = maskRanges(text, codeRanges(text))
+    private fun codes(text: String): List<String> = codeRanges(text).map { text.substring(it) }
+    private fun withoutCode(text: String) = maskCode(text)
     private fun quoteCounts(text: String) = quotes.findAll(withoutCode(text))
         .map { it.value }.groupingBy { it }.eachCount()
     private fun body(text: String) = mask(quotes, withoutCode(text))

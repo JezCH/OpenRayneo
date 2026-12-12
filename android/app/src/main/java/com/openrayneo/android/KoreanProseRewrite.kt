@@ -60,7 +60,8 @@ internal object KoreanProseRewrite {
     internal fun addedConnectiveComma(source: String, edited: String): Boolean {
         fun norm(text: String) = whitespace.replace(text.trim(), " ")
         val original = commaSentenceSplit.split(source).map(::norm).toSet()
-        val spans = commaQuotes.findAll(edited).map { it.range }.toList()
+        val code = KoreanRewriteStructure.codeRanges(edited)
+        val spans = code + commaQuotes.findAll(KoreanRewriteStructure.maskRanges(edited, code)).map { it.range }.toList()
         var start = 0
         for (boundary in commaSentenceSplit.findAll(edited)) {
             val end = boundary.range.first

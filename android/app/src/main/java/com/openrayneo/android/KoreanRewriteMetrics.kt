@@ -37,7 +37,7 @@ internal object KoreanRewriteMetrics {
         val pronounDensity: Double, val deulOveruseRate: Double,
         val nestedClauseCount: Int, val progressiveAspectRate: Double)
     private val quotes = Regex("""("[^"\n]+"|“[^”\n]+”|‘[^’\n]+’|「[^」\n]+」|『[^』\n]+』|(?<![A-Za-z0-9])'[^'\n]+'(?![A-Za-z0-9]))""")
-    private val protectedSpans = Regex("(?:\u0060{3})[\\s\\S]*?(?:\u0060{3}|$)|\u0060[^\u0060\\n]+\u0060|https?://\\S+")
+    private val protectedSpans = Regex("https?://\\S+")
     private val sentenceSplit = Regex("""(?<=[.!?。])\s+|\n""")
     private val paragraphSplit = Regex("""\n\s*\n""")
     private val whitespace = Regex("""\s+""")
@@ -88,7 +88,7 @@ internal object KoreanRewriteMetrics {
 
     private fun mask(text: String): String {
         fun blank(value: String) = value.map { if (it == '\n') '\n' else ' ' }.joinToString("")
-        return quotes.replace(protectedSpans.replace(text) { blank(it.value) }) { blank(it.value) }
+        return quotes.replace(protectedSpans.replace(KoreanRewriteStructure.maskCode(text)) { blank(it.value) }) { blank(it.value) }
     }
     private fun tokens(text: String) = whitespace.split(text.trim()).filter { it.isNotEmpty() }
     private fun words(text: String) = tokens(text).map { punctuation.replace(it, "") }.filter { it.isNotEmpty() }
