@@ -103,7 +103,17 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // the download progress is rendered in a separate LazyColumn item.
     val twoPassDownloading = (request as? RealtimeCaptionRequest.Media)?.options?.twoPass == true && LocalModels.nemotron.downloading
     val englishDownloading = !ambient && sourceLanguage == "en" && LocalModels.nemotron.downloading
-    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading
+    val needsTaggedAsr = when (request) {
+        RealtimeCaptionRequest.AmbientKorean -> true
+        is RealtimeCaptionRequest.Media -> request.options.let {
+            SpeechEnginePolicy.requiresTaggedCaption(it.language, it.translateToKorean, it.twoPass,
+                it.koreanModel != KoreanMediaModel.DEFAULT)
+        }
+        else -> false
+    }
+    val taggedAsr = LocalModels.senseVoice
+    val taggedDownloading = needsTaggedAsr && taggedAsr.downloading
+    val trialDownloading = selectedTrial?.downloading == true || twoPassDownloading || englishDownloading || taggedDownloading
     val prep = preparation(request)
     val prepared = s.offlineReady && address.trim() == model.config.optString("offlineTranslationUrl") &&
         translationModel.trim() == model.config.optString("offlineTranslationModel") &&
@@ -211,6 +221,14 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 else if (capture.peerInterruptedReason != null) Note(capture.detail + " · 다시 시작할 수 있는지 확인하세요.")
                 problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
+                if (needsTaggedAsr && (!taggedAsr.installed(context) || taggedDownloading)) {
+                    ToolOutlinedButton(onClick = { taggedAsr.download(context.applicationContext) },
+                        enabled = editable && !taggedDownloading, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (taggedDownloading) "언어 감지 모델 받는 중 ${(taggedAsr.progress * 100).toInt()}%"
+                            else "SenseVoice 언어 감지 모델 받기 (${taggedAsr.size})")
+                    }
+                    taggedAsr.message?.let { Note(it) }
+                }
                 releasablePrompt?.let { ticket ->
                     ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(ticket) } },
                         enabled = editable, modifier = Modifier.fillMaxWidth()) {

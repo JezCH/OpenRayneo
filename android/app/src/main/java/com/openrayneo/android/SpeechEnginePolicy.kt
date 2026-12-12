@@ -128,6 +128,12 @@ internal object SpeechEnginePolicy {
      * Captions for one language. [koreanModel] is the user's explicit Korean-only choice; an
      * explicitly saved legacy engine is respected. Everything automatic goes non-Chinese.
      */
+    // Only the existing SenseVoice callback path supplies authoritative language
+    // tags for automatic Korean translation and automatic two-pass/preview correction.
+    fun requiresTaggedCaption(language: String, translateToKorean: Boolean,
+                              twoPass: Boolean, explicitPreview: Boolean): Boolean =
+        language == "auto" && (translateToKorean || twoPass || explicitPreview)
+
     fun captionEngine(language: String, available: Availability, koreanModel: String? = null): String {
         if (language == "ko") return koreanModel ?: when {
             available.installed(KOREAN_STREAM) -> KOREAN_STREAM

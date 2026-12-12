@@ -5245,7 +5245,7 @@ internal class BridgeService : Service() {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
                 if (request == RealtimeCaptionRequest.AmbientKorean) {
-                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read())
+                    translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read(), translateToKorean = true)
                     if (requirePrepared) check(translator.mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
                 } else translator.captionConfig(settings.read())
             }
@@ -5569,7 +5569,8 @@ internal class BridgeService : Service() {
             "현재 기록·안경 화면·AI 작업을 먼저 종료하세요"
         }
         check(!translator.mediaTranslation.state.preparing) { "번역 모델 준비가 끝난 후 시작하세요" }
-        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, settings.read())
+        translator.mediaCaptionConfig(options.language, options.koreanModel, options.twoPass, settings.read(),
+            translateToKorean = options.translateToKorean)
         if (requirePrepared && MediaTranslationRoute.required(options.language, options.translateToKorean))
             check(translator.mediaTranslation.state.readyFor(options.language)) { "내장 한국어 번역 모델을 먼저 준비하세요" }
         if (options.backend == MediaCaptionBackend.SHIZUKU) {
@@ -5692,7 +5693,7 @@ internal class BridgeService : Service() {
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy && !prompterReserved &&
             !agent.running && !codex.running) { "진행 중인 기록·화면·AI 작업을 먼저 종료하세요" }
         val config = settings.read()
-        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read()) else translator.captionConfig(config)
+        if (autoKorean) translator.mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = settings.read(), translateToKorean = true) else translator.captionConfig(config)
         if (wake && allowAI) check(aiConfigured()) { "먼저 모델 선택에서 AI 연결을 설정하세요" }
         cancelKoreanWake()
         cancelVoiceAlwaysOnStart()
