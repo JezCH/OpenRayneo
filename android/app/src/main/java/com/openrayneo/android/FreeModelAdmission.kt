@@ -29,6 +29,10 @@ import java.net.URI
  * account is refused with it. A model-level refusal — the provider says *this model* is gone
  * (404/410) or rejected *this model's* payload (413) — belongs to the model, even when the
  * bucket is shared: one retired id in a shared pool must not close the models that still answer.
+ * Those model keys are capped ([MAX_MODEL_STATES]) because the durable ledger refuses to be read
+ * past its own key limit, and an unreadable ledger fails every free call closed; past the cap a
+ * model-level refusal is learned against the bucket again, which is the older, conservative
+ * behaviour.
  *
  * The separate ChatGPT subscription route and remaining unknown endpoints are unmanaged:
  * that is not proof of a free or verified supply chain (GT-02/05).
@@ -343,6 +347,20 @@ internal class FreeModelAdmission(
         return own ?: inputCeiling[key]
     }
 
+    /**
+     * The key a model-level fact goes to, or the bucket key when it cannot have its own.
+     *
+     * A per-model scope is already its own bucket, so it always qualifies. A shared pool's model
+     * gets a key of its own until [MAX_MODEL_STATES] such keys exist: the durable ledger refuses
+     * to be read past its key limit, and an unreadable ledger closes every free call.
+     */
+    private fun modelStateKey(route: Route, key: String): String {
+        val model = modelKeyOf(route) ?: return key
+        if (model == key || model in ineligible || model in inputCeiling) return model
+        val used = ineligible.keys.count { '/' in it } + inputCeiling.keys.count { '/' in it }
+        return if (used < MAX_MODEL_STATES) model else key
+    }
+
     /** The hosted provider behind a response URL, for failure accounting. */
     fun routeForHost(host: String?): Route? {
         val provider = providers[host?.lowercase()?.trim()?.trimEnd('.')] ?: return null
@@ -496,7 +514,7 @@ internal class FreeModelAdmission(
                     val budget = limit.tokensPerMinute.takeIf { it > 0 } ?: MIN_TOKENS_PER_MINUTE
                     // A payload this provider refused is a fact about the model that sent it. In a
                     // shared pool the pool key would narrow every sibling's request too.
-                    val ceiling = modelKeyOf(route) ?: key
+                    val ceiling = modelStateKey(route, key)
                     val known = inputCeiling[ceiling] ?: inputCeiling[key] ?: budget
                     inputCeiling[ceiling] = maxOf(MIN_INPUT_CEILING, minOf(known, budget) / 2)
                 }
@@ -509,7 +527,7 @@ internal class FreeModelAdmission(
                 ProviderFailureSignals.Kind.AUTH -> ineligible[key] = "auth"
                 // "This model is gone" is about the model, not the bucket: closing a shared pool
                 // here would refuse models that still answer. Account-level codes stay on the key.
-                ProviderFailureSignals.Kind.RETIRED -> ineligible[modelKeyOf(route) ?: key] = "retired"
+                ProviderFailureSignals.Kind.RETIRED -> ineligible[modelStateKey(route, key)] = "retired"
                 ProviderFailureSignals.Kind.UNKNOWN -> Unit
             }
             // The cooldown and the learned failure state survive a restart: a new process must
@@ -1016,6 +1034,12 @@ internal class FreeModelAdmission(
         private const val MAX_SETTLED = 4_096
         /** A model part of a stored key; the ledger itself caps a whole key at 196 characters. */
         private const val MAX_MODEL_KEY_CHARS = 128
+        /**
+         * Model keys a shared pool may learn for itself. The durable ledger refuses to be read
+         * past its own key limit (an unreadable ledger closes every free call), so model-level
+         * state is bounded; past this the bucket key takes the fact again.
+         */
+        private const val MAX_MODEL_STATES = 64
         private const val MAX_COOLDOWN = 3_600_000L
         private const val MAX_UNAVAILABLE_COOLDOWN = 300_000L
         /** Re-probe interval for a rolling day bucket, which publishes no reset instant. */

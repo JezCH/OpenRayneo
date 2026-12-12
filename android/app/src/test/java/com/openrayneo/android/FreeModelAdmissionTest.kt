@@ -391,6 +391,44 @@ class FreeModelAdmissionTest {
             is FreeModelAdmission.Outcome.Managed)
     }
 
+    @Test fun modelLevelStateIsBoundedSoTheLedgerStaysReadable() {
+        // A shared pool can see arbitrarily many model ids; model keys are capped and the fact
+        // falls back to the bucket instead of growing the ledger past what it can decode.
+        val a = admission()
+        for (index in 0 until 64) a.noteFailure(openRouter(a, "vendor/gone-$index:free"), 404)
+        // 64 recorded models do not close the pool: a model the app never asked is still answered.
+        assertTrue(a.admit(openRouter(a, "vendor/fresh:free"), "hi") is FreeModelAdmission.Outcome.Managed)
+        assertEquals("retired", (a.admit(openRouter(a, "vendor/gone-0:free"), "hi")
+            as FreeModelAdmission.Outcome.Refused).code)
+        // The 65th model has no key of its own, so its "gone" answer lands on the bucket — the
+        // older, conservative behaviour — rather than making the ledger undecodable.
+        a.noteFailure(openRouter(a, "vendor/one-too-many:free"), 404)
+        assertEquals("retired", (a.admit(openRouter(a, "vendor/fresh:free"), "hi")
+            as FreeModelAdmission.Outcome.Refused).code)
+    }
+
+    @Test fun aModelLevelGoneStateSurvivesARestartWithoutClosingThePool() {
+        val stored = StringBuilder()
+        val store = object : DurableTextStore {
+            override fun read(): String? = stored.toString().ifEmpty { null }
+            override fun write(payload: String) {
+                stored.setLength(0)
+                stored.append(payload)
+            }
+        }
+        val first = FreeModelAdmission({ now }, store = store)
+        val gone = first.route(custom, "https://openrouter.ai/api/v1", "meta/llama-3.3-70b:free")
+        assertEquals("retired", first.noteFailure(gone, 404))
+        // A new process reads the same record: one model still gone, the pool still open.
+        val restarted = FreeModelAdmission({ now + 1_000 }, store = store)
+        assertEquals("retired", (restarted.admit(restarted.route(custom,
+            "https://openrouter.ai/api/v1", "meta/llama-3.3-70b:free"), "hi")
+            as FreeModelAdmission.Outcome.Refused).code)
+        assertTrue(restarted.admit(restarted.route(custom,
+            "https://openrouter.ai/api/v1", "nvidia/nemotron-3.5-lightning:free"), "hi")
+            is FreeModelAdmission.Outcome.Managed)
+    }
+
     @Test fun aPerModelProviderRecordsTheGoneModelOnItsOwnBucket() {
         val a = admission()
         val gone = groq(a)
