@@ -100,7 +100,7 @@ internal object EdithPrecisionGeometry {
     // The first reference used clipped 10/4/2-unit edge highlights; smooth
     // their transitions so a small native raster does not turn them into stripes.
     private data class EdgeReflection(val x:Double,val y:Double,val ux:Double,val uy:Double,
-                                      val length:Double,val light:Boolean,val color:C) {
+                                      val length:Double,val light:Boolean,val color:C,val rim:C) {
         fun alpha(px:Double,py:Double):Double {
             val dx=px-x;val dy=py-y
             val along=(dx*ux+dy*uy)/length
@@ -112,10 +112,18 @@ internal object EdithPrecisionGeometry {
                 return t*t*(3-2*t)
             }
             val peak=if(along<.45).15+(.88-.15)*along/.45 else .88+(.23-.88)*(along-.45)/.55
-            val broad=(if(light).08 else .10)*fade(5.0)
-            val shoulder=(if(light).12 else .22)*fade(2.0)
+            val broad=(if(light).28 else .10)*fade(5.0)
+            val shoulder=(if(light).26 else .22)*fade(if(light)2.8 else 2.0)
             val highlight=peak*fade(1.0)
             return 1-(1-broad)*(1-shoulder)*(1-highlight)
+        }
+        // A white crest alone disappears on a white surface. Pair the narrow
+        // specular crest with a darker reflected shoulder inside the same face.
+        fun colorAt(px:Double,py:Double):C {
+            if(!light)return color
+            val distance=abs((px-x)*uy-(py-y)*ux)
+            val t=(1-distance/1.25).coerceIn(0.0,1.0)
+            return rim.mix(color,t*t*(3-2*t))
         }
     }
     private data class Coating(val x:Double,val y:Double,val dx:Double,val dy:Double,val front:Boolean,
@@ -124,8 +132,8 @@ internal object EdithPrecisionGeometry {
             val t=((px-x)*dx+(py-y)*dy).coerceIn(0.0,1.0)
             // On white surfaces, the original translucent rear planes nearly
             // disappear. Strengthen only the material coating, not its geometry.
-            val start=if(front) (if(lightSurface).32 else .27) else (if(lightSurface).18 else .12)
-            val shoulder=if(front) (if(lightSurface).15 else .11) else (if(lightSurface).09 else .06)
+            val start=if(front) (if(lightSurface).40 else .27) else (if(lightSurface).22 else .12)
+            val shoulder=if(front) (if(lightSurface).18 else .11) else (if(lightSurface).115 else .06)
             return when {
                 t<.16 -> start+(shoulder-start)*t/.16
                 t<.68 -> shoulder+(.025-shoulder)*(t-.16)/.52
@@ -198,7 +206,10 @@ internal object EdithPrecisionGeometry {
             for(i in 1..n){val t=start+(end-start)*i/n;val prev=start+(end-start)*(i-1)/n;val next=vertices(t)
                 for(j in 0 until section.lastIndex){val spec=abs((before[j+1]-before[j]).cross(next[j+1]-before[j]).unit().dot(half)).pow(16);val bevel=j==1||j==3
                     val fac=if(!metal||j==2)1.0 else if(bevel).83+.17*spec else .36+.20*spec
-                    fun tint(t:Double)=base(t).mix(p.high,if(metal&&bevel).23+.25*spec else 0.0).shade(fac).alpha(if(metal)1.0 else a.alpha)
+                    // Day bevels retain a darker base away from the light and a
+                    // more directional crest; keep night metal exactly unchanged.
+                    val crest=if(metal&&bevel) { if(light).10+.60*spec else .23+.25*spec } else 0.0
+                    fun tint(t:Double)=base(t).mix(p.high,crest).shade(fac).alpha(if(metal)1.0 else a.alpha)
                     if(under)quad(before[j],before[j+1],next[j+1],next[j],well[j],well[j+1],well[j+1],well[j])
                     else quad(before[j],before[j+1],next[j+1],next[j],tint(prev),tint(prev),tint(t),tint(t),metal)
                 };before=next
@@ -223,7 +234,7 @@ internal object EdithPrecisionGeometry {
             val dx=E.x-M.x;val dy=E.y-M.y;val length=(dx*dx+dy*dy).coerceAtLeast(1.0)
             val ex=B.x-A.x;val ey=B.y-A.y;val edgeLength=hypot(ex,ey)
             val reflection=if(!compact&&(b.front||b.id=="rear-top")&&edgeLength>1e-6)
-                EdgeReflection(A.x,A.y,ex/edgeLength,ey/edgeLength,edgeLength,light,if(light)p.high else p.silver)
+                EdgeReflection(A.x,A.y,ex/edgeLength,ey/edgeLength,edgeLength,light,if(light)p.high else p.silver,p.shadow)
                 else null
             val coating=Coating(M.x,M.y,dx/length,dy/length,b.front,reflection,light)
             b.faces.forEach{ val x=pts[it[0]];val y=pts[it[1]];val z=pts[it[2]];tri(x,y,z,p.glass,coating=coating) }
@@ -288,12 +299,13 @@ internal object EdithPrecisionGeometry {
                         // panel is blended into the scene; it shares panel depth.
                         val reflection=coating?.reflection
                         val reflected=reflection?.alpha(px,py)?:0.0
+                        val reflectedColor=if(reflected>0)reflection?.colorAt(px,py) else null
                         val base=al*(1-reflected)
                         val opacity=base+reflected
                         val j=k*4;val rem=(1-opacity).toFloat()
-                        rgba[j]=((A*t.ca.r+B*t.cb.r+C*t.cc.r)*base+(reflection?.color?.r?:0.0)*reflected).toFloat()+rgba[j]*rem
-                        rgba[j+1]=((A*t.ca.g+B*t.cb.g+C*t.cc.g)*base+(reflection?.color?.g?:0.0)*reflected).toFloat()+rgba[j+1]*rem
-                        rgba[j+2]=((A*t.ca.b+B*t.cb.b+C*t.cc.b)*base+(reflection?.color?.b?:0.0)*reflected).toFloat()+rgba[j+2]*rem
+                        rgba[j]=((A*t.ca.r+B*t.cb.r+C*t.cc.r)*base+(reflectedColor?.r?:0.0)*reflected).toFloat()+rgba[j]*rem
+                        rgba[j+1]=((A*t.ca.g+B*t.cb.g+C*t.cc.g)*base+(reflectedColor?.g?:0.0)*reflected).toFloat()+rgba[j+1]*rem
+                        rgba[j+2]=((A*t.ca.b+B*t.cb.b+C*t.cc.b)*base+(reflectedColor?.b?:0.0)*reflected).toFloat()+rgba[j+2]*rem
                         rgba[j+3]=opacity.toFloat()+rgba[j+3]*rem;if(t.solid)depth[k]=z.toFloat()
                     };l+=da;m+=db
                 }
