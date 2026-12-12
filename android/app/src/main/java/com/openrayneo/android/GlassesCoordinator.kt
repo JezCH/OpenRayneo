@@ -248,7 +248,9 @@ internal object GlassesCoordinator {
                             "안경 화면 종료 회신 미확인 · 안경 화면을 종료한 뒤 연결을 다시 시작하세요" else null
                         state = state.copy(session = null)
                         if (closeError != null) {
-                            // An unconfirmed close cannot transfer the lease to a new function.
+                            // A thrown executor close can still own its local SID.
+                            // Retire that executor as well; never transfer an unconfirmed lease.
+                            resetSession()
                             setIntent(DisplayIntent.Idle)
                             state = state.copy(error = closeError, blockedRevision = state.revision,
                                 ownership = DisplayOwnership.YIELDED)

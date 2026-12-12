@@ -45,12 +45,13 @@ class NaverNavigationRegressionTest {
         assertFalse(close.state.canSelectPhoneCaption(false))
         val unrelated = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(6L, PageSignal.Closed()))
         assertEquals(close.state, unrelated.state)
-        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed(peerConfirmed = true)))
         assertTrue(confirmed.state.canSelectPhoneCaption(false))
         assertFalse(confirmed.state.canSelectPhoneCaption(true))
         val failed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed("write failed")))
         val timedOut = GlassesCoordinator.reduce(close.state, GlassesEvent.CloseTimedOut(7L))
-        for (result in listOf(failed, timedOut)) {
+        val writeOnly = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        for (result in listOf(failed, timedOut, writeOnly)) {
             assertEquals(DisplayOwnership.YIELDED, result.state.ownership)
             assertFalse(result.state.canSelectPhoneCaption(false))
             assertFalse(result.effects.any { it is GlassesEffect.StartPage })
@@ -76,10 +77,38 @@ class NaverNavigationRegressionTest {
         assertEquals(PagePhase.CLOSING, closing.state.session?.phase)
         assertTrue(closing.state.session?.captionCloseRequiresPeer == true)
         assertFalse(closing.state.canSelectPhoneCaption(false))
-        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
         assertTrue(closed.state.canSelectPhoneCaption(false))
         // The separate BridgeService capture gate still blocks until record drain.
         assertFalse(closed.effects.any { it is GlassesEffect.StartPage })
+
+        // The failed-display path must not turn a socket write into a confirmed
+        // terminal, nor leave the old error after a matching peer terminal.
+        val fault = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(9L, PageSignal.Failed("display failed")))
+        assertEquals(DisplayIntent.Idle, fault.state.intent)
+        assertEquals(PagePhase.CLOSING, fault.state.session?.phase)
+        assertTrue(fault.state.session?.failureCloseRequiresPeer == true)
+        assertNotNull(fault.state.error)
+        val cleanup = GlassesCoordinator.reduce(fault.state, GlassesEvent.PauseDisplay)
+        assertNotNull(cleanup.state.error)
+        val stale = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(8L, PageSignal.Closed(peerConfirmed = true)))
+        assertEquals(cleanup.state, stale.state)
+        val recovered = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
+        assertNull(recovered.state.error)
+        assertNull(recovered.state.session)
+        assertEquals(DisplayIntent.Idle, recovered.state.intent)
+        assertEquals(DisplayOwnership.APP, recovered.state.ownership)
+        assertFalse(recovered.effects.any { it is GlassesEffect.StartPage })
+        val reserve = GlassesCoordinator.reduce(recovered.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, reserve.state.intent)
+        val uncertain = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        assertEquals(DisplayOwnership.YIELDED, uncertain.state.ownership)
+        assertNotNull(uncertain.state.error)
+        assertTrue(uncertain.effects.contains(GlassesEffect.ResetPage))
+        assertFalse(uncertain.effects.any { it is GlassesEffect.StartPage })
+        val external = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.ExternalPage("external"))
+        val late = GlassesCoordinator.reduce(external.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
+        assertEquals(external.state, late.state)
     }
 
     @Test fun captionMayConsumeOnlyConfirmedEndedHintEvidence() {
