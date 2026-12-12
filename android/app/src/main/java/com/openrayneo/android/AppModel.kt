@@ -216,6 +216,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val aiConfigured get() = if (aiLegacy) state.agentServer.enabled else AiModelSelection.direct(config) != null
     val aiReady get() = aiConfigured && (!aiLegacy || state.agentServer.pollRecent)
     val aiStatus get() = if (aiLegacy) state.agentServer.receiverStatus
+        else if (AiModelSelection.disabled(config)) "선택 AI 중지됨 · 모델을 다시 선택하세요"
         else AiModelSelection.label(config) + if (aiConfigured) " · 설정됨 (응답 확인 별도)" else " · 연결 필요"
     val aiSwitchAllowed get() = !subscriptionBusy && !state.conversation.running && !state.conversation.stopping &&
         !state.conversation.summarizing && !state.translationActive && !state.wakeActive && !state.wakePending &&
@@ -230,15 +231,27 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             }
             val current = settings.read()
             check(AiModelSelection.settingsSnapshot(current) == expectedSettings) { "AI 설정이 변경되었습니다. 다시 열어 확인하세요." }
-            require(profile == null || profile.id == id)
+            require(profile == null || profile.id == id && id != AiModelSelection.DISABLED)
             val values = mutableMapOf(AiModelSelection.KEY to id)
             if (profile != null) values[AiModelSelection.PROFILES] = AiModelSelection.withProfile(current, profile, modelIds)
             val proposed = JSONObject(current.toString())
             values.forEach { (k,v) -> proposed.put(k,v) }
-            require(id == AiModelSelection.LEGACY || AiModelSelection.direct(proposed) != null) {
+            require(id in setOf(AiModelSelection.LEGACY, AiModelSelection.DISABLED) || AiModelSelection.direct(proposed) != null) {
                 "선택 모델 연결 정보가 준비되지 않았습니다"
             }
             commitConfig(values, expectedSettings)
+            saved = true
+        }
+        return saved
+    }
+
+    fun removeApiProvider(id: String, expectedSettings: Pair<String, String>): Boolean {
+        var saved = false
+        attempt {
+            check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "진행 중인 AI·기록·번역 작업을 종료하세요." }
+            val current = settings.read()
+            check(AiModelSelection.settingsSnapshot(current) == expectedSettings) { "AI 설정이 변경되었습니다. 다시 열어 확인하세요." }
+            commitConfig(AiModelSelection.removal(current, id), expectedSettings)
             saved = true
         }
         return saved
@@ -1114,7 +1127,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             AiModelSelection.direct(old) != AiModelSelection.direct(updated)
         if (selectionChanged) {
             check(aiSwitchAllowed && bridge?.canSwitchAiModel() == true) { "진행 중인 작업이 있어 모델을 변경하지 않았습니다" }
-            require(AiModelSelection.legacy(updated) || AiModelSelection.direct(updated) != null)
+            require(AiModelSelection.legacy(updated) || AiModelSelection.disabled(updated) || AiModelSelection.direct(updated) != null)
         }
         val mobileChanged = old.optString("mobileAgentBackend") != updated.optString("mobileAgentBackend")
         // Keep the existing archive intact until the user explicitly starts a

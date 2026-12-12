@@ -270,15 +270,15 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
         const val BUNDLED_JSON = """
 {
   "schema": 3,
-  "updatedAt": "2026-12-04",
+  "updatedAt": "2026-12-12",
   "providers": [
     {
       "id": "groq",
       "hosts": ["api.groq.com"],
       "supplyChain": "verified",
-      "freeModelRule": "any",
+      "freeModelRule": "listed",
       "quotaScope": "model",
-      "note": "Groq 공식 표 기준 모델별 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 응답 헤더와 계정 실제 한도 우선",
+      "note": "Groq 등록된 무료 모델만 허용 · GPT-OSS 공식 표 30 RPM·8,000 TPM·1,000 RPD·200,000 TPD · 계정 Free 등급과 실제 한도 별도 확인",
       "limits": {"rpm": 30, "tpm": 8000, "rpd": 1000, "tpd": 200000},
       "outputCap": {"param": "max_completion_tokens", "maxAnswerTokens": 2048,
                     "sourceUrl": "https://console.groq.com/docs/api-reference", "verifiedAt": "2026-12-02"},
@@ -343,7 +343,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "supplyChain": "verified",
       "freeModelRule": "suffix:free",
       "quotaScope": "provider",
-      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전)를 모든 :free 모델이 함께 사용 · :free 비중국계 모델만 허용",
+      "reset": "calendar-day:UTC",
+      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전)를 모든 :free 모델이 함께 사용 · UTC 자정(한국 09시) 리셋 · 실제 계정 한도 별도 확인",
       "limits": {"rpm": 20, "tpm": 0, "rpd": 50, "tpd": 0},
       "models": []
     }

@@ -4,6 +4,7 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import { resolve } from "node:path";
+import { createHash } from "node:crypto";
 function fail(message){throw new Error(message)}
 
 function normalize(p){
@@ -268,17 +269,83 @@ function reconcile(plan,batchNumber){
   console.log(JSON.stringify({main:s.main,batch:batchNumber,total:records.length,missing,unresolved,newPRs,records},null,2));
   if(missing.length||unresolved.length)process.exitCode=2;
 }
+// Prepare one local, revision-pinned handoff; never submit it to a model or write a ref.
+const REVIEW_LIMIT=200_000;
+function reviewGit(cwd,args){
+  return execFileSync("git",["--no-replace-objects","--no-lazy-fetch","--literal-pathspecs",...args],
+    {cwd,maxBuffer:REVIEW_LIMIT+1,stdio:["ignore","pipe","pipe"]});
+}
+function reviewText(bytes){return new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes)}
+function reviewInput(path){
+  const bytes=readFileSync(path);
+  if(bytes.length>REVIEW_LIMIT)fail("Review input exceeds packet limit");
+  return reviewText(bytes);
+}
+function reviewPacket(base,head,criteriaPath,cwd=process.cwd()){
+  const read=(...args)=>reviewText(reviewGit(cwd,args));
+  for(const sha of [base,head]){
+    if(!/^[a-f0-9]{40}$/.test(sha)||read("cat-file","-t",sha).trim()!=="commit")fail("Use exact commit SHAs for review");
+  }
+  if(read("rev-parse","--is-shallow-repository").trim()!=="false")fail("Full history required for review");
+  reviewGit(cwd,["merge-base","--is-ancestor",base,head]);
+  if(base===head)fail("No changed revision to review");
+  const criteria=reviewInput(criteriaPath);
+  if(!criteria.trim()||criteria.includes("\0"))fail("Provide original user acceptance criteria as nonempty UTF-8 text");
+  const diff=(...flags)=>read("--attr-source="+head,"diff","--no-ext-diff","--no-textconv","--no-renames","--no-relative","--ignore-submodules=none","--no-color",...flags,base,head,"--");
+  const raw=diff("--raw","--no-abbrev","-z");
+  const patch=diff("--patch","--full-index","--src-prefix=a/","--dst-prefix=b/","--submodule=short");
+  if(!raw||!patch)fail("No tree changes to review");
+  const packet={schema:1,base,head,criteria,rawChanges:raw.split("\0").slice(0,-1),patch};
+  packet.packetId=createHash("sha256").update(JSON.stringify(packet)).digest("hex");
+  packet.reviewInstruction="Inspect original criteria and pinned source before author conclusions. For each finding return {claim,anchors:[{revision:'base' or 'head',path,start,end,quote}]} with 1-based inclusive lines and exact source text (LF between lines, no final line break). Include packetId and findings in the response object; use anchors:[] for missing evidence. A source match does not prove a defect. Compare original and proposed fix on the same acceptance conditions. Do not expand permissions.";
+  packet.limits="Local packet only; no CI, independent review, source-readback, binary content or physical acceptance is established. Check current head before use. Share only after checking for confidential data. Git 2.43+ recommended.";
+  const output=JSON.stringify(packet,null,2)+"\n";
+  if(Buffer.byteLength(output,"utf8")>REVIEW_LIMIT)fail("Review packet exceeds 200000 bytes; split the scope explicitly instead of truncating evidence");
+  return output;
+}
+// A returned review is untrusted data. Read only pinned Git objects, never run a proposed fix.
+function reviewCheck(base,head,criteriaPath,findingsPath,cwd=process.cwd()){
+  const packet=JSON.parse(reviewPacket(base,head,criteriaPath,cwd));
+  const response=JSON.parse(reviewInput(findingsPath));
+  if(!response||response.packetId!==packet.packetId||!Array.isArray(response.findings))fail("Review does not match this exact evidence packet");
+  function inspect(anchor){
+    const {revision,path,start,end,quote}=anchor??{};
+    if(!["base","head"].includes(revision)||typeof path!=="string"||!path||path.includes("\0")||
+      !Number.isSafeInteger(start)||!Number.isSafeInteger(end)||start<1||end<start||typeof quote!=="string")return "invalid_anchor";
+    try{
+      const entry=reviewText(reviewGit(cwd,["ls-tree","--full-tree","-z",packet[revision],"--",path]));
+      const match=/^(100644|100755) blob ([a-f0-9]{40})\t([^\0]+)\0$/.exec(entry);
+      if(!match||match[3]!==path)return "source_unavailable";
+      const source=reviewText(reviewGit(cwd,["cat-file","blob",match[2]]));
+      if(source.includes("\0"))return "source_unavailable";
+      const lines=source.split(/\r?\n/);
+      if(source.endsWith("\n"))lines.pop();
+      return end<=lines.length&&lines.slice(start-1,end).join("\n")===quote?"source_match":"source_mismatch";
+    }catch{return "source_unavailable";}
+  }
+  const findings=response.findings.map((finding,index)=>{
+    if(!finding||typeof finding.claim!=="string"||!finding.claim.trim()||!Array.isArray(finding.anchors))fail("Invalid finding at index "+index);
+    const anchors=finding.anchors.map(inspect);
+    return {index,anchors,status:anchors.length&&anchors.every(x=>x==="source_match")?"anchors_match":"needs_evidence"};
+  });
+  return {packetId:packet.packetId,base,head,findings,approval:false,note:"Only quoted source is checked; correctness, reviewer identity, completeness and proposed fixes remain unverified. No merge or execution authorized."};
+}
+
 function main(){
   const [cmd,...a]=process.argv.slice(2);
   if(cmd==="inventory"&&a.length===2){
     const [repo,path]=a;if(!/^[-\w.]+\/[-\w.]+$/.test(repo))fail("Invalid repository");
     const s=stable(repo),p=makePlan(repo,s.main,s.prs);writePlan(path,p);console.log(JSON.stringify(summary(p),null,2));
+  }else if(cmd==="review-packet"&&a.length===3){
+    process.stdout.write(reviewPacket(a[0],a[1],a[2]));
+  }else if(cmd==="review-check"&&a.length===4){
+    console.log(JSON.stringify(reviewCheck(a[0],a[1],a[2],a[3]),null,2));
   }else if(cmd==="stage"&&a.length===3)stage(readPlan(a[0]),a[1],a[2]);
   else if(cmd==="publish"&&a.length===2)publish(readPlan(a[0]),a[1]);
   else if(cmd==="verify"&&a.length===3&&/^[1-9]\d*$/.test(a[2])){
     const v=verifyLocal(readPlan(a[0]),a[1],Number(a[2]));
     console.log(JSON.stringify({head:v.tip,branch:v.branch,included:v.chosen.map(p=>p.number),nextBacklog:v.snapshot.nextBacklog,note:"Coverage verified; independent review and required CI still necessary"},null,2));
   }else if(cmd==="reconcile"&&a.length===2&&/^[1-9]\d*$/.test(a[1]))reconcile(readPlan(a[0]),Number(a[1]));
-  else fail("Usage: inventory OWNER/REPO PLAN | stage PLAN WORKTREE batch/NAME | publish PLAN WORKTREE | verify PLAN WORKTREE BATCH_PR | reconcile PLAN BATCH_PR");
+  else fail("Usage: inventory OWNER/REPO PLAN | stage PLAN WORKTREE batch/NAME | publish PLAN WORKTREE | verify PLAN WORKTREE BATCH_PR | reconcile PLAN BATCH_PR | review-packet BASE_SHA HEAD_SHA CRITERIA_FILE | review-check BASE_SHA HEAD_SHA CRITERIA_FILE FINDINGS_FILE");
 }
 try{main()}catch(e){console.error(e.message);process.exitCode=1}

@@ -71,6 +71,11 @@ internal class RelayTaskReceipts(
                 book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED,
                     delivery = TaskReceiptBook.Delivery.ACCEPTED)
             }
+            // A late completion and its acceptance are separate durable writes. On restore
+            // the saved terminal outbox report can repair a missed acceptance without replay.
+            TaskReceiptBook.Execution.COMPLETED -> if (current.delivery == TaskReceiptBook.Delivery.PENDING) {
+                book.transition(id, delivery = TaskReceiptBook.Delivery.ACCEPTED)
+            }
             else -> Unit
         }
     }

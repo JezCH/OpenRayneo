@@ -9,6 +9,7 @@ internal object AiModelSelection {
     const val KEY = "aiModelSelection"
     const val PROFILES = "aiModelProfiles"
     const val LEGACY = "legacy"
+    const val DISABLED = "disabled"
     const val GPT = "gpt"
     const val CHATGPT_PLAN = "chatgpt-plan"
     const val RAYNEO = "rayneo"
@@ -62,6 +63,7 @@ internal object AiModelSelection {
         profile.reasoningEffort in reasoningOptions(profile)
     fun selected(config: JSONObject): String = config.optString(KEY).ifBlank { LEGACY }
     fun legacy(config: JSONObject) = selected(config) == LEGACY
+    fun disabled(config: JSONObject) = selected(config) == DISABLED
     fun settingsSnapshot(config: JSONObject): Pair<String, String> = selected(config) to config.optString(PROFILES)
     const val MAX_SAVED_MODELS = 32
     fun validModelId(id: String): Boolean = id.length in 1..256 && id == id.trim() &&
@@ -159,6 +161,7 @@ internal object AiModelSelection {
     fun direct(config: JSONObject): Profile? = profiles(config).firstOrNull { it.id == selected(config) && it.configured }
     fun label(config: JSONObject): String = when (val id = selected(config)) {
         LEGACY -> "기존 연결 방식"
+        DISABLED -> "선택 AI 중지"
         GPT -> "GPT API"
         CHATGPT_PLAN -> "ChatGPT 구독"
         RAYNEO -> "RayNeo AI"
@@ -168,6 +171,23 @@ internal object AiModelSelection {
     fun endpoint(config: JSONObject): Profile? = if (legacy(config))
         Profile(LEGACY, "기존 요약 모델", config.optString("modelUrl"), config.optString("modelName"), config.optString("modelKey")).takeIf { it.configured }
         else direct(config)
+    /** Removing an API profile never selects a different recipient, even if it was active.
+     * Preserve the exact unrelated stored rows; ChatGPT subscription uses its own revocation path. */
+    fun removal(config: JSONObject, id: String): Map<String, String> {
+        require(id == GPT || id.matches(Regex("custom-[a-f0-9-]{36}"))) { "삭제할 API 공급자를 확인하세요." }
+        val rows = JSONArray(config.optString(PROFILES, "[]"))
+        val kept = JSONArray()
+        var matches = 0
+        for (i in 0 until rows.length()) {
+            val row = rows.get(i)
+            if ((row as? JSONObject)?.opt("id") == id) matches++ else kept.put(row)
+        }
+        require(matches == 1 && profiles(config).any { it.id == id }) { "공급자 목록이 변경되었습니다. 다시 확인하세요." }
+        return mutableMapOf(PROFILES to kept.toString()).apply {
+            if (selected(config) == id) put(KEY, DISABLED)
+        }
+    }
+
     fun withProfile(config: JSONObject, profile: Profile, modelIds: List<String>? = null): String {
         require(profile.configured && validModelId(profile.model) && ((profile.id == GPT || profile.id == CHATGPT_PLAN) && profile.url == GPT_URL ||
             profile.id.matches(Regex("custom-[a-f0-9-]{36}"))))

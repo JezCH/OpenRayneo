@@ -17,7 +17,34 @@ internal enum class NativeRecorderState {
         fun from(code: Int?) = when(code) {
             1 -> RECORDING; 2 -> PAUSED; 3 -> IDLE; else -> UNKNOWN
         }
+
+        private fun exactCode(value: Any?): Int? = (value as? Number)?.toDouble()?.let {
+            it.toInt().takeIf { code -> code.toDouble() == it }
+        }
+
+        // A type5 action2 device report is evidence; a control request,
+        // transport success, fractional or string value is not.
+        fun fromReport(type: Int, action: Any?, state: Any?): NativeRecorderState =
+            if (type == 5 && exactCode(action) == 2) from(exactCode(state)) else UNKNOWN
+
+        // Lifecycle traffic is a readback hint, never authorization to start,
+        // stop or import recording. Failed controls can also require a read.
+        fun controlHint(type: Int, action: Any?): Boolean =
+            type in setOf(1, 4, 8, 9) && exactCode(action) in 1..2
     }
+}
+
+/** Main-thread demand for a fresh state after observed recorder activity.
+ * A result issued before a newer hint cannot settle the newer demand. */
+internal class RecorderReadbackDemand {
+    var revision = 0L; private set
+    private var settled = 0L
+    val pending get() = revision != settled
+    fun hint() { revision++ }
+    fun complete(ticket: Long, confirmed: Boolean) {
+        if (confirmed && ticket == revision) settled = ticket
+    }
+    fun reset() { revision = 0; settled = 0 }
 }
 
 internal data class DeviceInitialization(

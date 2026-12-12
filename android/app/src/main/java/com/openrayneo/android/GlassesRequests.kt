@@ -87,6 +87,12 @@ internal class GlassesRequests(private val main: Handler,
         }
     }
     fun request(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
+                matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? =
+        requestWithDispatch(protocol, type, body, wait, overBle, {}, matches)
+
+    /** Dispatch receipt is only permission to accept correlated ingress, not peer acknowledgement. */
+    fun requestWithDispatch(protocol: Int, type: Int, body: JSONObject?, wait: Boolean = true, overBle: Boolean = false,
+                onDispatched: () -> Unit,
                 matches: (Int, JSONObject) -> Boolean = { reply, _ -> reply == type }): JSONObject? {
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed
@@ -132,7 +138,7 @@ internal class GlassesRequests(private val main: Handler,
                     correlation.begin(operation.correlationKey)
                 }
                 trace(operation, "transport-enqueue", "wait=$wait")
-                sender(frame, { window.claimTransport(generation) }) { result ->
+                sender(frame, { window.claimTransport(generation).also { if (it) onDispatched() } }) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
                     if (window.valid(generation) && operation.latch.count > 0L) {
                         if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }

@@ -71,6 +71,7 @@
 | `audioIncomplete` | 可选 true：已知原音频写入失败，恢复后的可用前缀也不代表完整原音频；旧对象缺字段默认 false（不证明完整） |
 | `speakerPeople,channelPolicy,processingCursors` | 记录内身份映射、声道策略、每路处理游标 |
 | `audioAnchors` | 各收音轮次 PCM offset 与手机接收墙钟映射 |
+| `nativeMarkers`（可选） | Android 原生录音标记：id、positionSeconds（相对整秒）、content、source（phone/glasses）、timeBasis、createdAt（Unix ms）；不是转写，不保证 Mac 客户端显示或往返保留 |
 
 `audioAnchors` 形如 `[{"offsetMS":20000,"receivedAt":1794800000000,"timeBasis":"received"}]`。
 它保存实际接收时刻，不声称眼镜提供了可证实的原始发声时间。

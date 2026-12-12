@@ -120,8 +120,8 @@ internal enum class TransportFailure {
 /**
  * A refusal named by the closed vocabulary, carrying the free-budget code that produced it when
  * there was one. The message is the same text the user saw before, so every existing caller keeps
- * its behaviour; [quotaExhausted] is the only new thing a caller may act on, and the only move it
- * allows is the next free candidate for the same turn ([ModelRouter.next]).
+ * its behaviour; [quotaExhausted] and [modelGone] are the only new things a caller may act on, and
+ * the only move they allow is the next free candidate for the same turn ([ModelRouter.next]).
  */
 internal class ModelCallRefusal(
     val failure: TransportFailure,
@@ -132,9 +132,20 @@ internal class ModelCallRefusal(
     val quotaExhausted: Boolean
         get() = failure == TransportFailure.RATE_LIMITED || code in QUOTA_CODES
 
+    /**
+     * The provider said this model no longer exists (404/410). Nothing was generated and nothing
+     * was charged on the attempt, so another free model may take the same turn instead of the
+     * user losing it. A refused payment, an auth failure or a rejected payload is not this.
+     */
+    val modelGone: Boolean
+        get() = failure == TransportFailure.DEPRECATED || code in GONE_CODES
+
     companion object {
         /** The free-budget codes that mean "this provider has no room right now". */
         val QUOTA_CODES = setOf("cooling-down", "requests-minute", "requests-day", "tokens-minute", "tokens-day")
+
+        /** The free-budget codes that mean "the provider does not serve this model any more". */
+        val GONE_CODES = setOf("retired")
 
         /** Maps a [FreeModelAdmission] refusal code to the closed vocabulary. */
         fun of(code: String): TransportFailure = when (code) {

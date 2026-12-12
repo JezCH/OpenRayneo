@@ -18,6 +18,26 @@ internal data class TeleprompterState(val documents: List<JSONObject> = emptyLis
     val paused: Boolean = false, val busy: Boolean = false, val notice: String = "원고를 저장한 뒤 안경으로 전송",
     val smartFollow: Boolean = false, val followStatus: String = "", val followOffset: Int = 0, val followTotal: Int = 0,
     val timedLyrics: Boolean = false, val singingLyrics: Boolean = false)
+/** Stock SDK y0.l routes TELEPROMPTER type9 getData() independently of JSON.
+ * A packet alone cannot authorize capture. Retain the owned-document gate;
+ * only absent/empty metadata is the legacy unidentified-document form. */
+internal object TeleprompterAudioIngress {
+    fun hasAudio(frame: ProtocolCodec.Frame): Boolean =
+        frame.protocol == 0x14 && !frame.acknowledgement &&
+            frame.decodedMessage.type == 9 && frame.decodedMessage.audio?.isNotEmpty() == true
+
+    fun owns(frame: ProtocolCodec.Frame, current: TeleprompterState, connected: Boolean): Boolean {
+        if (!connected || !current.smartFollow || current.active == null || current.paused || current.busy ||
+            !hasAudio(frame)) return false
+        val raw = frame.decodedMessage.json
+        if (raw.isNullOrEmpty()) return true
+        val body = runCatching { JSONObject(raw) }.getOrNull() ?: return false
+        if (!body.has("did")) return true
+        val did = body.opt("did") as? String ?: return false
+        return did.isEmpty() || did == current.active
+    }
+}
+
 internal class TeleprompterLibrary(private val context: Context, private val requests: GlassesRequests, private val changed: () -> Unit,
     private val followAllowed: () -> Boolean = { true }) {
     private val folder = File(context.filesDir, "scripts").apply { mkdirs() }
@@ -260,17 +280,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     /** Identify activity from our reserved document, not every 0x14 frame.
      * Call before observe() can change active/paused on a peer event. */
     fun ownsDisplayActivity(frame: ProtocolCodec.Frame): Boolean {
-        if (frame.protocol != 0x14 || disconnected) return false
+        if (frame.protocol != 0x14 || frame.acknowledgement || disconnected) return false
         val current = state
-        val message = ProtocolCodec.message(frame.payload)
+        val message = frame.decodedMessage
+        if (message.type == 9) return TeleprompterAudioIngress.owns(frame, current, !disconnected)
         val body = message.json?.let(::JSONObject)
         val did = body?.optString("did").orEmpty()
-        if (message.type == 9) {
-            // Audio alone cannot identify a document. Only the already active
-            // smart-follow receiver can claim it, never a pending launch.
-            return current.smartFollow && current.active != null && !current.paused && !current.busy &&
-                message.audio?.isNotEmpty() == true && (did.isEmpty() || did == current.active)
-        }
         if (did.isEmpty() || body == null || body.optInt("code", 1) != 1) return false
         val action = body.optInt("action")
         return when (message.type) {
@@ -288,10 +303,10 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                 if (fields.firstOrNull { it.number == 1 }?.bytes?.toString(Charsets.UTF_8) == task)
                     check(transfer.offer(field)) { "프롬프터 파일 응답 대기열이 가득 참" }
             }
-        } else if (frame.protocol == 0x14) {
-            val message = ProtocolCodec.message(frame.payload)
+        } else if (frame.protocol == 0x14 && !frame.acknowledgement) {
+            val message = frame.decodedMessage
             if (message.type == 9) {
-                if (ownsDisplayActivity(frame)) message.audio?.let(follow::accept)
+                if (TeleprompterAudioIngress.owns(frame, state, !disconnected)) message.audio?.let(follow::accept)
                 return
             }
             val body = message.json?.let(::JSONObject) ?: return

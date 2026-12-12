@@ -89,6 +89,21 @@ internal data class AttributedMemory(
             v.getString("subject"), v.getString("text"), v.optString("kind", "陈述"), v.getLong("updatedAt"))
     }
 }
+/** Relative audio bookmark, not a transcript or wall-clock start estimate. */
+internal data class NativeRecordingMarker(
+    val id: String = UUID.randomUUID().toString(), val positionSeconds: Long,
+    val content: String = "", val source: String, val timeBasis: String,
+    val createdAt: Long = System.currentTimeMillis()
+) {
+    init { require(positionSeconds >= 0 && id.isNotBlank() && source in setOf("phone", "glasses")) }
+    fun json() = JSONObject().put("id", id).put("positionSeconds", positionSeconds)
+        .put("content", content).put("source", source).put("timeBasis", timeBasis).put("createdAt", createdAt)
+    companion object {
+        fun parse(v: JSONObject) = NativeRecordingMarker(v.getString("id"), v.getLong("positionSeconds"),
+            v.optString("content"), v.getString("source"), v.getString("timeBasis"), v.getLong("createdAt"))
+        fun parseList(a: JSONArray) = List(a.length()) { parse(a.getJSONObject(it)) }
+    }
+}
 internal data class ConversationRecord(
     val id: String = UUID.randomUUID().toString(), val mode: ConversationMode,
     val createdAt: Long = System.currentTimeMillis(), val title: String = mode.title + " 기록",
@@ -107,6 +122,7 @@ internal data class ConversationRecord(
     // The end of the last utterance the running summary covered ([SummaryCoverage]); 0 covers none,
     // so a first pass reads the whole record exactly as before.
     val summaryCoveredThrough: Long = 0L,
+    val nativeMarkers: List<NativeRecordingMarker> = emptyList(),
 ) {
     fun completedFrames(channel: Int): Long = processingCursors[channel.toString()] ?: segments.filter { it.sourceChannel == channel }.maxOfOrNull { it.endMS * 16 } ?: 0L
     fun anchorAt(offsetMS: Long): AudioAnchor? = audioAnchors.filter { it.offsetMS <= offsetMS }.maxByOrNull { it.offsetMS }
@@ -124,6 +140,7 @@ internal data class ConversationRecord(
         .put("audioAnchors", JSONArray(audioAnchors.map { it.json() })).put("audioChannels", audioChannels)
         .put("channelPolicy", channelPolicy).put("processingCursors", JSONObject(processingCursors))
         .apply { if (transcriptOnly) put("transcriptOnly", true); if (transcriptIncomplete) put("transcriptIncomplete", true); if (audioIncomplete) put("audioIncomplete", true); if (summaryCoveredThrough > 0) put("summaryCoveredThrough", summaryCoveredThrough) }
+        .apply { if (nativeMarkers.isNotEmpty()) put("nativeMarkers", JSONArray(nativeMarkers.map { it.json() })) }
         .put("speakerSamples", JSONObject().apply { speakerSamples.forEach { (id, samples) -> put(id, JSONArray(samples.map { JSONArray(it.toList()) })) } })
     companion object {
         fun parse(v: JSONObject) = ConversationRecord(v.getString("id"), ConversationMode.valueOf(v.getString("mode")), v.getLong("createdAt"), v.getString("title"),
@@ -141,7 +158,8 @@ internal data class ConversationRecord(
             v.optJSONArray("audioAnchors")?.let { a -> List(a.length()) { AudioAnchor.parse(a.getJSONObject(it)) } } ?: emptyList(), v.optInt("audioChannels", 1), v.optString("channelPolicy", "legacy_selected_mono"),
             v.optJSONObject("processingCursors")?.let { rows -> rows.keys().asSequence().associateWith { rows.getLong(it) } } ?: emptyMap(),
             v.optBoolean("transcriptOnly"), v.optBoolean("transcriptIncomplete"), v.optBoolean("audioIncomplete"),
-            v.optLong("summaryCoveredThrough"))
+            v.optLong("summaryCoveredThrough"),
+            v.optJSONArray("nativeMarkers")?.let { NativeRecordingMarker.parseList(it) } ?: emptyList())
     }
 }
 internal data class ConversationState(

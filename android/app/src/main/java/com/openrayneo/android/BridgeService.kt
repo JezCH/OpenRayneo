@@ -2,8 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.Manifest
 import android.app.*
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.*
 import org.json.JSONObject
@@ -66,6 +68,8 @@ internal class BridgeService : Service() {
     lateinit var voiceTransport: GlassesVoiceTransport; private set
     lateinit var requests: GlassesRequests; private set
     lateinit var deviceSettings: GlassesDeviceSettings; private set
+    private lateinit var nativeOfflineImport: NativeOfflineImport
+    private lateinit var nativeLiveRecorder: NativeLiveRecorder
     lateinit var teleprompter: TeleprompterLibrary; private set
     lateinit var agentServer: LocalAgentServer; private set
     lateinit var recordSync: RecordSyncServer; private set
@@ -279,7 +283,9 @@ internal class BridgeService : Service() {
         voiceTransport.nativeActive || voiceTransport.peerVoiceOpen -> "안경 AI 종료 회신 대기 · 안경의 AI 화면을 종료하세요"
         conversations.state.stopping || conversations.state.running || voiceTransport.source != null || audioOwner != null -> "기존 음성 세션 종료 대기"
         deviceSettings.state.mutating -> "안경 설정 변경 대기"
-        !deviceSettings.state.initialization.recorder.confirmed -> "안경 녹음 상태 미확인 · 다시 읽는 중"
+        !deviceSettings.state.initialization.recorder.confirmed ->
+            RecorderReadbackPolicy.waitReason(deviceSettings.state.initialization.recorder,
+                deviceSettings.recorderReadScheduled)
         deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE -> "안경 녹음 유휴 상태 확인 대기"
         state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
         !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
@@ -1223,6 +1229,11 @@ internal class BridgeService : Service() {
     }
 
     private fun pumpNativeNavigation() {
+        // A waiting stock start is the user's own bounded reason to read the recorder once more:
+        // the automatic sequence belongs to the connection, and once it ends nothing else asks.
+        // Ending the wait returns the budget, so this never becomes a background poll.
+        deviceSettings.rereadRecorderForStartWait(queuedNativeDestination != null &&
+            SystemClock.elapsedRealtime() < nativeRouteStartDeadline())
         pollPhoneCapabilityWait()
         pollNativeReconnectRoute()
         pollPhoneNavigationHandoff()
@@ -1675,7 +1686,8 @@ internal class BridgeService : Service() {
         canQueryNativeNavigation() &&
             state.intent == DisplayIntent.Idle && state.session == null && !conversations.state.running &&
             !conversations.state.stopping && !translator.active && !voiceTransport.nativeActive &&
-            !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied
+            !voiceTransport.peerVoiceOpen && !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
+            !nativeOfflineImport.busy && !nativeLiveRecorder.busy
     private fun negotiateNativeNavigation() {
         val now = SystemClock.elapsedRealtime()
         if (nativeNavQuerySettled || nativeNavQueryAttempts >= 2 ||
@@ -2376,7 +2388,78 @@ internal class BridgeService : Service() {
         check(!conversations.state.running && !conversations.state.stopping && voiceTransport.source == null &&
             !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy) { "현재 음성·기록 기능을 먼저 종료하세요" }
     }
+    fun refreshNativeOfflineRecordings() {
+        check(!nativeLiveRecorder.busy) { "녹음 수신 세션을 먼저 종료하세요" }
+        check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "안경 연결을 먼저 확인하세요" }
+        check(!conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null) {
+            "현재 음성·기록 기능을 먼저 종료하세요"
+        }
+        deviceSettings.refreshOfflineRecordings()
+    }
+
+    fun importNativeOfflineRecording(item: NativeOfflineRecording) {
+        check(!nativeLiveRecorder.busy) { "녹음 수신 세션을 먼저 종료하세요" }
+        check(!destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            !conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved &&
+            nativeStartProbe == null && !migration.state.busy &&
+            state.intent == DisplayIntent.Idle && state.session == null &&
+            !navigation.enabled) { "현재 안경·음성·기록 기능을 먼저 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeOfflineImport.start(item, device.lowercase(), deviceSettings.offlineImportPermission(item))
+    }
+
+    fun cancelNativeOfflineImport() { nativeOfflineImport.cancel() }
+
+    private fun nativeLiveControlAllowed(): Boolean =
+        !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            !nativeOfflineImport.busy && !conversations.state.running && !conversations.state.stopping &&
+            !voiceTransport.nativeActive && voiceTransport.source == null &&
+            !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null &&
+            !migration.state.busy && !navigation.enabled && state.intent == DisplayIntent.Idle && state.session == null
+
+    fun startNativeLiveRecording(mode: Int) {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeLiveRecorder.start(device.lowercase(), mode, ::nativeLiveControlAllowed)
+    }
+
+    fun armNativeLiveRecording() {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress).lowercase()
+        val epoch = linkEpoch
+        nativeLiveRecorder.arm(device) {
+            epoch == linkEpoch && connection.resolvedClassicAddress?.lowercase() == device &&
+                nativeLiveControlAllowed()
+        }
+    }
+
+    fun cancelNativeLiveArm() { nativeLiveRecorder.cancelArm() }
+
+    fun recoverNativeLiveRecording() {
+        check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
+        val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        nativeLiveRecorder.recover(device.lowercase(), ::nativeLiveControlAllowed)
+    }
+
+    // A conflicting phone feature must not prevent stopping the known recorder.
+    private fun nativeLiveStopAllowed() = !destroyed && state.link.phase == LinkPhase.FULL &&
+        !state.disconnecting && !nativeOfflineImport.busy
+
+    fun controlNativeLiveRecording(type: Int, mode: Int = 1) {
+        nativeLiveRecorder.control(type, mode, if (type in setOf(4, 5, 8)) ::nativeLiveStopAllowed
+            else ::nativeLiveControlAllowed)
+    }
+
+    fun markNativeLiveRecording() { nativeLiveRecorder.mark(::nativeLiveStopAllowed) }
+
+    fun releaseNativeLiveRecording() { nativeLiveRecorder.release(::nativeLiveStopAllowed) }
+
     private fun requireNativeRecorderFree() {
+        check(!nativeOfflineImport.busy && !nativeLiveRecorder.busy) { "안경 녹음 수신·가져오기를 먼저 종료하세요" }
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         val recorder = deviceSettings.state.initialization.recorder
         // An unread recorder is not evidence that it is free. Keep the existing admission
@@ -2540,6 +2623,12 @@ internal class BridgeService : Service() {
             // feature registry, not merely the peer's navigation profile.
             syncNativeHostCapability()
             content.pollPeerWeather()
+            if (nativeOfflineImport.busy && (conversations.state.running || conversations.state.stopping ||
+                    voiceTransport.nativeActive || voiceTransport.source != null || translator.active ||
+                    mediaCaptionState.busy || prompterReserved || nativeStartProbe != null ||
+                    migration.state.busy || navigation.enabled)) nativeOfflineImport.cancel()
+            nativeOfflineImport.poll()
+            nativeLiveRecorder.poll()
             pollNavigationVoiceHandoff()
             pollNativeWakeOwnership()
             pollEndedNavigation()
@@ -2586,13 +2675,21 @@ internal class BridgeService : Service() {
                 }
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
-                    if (message.type == 1) clearEarlyNativeMenu("new assistant wake")
+                    val wake = StockAssistantWake.decode(message)
+                    if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
+                        !state.disconnecting) {
+                        deviceSettings.noteRecorderActivity()
+                        if (::nativeLiveRecorder.isInitialized) nativeLiveRecorder.activityHint()
+                    }
+                    // Shared caption audio is distinct from an Assistant wake.
+                    // Do not cancel the matching held 0x13 request on its account.
+                    if (message.type == 1 && wake?.preservesHeldMenu(earlyNativeMenu?.request?.protocol) != true)
+                        clearEarlyNativeMenu("new assistant wake")
                     // A detached answer no longer has a capture source. Terminal control
                     // frames must invalidate it even before FULL or any new capture.
                     if (nativeChatDetached && (state.link.phase == LinkPhase.FULL ||
                             (source == "BLE" && state.link.phase == LinkPhase.CONNECTING)) &&
-                        (message.type == 8 || (message.type == 1 &&
-                            runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0) in 1..6))) {
+                        (message.type == 8 || wake?.admitsExistingAssistant == true)) {
                         cancelNativeChat()
                         notifyUI()
                     }
@@ -2609,6 +2706,10 @@ internal class BridgeService : Service() {
                     !translator.active && !mediaCaptionState.busy && teleprompter.ownsDisplayActivity(frame)
                 teleprompter.observe(frame)
                 requests.receive(frame, source)
+                if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                    nativeOfflineImport.receive(frame)
+                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed, ::nativeLiveControlAllowed)
+                }
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->
                     if (m.type !in setOf(3, 163, 164)) onLog("음성 이벤트 수신 type=${m.type} · binary=${m.audio?.size ?: 0}")
@@ -2673,7 +2774,10 @@ internal class BridgeService : Service() {
                     if (earlyNativeMenu != null) main.post { deliverEarlyNativeMenu() }
                 }
                 22 -> content.observe(type, body)
-                14 -> if (state.link.phase == LinkPhase.FULL && !state.disconnecting) deviceSettings.observeRecorder(type, body)
+                14 -> if (state.link.phase == LinkPhase.FULL && !state.disconnecting) {
+                    deviceSettings.observeRecorder(type, body)
+                    if (::nativeLiveRecorder.isInitialized) nativeLiveRecorder.observe(type, body)
+                }
             }
         }
         conversations = ConversationController(this, settings, ::notifyUI, ::conversationCapture, ::submitVoiceRequest,
@@ -2698,6 +2802,10 @@ internal class BridgeService : Service() {
         conversations.partial = { text, wake -> main.post { voiceTransport.partial(text, wake) } }
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
+        nativeOfflineImport = NativeOfflineImport(this, main, requests, conversations.repository,
+            deviceSettings::publishOfflineImport, conversations::refreshRecords)
+        nativeLiveRecorder = NativeLiveRecorder(this, main, requests, conversations.repository::hasRecord,
+            deviceSettings::publishNativeLiveRecorder)
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
             onLoss = { message -> conversations.captureInputLoss(message) }
@@ -3016,6 +3124,8 @@ internal class BridgeService : Service() {
                     cancelVoiceAlwaysOnStart()
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
                     wakeOwnership.linkChanged()
+                    nativeOfflineImport.linkLost()
+                    nativeLiveRecorder.linkLost()
                     requests.disconnected(connection.authenticatedBleGeneration.takeIf {
                         state.link.phase == LinkPhase.CONNECTING && !state.disconnecting
                     }); deviceSettings.disconnected(); content.disconnected(); teleprompter.disconnected()
@@ -3105,6 +3215,15 @@ internal class BridgeService : Service() {
                     (state.error != null || state.audio.phase == AudioPhase.FAILED))) {
                     translator.stop(state.error ?: if (state.audio.phase == AudioPhase.FAILED) state.audio.detail else "연결 또는 화면 변경으로 번역·자막 종료"); events.add(GlassesEvent.PauseDisplay)
                 } else if (translator.active && state.intent != DisplayIntent.Translation) translator.stop()
+                // The same native subtitle SID survives a peer pause, but its
+                // ASR round does not. Retire/reopen it before decoder effects.
+                val beforeSubtitle = previous.session
+                val afterSubtitle = state.session
+                if (beforeSubtitle != null && afterSubtitle != null &&
+                    beforeSubtitle.id == afterSubtitle.id && afterSubtitle.nativeSubtitle != null &&
+                    afterSubtitle.receivesGlassesAudio &&
+                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused)
+                    translator.setNativeAudioPaused(afterSubtitle.nativePaused)
                 updateAnswerClearTimer()
                 if (state.displayDescription != previous.displayDescription) onLog(state.displayDescription)
                 transition.effects.forEach { effect ->
@@ -3961,8 +4080,8 @@ internal class BridgeService : Service() {
             initialAssistantWake = null
         } else if (message.type == 1) {
             initialAssistantWake = null
-            val code = runCatching { JSONObject(message.json ?: "").optInt("rc") }.getOrDefault(0)
-            if (code in 1..6 && settings.read().optBoolean("nativeAutoAnswer")) {
+            val wake = StockAssistantWake.decode(message)
+            if (wake?.admitsExistingAssistant == true && settings.read().optBoolean("nativeAutoAnswer")) {
                 initialAssistantWake = frame to SystemClock.elapsedRealtime()
                 diagnosticEvent("voice-wire", "authenticated BLE wake received before FULL")
             }
@@ -5389,7 +5508,13 @@ internal class BridgeService : Service() {
                 record.source == ConversationSource.REALTIME)
     }
 
-    fun releasePromptForCaption(expected: NavigationEntryPolicy.CaptionPromptRelease) {
+    fun releasePromptForCaption(request: RealtimeCaptionRequest,
+                                expected: NavigationEntryPolicy.CaptionPromptRelease) {
+        // A press is a fresh decision: the selected request's own preparation is
+        // verified again, then the exact owned prompt. An unprepared request never
+        // closes the screen the user is looking at, and nothing is started here.
+        val unmet = MediaCaptionStartPolicy.unmet(captionPreparation(request))
+        check(unmet == null) { unmet?.label ?: "자막 준비 상태가 바뀌었습니다. 다시 확인하세요." }
         check(captionPromptToRelease() == expected) { "안경 화면 또는 기록 상태가 바뀌었습니다. 다시 확인하세요." }
         // Same record finalization boundary as explicit navigation handoff.
         // Suppress the generic capture-stop PauseDisplay: this exact close
@@ -5399,6 +5524,40 @@ internal class BridgeService : Service() {
             conversations.stop()
         }
         dispatch(GlassesEvent.ClosePromptForCaption(expected.pageId))
+    }
+
+    /** The selected request's own preparation boundary, built from service facts.
+     *  The media screen judges the same boundary from what it observes, and the
+     *  prompt release re-checks it here. */
+    private fun captionPreparation(request: RealtimeCaptionRequest): MediaCaptionStartPolicy.Preparation {
+        val options = (request as? RealtimeCaptionRequest.Media)?.options
+        val models = options?.let { MediaCaptionStartPolicy.models(it) }
+        val mediaDownloading = options != null && models != null &&
+            (models.tagged && LocalModels.senseVoice.downloading ||
+                models.koreanPreview && LocalModels.koreanPreviewModels(options.koreanModel).first().downloading ||
+                models.nemotron && LocalModels.nemotron.downloading)
+        val local = request is RealtimeCaptionRequest.AmbientTranslation && request.local
+        return MediaCaptionStartPolicy.Preparation(
+            linked = !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting,
+            downloading = mediaDownloading ||
+                (request == RealtimeCaptionRequest.AmbientKorean && LocalModels.senseVoice.downloading),
+            media = options?.let { media ->
+                val status = if (media.backend == MediaCaptionBackend.SHIZUKU) ShizukuPlayback.status()
+                    else ShizukuPlayback.Status.READY
+                MediaCaptionStartPolicy.Media(
+                    audioGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED,
+                    backend = media.backend,
+                    shizukuReady = status == ShizukuPlayback.Status.READY,
+                    shizukuDetail = status.detail,
+                    models = MediaCaptionStartPolicy.models(media),
+                    taggedInstalled = LocalModels.senseVoice.installed(this),
+                    koreanPreviewInstalled = LocalModels.koreanPreviewModels(media.koreanModel).first().installed(this),
+                    nemotronInstalled = LocalModels.nemotron.installed(this),
+                )
+            },
+            localTranslationRequired = local,
+            localTranslationReady = local && translator.offline.readyFor(settings.read()),
+        )
     }
 
     fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
@@ -8084,7 +8243,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }
