@@ -303,6 +303,30 @@ internal fun RemoteMcpPanel(model: AppModel) {
                         }
                     }
                     if (text.length > 8192) Note("응답 원문이 길어 화면에는 처음 8,192자만 표시합니다.")
+                    val muse = museReadbackCandidate(row, workspace.connections)
+                    if (muse != null && !taskRunning) {
+                        ToolOutlinedButton(onClick = {
+                            model.attempt {
+                                check(workspace.state.id == state.id && !workspace.state.busy) {
+                                    "외부 연결이 변경되었습니다. 다시 확인하세요."
+                                }
+                                val live = checkNotNull(agent.remoteMcpTask()) { "원래 업무가 만료되었습니다." }
+                                check(live.optString("id") == id) { "원래 업무가 변경되었습니다." }
+                                val fresh = checkNotNull(museReadbackCandidate(live, workspace.connections)) {
+                                    "조회 티켓 또는 등록된 조회 도구를 다시 확인하세요."
+                                }
+                                check(fresh.target.key == muse.target.key && fresh.target.state.id == muse.target.state.id &&
+                                    fresh.route == muse.route && fresh.ticket == muse.ticket) {
+                                    "조회 대상이 변경되었습니다. 다시 선택하세요."
+                                }
+                                if (workspace.selectedKey != fresh.target.key)
+                                    agent.selectRemoteMcp(state.id, fresh.target.key, fresh.target.state.id)
+                                agent.submitRemoteMcp(fresh.target.state.id, fresh.route.tool,
+                                    org.json.JSONObject().put("ticket", fresh.ticket))
+                            }
+                        }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(muse.route.label) }
+                        Note("등록된 동일 브리지의 조회 승인 요청만 만듭니다. 승인 전에는 전송하지 않습니다. 새 요청이 최신 업무 화면에 표시됩니다.")
+                    }
                 }
                 if (taskRunning && !approval) ToolOutlinedButton(onClick = {
                     model.attempt { agent.cancelReviewExecution(id) }
@@ -311,4 +335,45 @@ internal fun RemoteMcpPanel(model: AppModel) {
             }
         }
     }
+}
+
+private class MuseReadbackCandidate(
+    val target: RemoteMcpWorkspace.ConnectionRow,
+    val route: MuseReadbackPolicy.Route,
+    val ticket: String
+)
+
+// The response is untrusted data. Only an existing reviewed local task and
+// a matching registered webhook may prepare another explicit approval.
+private fun museReadbackCandidate(row: org.json.JSONObject,
+                                  connections: List<RemoteMcpWorkspace.ConnectionRow>): MuseReadbackCandidate? {
+    if (row.opt("state") != "completed" || row.opt("phase") != "returned") return null
+    val endpoint = row.opt("targetEndpoint") as? String ?: return null
+    val name = row.opt("targetTool") as? String ?: return null
+    val route = MuseReadbackPolicy.route(endpoint, name) ?: return null
+    if (connections.singleOrNull { it.state.webhook && it.state.endpoint == endpoint &&
+            it.state.tools.singleOrNull()?.name == name } == null) return null
+    val target = connections.singleOrNull { it.state.webhook && !it.state.busy &&
+        it.state.id.isNotEmpty() && it.state.endpoint == route.endpoint &&
+        it.state.tools.singleOrNull()?.name == route.tool } ?: return null
+    val tool = target.state.tools.single()
+    val schema = runCatching { RemoteMcpClient.objectJson(tool.schema) }.getOrNull() ?: return null
+    val properties = schema.optJSONObject("properties") ?: return null
+    val required = schema.optJSONArray("required") ?: return null
+    if (schema.opt("type") != "object" || schema.opt("additionalProperties") != false ||
+        properties.length() != 1 || properties.optJSONObject("ticket")?.opt("type") != "string" ||
+        required.length() != 1 || required.opt(0) != "ticket") return null
+    val result = row.optJSONObject("result") ?: return null
+    if (result.opt("remoteToolError") != false || result.opt("readBack") != false) return null
+    val response = result.optJSONObject("remoteResponse") ?: return null
+    if (response.opt("isError") != false) return null
+    val envelope = response.optJSONObject("structuredContent") ?: return null
+    if (envelope.opt("isError") != false || envelope.opt("bodyTruncated") != false) return null
+    val body = envelope.opt("body") as? String ?: return null
+    val receipt = runCatching { RemoteMcpClient.objectJson(body) }.getOrNull() ?: return null
+    val ticket = receipt.opt(route.ticketField) as? String ?: return null
+    if (!MuseReadbackPolicy.accepts(route, envelope.opt("httpStatus") as? Int,
+            receipt.opt("state") as? String ?: return null, receipt.opt("session_id") as? String ?: return null,
+            receipt.opt("effect_verified"), ticket, receipt.opt("report_path") as? String)) return null
+    return MuseReadbackCandidate(target, route, ticket)
 }
