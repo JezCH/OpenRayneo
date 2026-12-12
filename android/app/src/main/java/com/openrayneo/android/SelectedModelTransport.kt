@@ -229,6 +229,9 @@ internal object SelectedModelTransport : LlmPort {
             // x-ratelimit-reset-* window decide whether this was a minute or a day. Reading only
             // an integer Retry-After is what used to turn a 2.5-second minute bucket into a day.
             val headers = rateLimitHeaders(response)
+            if (openRouterPriceFiltered(route, response.code, detail))
+                throw ModelCallRefusal(TransportFailure.BLOCKED, "route-filtered",
+                    "선택 모델 응답 실패 (HTTP 404) · 현재 0원 가격 조건을 충족하는 제공자가 없습니다. 가격 제한을 유지하며 연결을 다시 확인하세요")
             val reason = admission.noteFailure(route, response.code, headers.retryAfterSeconds, detail, headers)
             // Keep the fixed prefix DshRelay maps to a diagnostic category, and add only the
             // operational next step - never a provider body, URL, key or conversation text.
@@ -316,6 +319,18 @@ internal object SelectedModelTransport : LlmPort {
             resetTokensSeconds = ProviderFailureSignals.parseDurationSeconds(
                 response.header("x-ratelimit-reset-tokens")),
             limitTokens = response.header("x-ratelimit-limit-tokens")?.trim()?.toIntOrNull())
+
+    // A documented OpenRouter price-filter refusal is not a retired model.
+    // Keep the reservation, never widen the price cap, and do not auto-failover.
+    private fun openRouterPriceFiltered(route: FreeModelAdmission.Route?, status: Int, detail: String?): Boolean {
+        if (status != 404 || route?.kind != FreeModelAdmission.Kind.FREE ||
+            route.provider != "openrouter" || detail == null) return false
+        val error = runCatching {
+            StrictCommandJson.objectValue(detail, ProviderFailureSignals.MAX_BODY_SCAN).optJSONObject("error")
+        }.getOrNull() ?: return false
+        return (error.opt("code") as? Number)?.toDouble() == 404.0 &&
+            error.opt("message") == "No endpoints found that satisfy the max price for this request"
+    }
 
     private fun failureMessage(status: Int, reason: String?): String =
         "선택 모델 응답 실패 (HTTP $status)" + when (reason) {
