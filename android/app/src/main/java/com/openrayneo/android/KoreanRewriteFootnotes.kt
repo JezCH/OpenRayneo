@@ -39,12 +39,12 @@ internal object KoreanRewriteFootnotes {
     private enum class Kind { INLINE, SUPERSCRIPT, BRACKET }
     private data class Marker(val id: String, val anchor: String?, val kind: Kind)
     private data class Snapshot(val markers: List<Marker>, val references: Set<String>,
-                                val definitions: Map<String, String>)
+                                val definitions: Map<String, List<String>>)
 
     private fun snapshot(text: String): Snapshot {
         val markers = mutableListOf<Marker>()
         val refs = mutableSetOf<String>()
-        val defs = linkedMapOf<String, String>()
+        val defs = linkedMapOf<String, MutableList<String>>()
         // Track absolute offsets without losing CR/LF or blank lines.
         var offset = 0
         for (line in text.split('\n')) {
@@ -54,7 +54,7 @@ internal object KoreanRewriteFootnotes {
                     val end = labels.getOrNull(i + 1)?.range?.first ?: line.length
                     val content = line.substring(mark.range.first, end)
                         .replaceFirst(definitionPrefix, "").trim().replace(ws, " ")
-                    defs[mark.groupValues[1]] = content
+                    defs.getOrPut(mark.groupValues[1]) { mutableListOf() }.add(content)
                 }
             } else {
                 fun add(id: String, pos: Int, kind: Kind) {
@@ -80,15 +80,18 @@ internal object KoreanRewriteFootnotes {
 
     fun preserves(source: String, edited: String): Boolean {
         val before = snapshot(source)
+        val after = snapshot(edited)
+        // Preserve every cited definition, including repeated IDs. A matching
+        // definition introduced in the output is also a citation, not a list.
         val protectedDefs = before.definitions.filterKeys { it in before.references }
-        // Bracket/superscript forms may be indices or units. Require an
-        // original matching definition before treating them as citations.
+        val editedDefs = after.definitions.filterKeys { it in after.references }
+        if (protectedDefs != editedDefs) return false
+        // Bracket/superscript forms may be indices or units. Require a
+        // matching cited definition before treating them as citations.
         fun protectedMarkers(snapshot: Snapshot) = snapshot.markers
             .filter { it.kind == Kind.INLINE || it.id in protectedDefs }
             .groupBy { it.id to it.kind }
         val oldMarkers = protectedMarkers(before)
-        if (oldMarkers.isEmpty() && protectedDefs.isEmpty()) return true
-        val after = snapshot(edited)
         val newMarkers = protectedMarkers(after)
         if (oldMarkers.keys != newMarkers.keys) return false
         for ((id, originals) in oldMarkers) {
@@ -99,8 +102,6 @@ internal object KoreanRewriteFootnotes {
                     a.anchor != null && a.anchor != b.anchor
                 }) return false
         }
-        return protectedDefs.all { (id, content) ->
-            id in after.references && after.definitions[id] == content
-        }
+        return true
     }
 }
