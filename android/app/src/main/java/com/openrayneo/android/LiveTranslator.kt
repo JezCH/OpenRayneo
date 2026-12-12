@@ -186,6 +186,8 @@ internal class LiveTranslator(
     // PCM gap once, rather than enqueue one error callback per rejected chunk
     // or resume feeding the old recognizer after the queue drains.
     private var inputGapRound: SpeechRound? = null
+    // Guarded by the same monitor as PCM admission and round retirement.
+    private var captionProgress: LocalAsrProgressWatchdog? = null
     private var resampler = ConversationAudio()
     // Main-thread display state.
     private val history = ArrayDeque<Pair<String, String>>()
@@ -416,8 +418,25 @@ internal class LiveTranslator(
         emit("한국어 호출 대기", options.phrases.first() + ", 질문하세요", false)
         changed()
     }
-    fun pollWake(now: Long) {
-        if (wakeWindow?.expired(now) == true) { stop("한국어 호출 대기 종료"); gaveUp() }
+    /** Existing service tick; healthy silence is not a stalled ASR worker. */
+    fun poll(now: Long) {
+        if (wakeWindow?.expired(now) == true) { stop("한국어 호출 대기 종료"); gaveUp(); return }
+        val fault = synchronized(this) {
+            if (!active || nativeAudioPaused) return
+            val round = asr ?: return
+            if (inputGapRound === round) return // an admitted input-gap error already owns recovery
+            val progress = captionProgress ?: return
+            val timing = round.timing() ?: return
+            progress.check(now, timing)
+        } ?: return
+        // A blocked JNI owner cannot be interrupted safely. Do not queue
+        // repeated new rounds behind it; end this explicit capture visibly.
+        val reason = when (fault.name) {
+            "INITIALIZATION" -> "기기 자막 ASR 초기화 완료 미확인"
+            else -> "기기 자막 ASR 입력 처리 진행 없음"
+        }
+        stop(reason)
+        gaveUp()
     }
 
     /** Must be called on the main thread. [reason] stays visible as the status after stopping. */
@@ -432,7 +451,7 @@ internal class LiveTranslator(
             mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
-            inputGapRound = null
+            inputGapRound = null; captionProgress = null
         }
         restartTask?.let(main::removeCallbacks); restartTask = null
         translation.cancel()
@@ -464,7 +483,7 @@ internal class LiveTranslator(
                 roundEpoch++
                 latestFinal++
                 asr?.cancel(); asr = null
-                inputGapRound = null
+                inputGapRound = null; captionProgress = null
                 mediaCallbackDispatch = null
             }
         }
@@ -518,7 +537,10 @@ internal class LiveTranslator(
         // Stay live: the remote round admits only a bounded, current-session
         // startup buffer and fails explicitly on overflow; local ASR may refuse.
         if (!admitLiveInput(target)) return
-        try { target.append(samples) } catch (error: Exception) {
+        try {
+            target.append(samples)
+            captionProgress?.admit(samples.size, android.os.SystemClock.elapsedRealtime())
+        } catch (error: Exception) {
             val token = generation; val epoch = roundEpoch
             main.post { asrEnded(token, epoch, error.message ?: "ASR 오디오 전송 실패") }
         }
@@ -531,7 +553,11 @@ internal class LiveTranslator(
         if (!admitLiveInput(target)) return false
         val first = nonzero && firstMediaSignalAt < 0
         if (first) firstMediaSignalAt = android.os.SystemClock.elapsedRealtime()
-        return try { target.append(FloatArray(count) { pcm[it] / 32768f }); true }
+        return try {
+            target.append(FloatArray(count) { pcm[it] / 32768f })
+            captionProgress?.admit(count, android.os.SystemClock.elapsedRealtime())
+            true
+        }
         catch (error: Exception) {
             val token = generation; val epoch = roundEpoch
             if (first) firstMediaSignalAt = -1L
@@ -593,6 +619,11 @@ internal class LiveTranslator(
                     }
                 }
                 inputGapRound = null
+                // Only display-only local captions; the existing cloud and
+                // wake paths retain their own lifecycle and timeout policies.
+                captionProgress = if (captionOnly && !wakeActive && keyword == null &&
+                    SpeechRounds.model(config) != null)
+                    LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null
                 asr = next
                 next
             }
@@ -626,7 +657,7 @@ internal class LiveTranslator(
             }
             resetAutoDraft()
             asr?.cancel(); asr = null
-            inputGapRound = null
+            inputGapRound = null; captionProgress = null
         }
         if (keywordWakeOptions != null) {
             stop(message ?: "경량 호출 종료"); gaveUp(); return
