@@ -3263,7 +3263,8 @@ internal class BridgeService : Service() {
             is GlassesEffect.StartPage -> display.start(effect.session)
             is GlassesEffect.UpdatePage -> display.update(effect.id, effect.content)
             is GlassesEffect.ClosePage -> display.stop(effect.id, awaitNavigationClose = phoneNavigationHandoff?.pageId == effect.id ||
-                state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
+                state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true,
+                requirePeerClose = state.session?.let { it.id == effect.id && it.requiresPeerClose } == true)
             GlassesEffect.ResetPage -> display.reset()
             is GlassesEffect.StartAudio -> { audioOwner = effect.id; audio.start(effect.channels) }
             GlassesEffect.StopAudio -> { audioOwner = null; audio.stop() }
@@ -3277,11 +3278,10 @@ internal class BridgeService : Service() {
             GlassesEffect.CancelRestore -> { restoreTask?.let(main::removeCallbacks); restoreTask = null }
             is GlassesEffect.ScheduleCloseTimeout -> {
                 closeTask?.let(main::removeCallbacks)
-                // For the explicit hint handoff, keep the SID alive for the existing
-                // navigation write + peer-reply budget, rather than dropping a queued
-                // close after the legacy page UI timeout. No other close is changed.
+                // Every peer-confirmed close needs the same existing bounded
+                // write + reply budget; the legacy write-only close stays short.
                 val timeout = if (phoneNavigationHandoff?.pageId == effect.id ||
-                    state.session?.let { it.id == effect.id && it.captionCloseRequiresPeer } == true)
+                    state.session?.let { it.id == effect.id && it.requiresPeerClose } == true)
                     NativeNavigationStartup.WriteDeadline.WRITE_MS + NativeNavigationStartup.WriteDeadline.REPLY_MS else 1_500L
                 closeTask = Runnable { dispatch(GlassesEvent.CloseTimedOut(effect.id)) }.also { main.postDelayed(it, timeout) }
             }
@@ -5752,7 +5752,7 @@ internal class BridgeService : Service() {
         noteNativeMenu(frame.protocol, "시작 요청 수신 ($source, ${state.link.phase.name})")
         if (frame.protocol == 0x17) return handleNativeHintStart(frame, source)
         val request = NativeSubtitleStart.parseResult(frame).getOrElse { error ->
-            diagnosticEvent("native-gate", "protocol=0x13 blockedAt=parse")
+            diagnosticEvent("native-gate", "protocol=0x13 blockedAt=parse field=${nativeStartRejectedField(error)}")
             val detail = nativeStartRejection(frame, error)
             noteNativeMenu(0x13, "시작 요청 수신 ($source) · 거부: $detail")
             onLog("안경 자막 시작 요청 거부 ($source): $detail")
@@ -5806,7 +5806,7 @@ internal class BridgeService : Service() {
      * The device SID is not replaced with a second phone-originated start. */
     private fun handleNativeHintStart(frame: ProtocolCodec.Frame, source: String): Boolean {
         val request = NativeHintStart.parseResult(frame).getOrElse { error ->
-            diagnosticEvent("native-gate", "protocol=0x17 blockedAt=parse")
+            diagnosticEvent("native-gate", "protocol=0x17 blockedAt=parse field=${nativeStartRejectedField(error)}")
             val detail = nativeStartRejection(frame, error)
             noteNativeMenu(0x17, "시작 요청 수신 ($source) · 거부: $detail")
             onLog("안경 AI 힌트 시작 요청 거부 ($source): $detail")

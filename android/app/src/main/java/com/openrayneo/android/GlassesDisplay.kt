@@ -192,7 +192,7 @@ internal class GlassesDisplay(
                 if (reason in 1..7 || reason in setOf(10, 11, 14)) {
                     diagnostic("subtitle-close peer-terminal reason=$reason source=$source")
                     reset()
-                    signal(active.id, PageSignal.Closed())
+                    signal(active.id, PageSignal.Closed(peerConfirmed = true))
                 }
             }
             return
@@ -394,14 +394,15 @@ internal class GlassesDisplay(
         }
     }
 
-    fun stop(token: Long, awaitNavigationClose: Boolean = false) {
+    fun stop(token: Long, awaitNavigationClose: Boolean = false, requirePeerClose: Boolean = false) {
         val active = session; val id = sid
         if (active == null || active.id != token || id == null ||
             (awaitNavigationClose && (active.mode != PageMode.PROMPT || active.nativeSubtitle != null))) {
-            signal(token, PageSignal.Closed(if (awaitNavigationClose) "기존 AI 화면 SID 종료 미확인" else null)); return
+            signal(token, PageSignal.Closed(if (awaitNavigationClose || requirePeerClose)
+                "기존 안경 화면 SID 종료 미확인" else null)); return
         }
         if (closingNativePage) return
-        if (active.nativeSubtitle != null || awaitNavigationClose) {
+        if (active.nativeSubtitle != null || awaitNavigationClose || requirePeerClose) {
             // Invalidate old asynchronous writes immediately, but keep the SID
             // for receive(). The coordinator already owns a bounded close timer.
             // Its timeout resets this executor and blocks automatic continuation.
@@ -414,7 +415,7 @@ internal class GlassesDisplay(
             val closingGeneration = generation
             diagnostic("native-page-close awaiting-peer")
             send(protocol(active), 3, JSONObject().put("sid", id)
-                .put("reason_code", if (active.nativeSubtitle != null) 10 else 2).put("text", "")) { result ->
+                .put("reason_code", if (protocol(active) == 0x13) 10 else 2).put("text", "")) { result ->
                 if (generation != closingGeneration || sid != id || !closingNativePage) return@send
                 if (result.isFailure) {
                     reset()

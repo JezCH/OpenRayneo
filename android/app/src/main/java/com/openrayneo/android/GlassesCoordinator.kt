@@ -23,9 +23,12 @@ internal object GlassesCoordinator {
         }
         fun setIntent(intent: DisplayIntent) {
             cancelRestore()
+            val failedClose = state.session?.failureCloseRequiresPeer == true
             state = state.copy(intent = intent, revision = state.revision + 1,
                 ownership = DisplayOwnership.APP, nativeHintEnded = false, nativeNavigationClosePending = false,
-                mediaSubtitleInterrupted = false, answerPermit = null, blockedRevision = null, error = null,
+                mediaSubtitleInterrupted = false, answerPermit = null,
+                blockedRevision = if (failedClose) state.revision + 1 else null,
+                error = if (failedClose) state.error else null,
                 captionMode = intent == DisplayIntent.Translation && state.captionMode,
                 mediaCaptionMode = intent == DisplayIntent.Translation && state.mediaCaptionMode,
                 translation = if (intent == DisplayIntent.Translation) state.translation else TranslationView())
@@ -241,9 +244,19 @@ internal object GlassesCoordinator {
                 when (val signal = event.signal) {
                     is PageSignal.Closed -> if (session.phase == PagePhase.CLOSING) {
                         effects += GlassesEffect.CancelCloseTimeout
+                        val closeError = signal.error ?: if (session.requiresPeerClose && !signal.peerConfirmed)
+                            "안경 화면 종료 회신 미확인 · 안경 화면을 종료한 뒤 연결을 다시 시작하세요" else null
                         state = state.copy(session = null)
-                        if (signal.error != null) state = state.copy(error = signal.error, blockedRevision = state.revision,
-                            ownership = if (session.captionCloseRequiresPeer) DisplayOwnership.YIELDED else state.ownership)
+                        if (closeError != null) {
+                            // An unconfirmed close cannot transfer the lease to a new function.
+                            setIntent(DisplayIntent.Idle)
+                            state = state.copy(error = closeError, blockedRevision = state.revision,
+                                ownership = DisplayOwnership.YIELDED)
+                        } else if (session.failureCloseRequiresPeer && signal.peerConfirmed) {
+                            // Retire only the failed, correlated page. A later
+                            // explicit request still passes its own start gates.
+                            setIntent(DisplayIntent.Idle)
+                        }
                     }
                     PageSignal.PeerSubtitleClosed -> {
                         // A matched terminal subtitle releases only this local page.
@@ -301,8 +314,14 @@ internal object GlassesCoordinator {
                             }
                         }
                         is PageSignal.Failed -> {
-                            cancelRestore()
-                            state = state.copy(error = signal.message, blockedRevision = state.revision, answerPermit = null)
+                            // Cancel the failed intent rather than reopening it after close.
+                            setIntent(DisplayIntent.Idle)
+                            if (session.mode == PageMode.NAVIGATION) {
+                                state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
+                                effects += GlassesEffect.StopFollowing
+                            }
+                            state = state.copy(session = session.copy(failureCloseRequiresPeer = true),
+                                error = signal.message, blockedRevision = state.revision, answerPermit = null)
                         }
                         else -> Unit
                     }
@@ -324,10 +343,10 @@ internal object GlassesCoordinator {
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {
-                val requiresPeer = state.session?.captionCloseRequiresPeer == true
                 resetSession()
-                state = state.copy(error = "페이지 닫기가 완료되지 않았습니다. 다시 시도하세요. 안경의 실제 페이지는 알 수 없습니다", blockedRevision = state.revision,
-                    ownership = if (requiresPeer) DisplayOwnership.YIELDED else state.ownership)
+                setIntent(DisplayIntent.Idle)
+                state = state.copy(error = "안경 화면 종료 미확인 · 안경 화면을 종료한 뒤 연결을 다시 시작하세요",
+                    blockedRevision = state.revision, ownership = DisplayOwnership.YIELDED)
             }
             is GlassesEvent.ExternalPage -> {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
