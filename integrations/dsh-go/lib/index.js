@@ -173,8 +173,15 @@ export async function apply(ctx, config) {
     scoped.dshGo.on('send-glasses', action('안경으로 보내기', async (scope, signal) => {
       const text = typeof scope.message === 'string' ? scope.message : ''
       if (!text.trim()) return toast('보낼 답변 본문이 없습니다')
-      await callTool('show_notification', {title: 'DSH Go', body: clip(text, 500)}, signal)
-      return toast('안경 알림을 보냈습니다. 안경을 확인하세요')
+      const chars = Array.from(text)
+      const truncated = chars.length > 500
+      const suffix = '… (원문: DSH Go)'
+      const body = truncated ? chars.slice(0, 500 - Array.from(suffix).length).join('') + suffix : text
+      const result = await callTool('show_notification', {title: 'DSH Go', body}, signal)
+      if (result?.queued === false || result?.visible === 'not_sent')
+        return toast('안경 미전송 · 연결/출력 상태 확인')
+      if (result?.queued !== true) return toast('전송 상태 미확인 · 안경과 DSH 확인')
+      return toast(truncated ? '일부 전송 등록 · 원문 DSH · 표시 미확인' : '전송 대기열 등록 · 안경 표시 미확인')
     }))
     scoped.dshGo.on('clear-glasses', action('안경 화면 지우기', async (_scope, signal) => {
       await callTool('display_clear', {}, signal)
