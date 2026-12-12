@@ -15,6 +15,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ChevronLeft
 import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.ExpandLess
+import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -107,6 +109,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     // The memory tab is a library first. Recording setup/live transcript is a separate
     // task, while the current session and emergency stop stay in the compact header.
     var recordingExpanded by rememberSaveable { mutableStateOf(false) }
+    var managementExpanded by rememberSaveable { mutableStateOf(false) }
     val liveRecording = state.running || state.stopping || s.alwaysOnResumePending
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val startReady = linked && state.modelReady && model.recommendedEditable &&
@@ -211,6 +214,14 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 } else {
                     Text(if (state.reprocessing) "저장된 원본 재전사 중 · 새 녹음 아님" else recording(s).label + " · " + state.mode.title + " · 오디오 ${state.decodedSeconds.toInt()}초 수신")
+                    val coachRecord = state.activeRecord?.id
+                    if (s.available && state.running && !state.stopping && !state.reprocessing &&
+                        state.source == ConversationSource.REALTIME && coachRecord != null &&
+                        model.config.optBoolean(ReplyCoachPolicy.KEY) && !AiModelSelection.legacy(model.config) &&
+                        AiModelSelection.direct(model.config) != null) {
+                        ReplyCoachChoicePanel(model, coachRecord)
+                        ReplyCoachContextEditor(model, coachRecord)
+                    }
                     if (state.activeRecord?.transcriptOnly == true) Note("기기 내장 전사 · 원본 음성 미보존")
                     if (state.voiceGate.isNotEmpty()) Text(state.voiceGate)
                 }
@@ -242,7 +253,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         label = { Text(title) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            // Do not devote a separate row to an unavailable person filter.
+            // Preserve a stale selection and its explicit reset; management remains discoverable below.
+            if (state.people.isNotEmpty() || personFilterId != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Box {
                     ToolOutlinedButton(onClick = { personMenu = true }, enabled = state.people.isNotEmpty()) {
                         Text(selectedPerson?.let { "인물 · " + it.name } ?: "인물로 찾기")
@@ -267,11 +280,24 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "memory-topics") { TopicPanel(topicState, topicId) { topicId = it } }
         item(key = "memory-management") {
-            SectionLabel("기억 관리")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
-                TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("나에 대한 정보") }
-                TextButton(onClick = { open("voice-memory") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("기억 활용 설정") }
+            // Management is a secondary task; keep the archive's reading plane close
+            // to search and period selection. The explicit disclosure survives navigation.
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { managementExpanded = !managementExpanded },
+                    modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
+                    Text(if (managementExpanded) "기억 관리 접기" else "기억 관리 펼치기",
+                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
+                    Icon(if (managementExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
+                        contentDescription = null)
+                }
+                if (managementExpanded) {
+                    if (state.people.isEmpty()) Note("등록된 인물 없음")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
+                        TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("나에 대한 정보") }
+                        TextButton(onClick = { open("voice-memory") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("기억 활용 설정") }
+                    }
+                }
             }
         }
         if (chosenTopic != null) {
@@ -517,6 +543,10 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     LaunchedEffect(sourceFocus) {
         if (sourceFocus != null) list.scrollToItem(0)
     }
+    var memoEdit by remember(record.id) { mutableStateOf<Pair<Int, RecordDerived?>?>(null) }
+    var memoNotice by remember(record.id) { mutableStateOf("") }
+    val canMemo = model.state.available && !model.state.migration.busy && !state.running && !state.stopping &&
+        record.endedAt != null && !record.audioPending && !record.processingPending && record.mode != ConversationMode.ENROLL
     val ordinaryDerived = record.derived.filterNot { it.id.startsWith(FollowUpPolicy.PREFIX) }
     // Four fixed items precede the optional sections.
     val timelineIndex = 4 + (if (ordinaryDerived.isNotEmpty()) 1 + ordinaryDerived.size else 0) +
@@ -550,6 +580,10 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 ToolOutlinedButton(onClick = { scope.launch { list.scrollToItem(timelineIndex) } }, modifier = control) { Text("원문 ${record.segments.size}개 보기") }
             })
             TextButton(onClick = { scope.launch { list.scrollToItem(2) } }) { Text("기록 관리") }
+            val firstMemo = ordinaryDerived.indexOfFirst { it.kind == "note" }
+            if (firstMemo >= 0) {
+                TextButton(onClick = { scope.launch { list.scrollToItem(5 + firstMemo) } }) { Text("메모 보기") }
+            }
         }
         item(key = "record-summary") {
             if (record.summary.isBlank() && record.summaries.none { it.kind != "rolling" } && !record.summaryStale)
@@ -573,6 +607,9 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         }
         item(key = "record-actions") {
             SectionLabel("기록 관리")
+            ToolOutlinedButton(onClick = { memoEdit = record.revision to null }, enabled = canMemo,
+                modifier = Modifier.fillMaxWidth()) { Text("메모 추가") }
+            if (memoNotice.isNotBlank()) Note(memoNotice)
             if (record.transcriptOnly) Note(if (record.transcriptIncomplete) "완료된 전사만 보존했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다." else "원본 음성을 저장하지 않은 기록입니다. WAV 내보내기와 보충 전사를 사용할 수 없습니다.")
             else if (record.audioPending) Note(if (record.endedAt != null) "원본 음성 복구 대기 중입니다. 저장된 분량이 확인될 때까지 내보내기와 보충 전사를 사용할 수 없습니다." else "원본 음성 저장 또는 복구 확인 중입니다.")
             else if (record.processingPending) Note("원본 오디오가 저장되었습니다. 전사와 화자 분석은 보충 대기 중이며 완료되면 함께 표시됩니다.")
@@ -590,13 +627,17 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             state.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
         }
         item { FollowUpSection(model, record) }
-        if (ordinaryDerived.isNotEmpty()) item { SectionLabel("연결된 Agent 분석 및 메모") }
+        if (ordinaryDerived.isNotEmpty()) item { SectionLabel("연결된 분석 및 메모") }
         items(ordinaryDerived, key = { "derived:${it.id}" }) { derived ->
             OpticalPanel {
-                Text(when (derived.kind) { "analysis" -> "분석"; "tags" -> "태그"; else -> "추가 메모" }, style = MaterialTheme.typography.titleSmall)
+                val userMemo = derived.kind == "note" && derived.agent == "phone-user"
+                Text(when { userMemo -> "내 메모"; derived.kind == "analysis" -> "분석"; derived.kind == "tags" -> "태그"; else -> "추가 메모" },
+                    style = MaterialTheme.typography.titleSmall)
                 if (derived.text.isNotBlank()) Text(derived.text)
                 if (derived.tags.isNotEmpty()) Note(derived.tags.joinToString(" · "))
-                if (derived.stale) Note("출처가 수정되어 원래 Agent가 새로 고쳐야 함")
+                if (derived.stale || derived.sourceRevision != record.revision)
+                    Note(if (userMemo) "원본 기록이 변경되었습니다. 메모를 다시 검토하세요." else "출처가 수정되어 원래 Agent가 새로 고쳐야 함")
+                if (userMemo) TextButton(onClick = { memoEdit = record.revision to derived }, enabled = canMemo) { Text("메모 수정") }
             }
         }
         if (record.speakerSamples.isNotEmpty()) item {
@@ -647,6 +688,39 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 SpeechRow(segment, state.people, record) { speakerEdit = segment }
             }
         }
+    }
+    memoEdit?.let { (sourceRevision, previous) ->
+        var draft by remember(record.id, sourceRevision, previous?.id, previous?.revision) { mutableStateOf(previous?.text.orEmpty()) }
+        var saving by remember { mutableStateOf(false) }
+        var failure by remember { mutableStateOf("") }
+        val changed = record.revision != sourceRevision ||
+            (previous != null && record.derived.singleOrNull { it.id == previous.id } != previous)
+        OpticalDecisionDialog(onDismissRequest = { if (!saving) memoEdit = null },
+            title = { Text(if (previous == null) "메모 추가" else "메모 수정") },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OpticalOutlinedField(value = draft, onValueChange = { draft = it; failure = "" },
+                        label = "메모", modifier = Modifier.fillMaxWidth(), minLines = 3, maxLines = 8, enabled = !saving,
+                        errorText = if (draft.trim().length > 2000) "2000자 이하로 입력하세요." else null)
+                    Note("AI에 질문하지 않고 이 기록에 저장합니다. 기존 기록 동기화가 켜져 있으면 메모도 동기화됩니다.")
+                    if (changed) Note("원본 또는 메모가 변경되었습니다. 현재 내용을 다시 열어 확인하세요.")
+                    if (failure.isNotBlank()) Text(failure, color = MaterialTheme.colorScheme.error)
+                }
+            },
+            confirmButton = {
+                OpticalDialogConfirm(onClick = {
+                    saving = true
+                    try {
+                        model.service().conversations.saveUserMemo(record.id, sourceRevision, previous, draft) { result ->
+                            saving = false
+                            result.fold(onSuccess = { memoNotice = "메모 저장 완료"; memoEdit = null },
+                                onFailure = { failure = it.message ?: "메모 저장 실패" })
+                        }
+                    } catch (error: Exception) { saving = false; failure = error.message ?: "메모 저장 실패" }
+                }, enabled = canMemo && !saving && !changed && draft.trim().length in 1..2000) {
+                    Text(if (saving) "저장 중…" else "저장")
+                }
+            }, dismissButton = { OpticalDialogDismiss(onClick = { if (!saving) memoEdit = null }) { Text("취소") } })
     }
     speakerEdit?.let { segment -> SpeakerBindingDialog(model, record, segment, actions) { speakerEdit = null } }
     memoryEdit?.let { memory ->
@@ -825,4 +899,54 @@ internal fun HistoricalSpeakerDialog(
         dismiss()
     }, enabled = count > 0 && (!split || name.isNotBlank())) { Text("${count}개 ${if (split) "분리" else "수정"} 확인") } },
         dismissButton = { OpticalDialogDismiss(onClick = dismiss) { Text("취소") } })
+}
+
+
+/** A context note belongs to the live record, never to saved memory or a later session. */
+@Composable
+private fun ReplyCoachContextEditor(model: AppModel, recordId: String) {
+    // Re-read the authoritative service after any explicit apply, even if the
+    // live record's published state did not otherwise change.
+    var refresh by remember(recordId) { mutableIntStateOf(0) }
+    val active = remember(recordId, refresh, model.state, model.config) {
+        runCatching { model.service().replyCoachContextFor(recordId) }.getOrDefault("")
+    }
+    var draft by remember(recordId, active) { mutableStateOf(active) }
+    val valid = remember(draft) { runCatching { ReplyCoachPolicy.validateContext(draft) }.isSuccess }
+    SectionLabel("이번 대화의 상황 메모")
+    OutlinedTextField(draft, { draft = it }, modifier = Modifier.fillMaxWidth(),
+        label = { Text("회의 목표·합의 범위 등") }, minLines = 2, maxLines = 4,
+        isError = !valid, supportingText = { Text("${draft.length}/${ReplyCoachPolicy.CONTEXT_MAX_CHARS}자") },
+        shape = OpticalControlShape)
+    Note("적용하면 이후 응답 제안 요청에 현재 선택한 AI로 메모를 보냅니다. 다른 모델로 자동 전환하지 않습니다. 메모 자체는 앱에 저장하지 않지만 AI 서비스가 처리하며 생성된 응답 제안은 기존 기록 정책에 따라 남을 수 있습니다. 민감정보는 입력하지 마세요.")
+    ToolButton(onClick = {
+        model.attempt {
+            model.service().setReplyCoachContext(recordId, draft)
+            refresh++
+            model.notice = if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 상황 메모 적용"
+        }
+    }, enabled = valid && draft.trim() != active, modifier = Modifier.fillMaxWidth()) {
+        Text(if (draft.isBlank()) "상황 메모 해제" else "이번 대화에 적용")
+    }
+}
+
+
+@Composable
+private fun ReplyCoachChoicePanel(model: AppModel, recordId: String) {
+    val view = model.replyCoachChoice?.takeIf { it.recordId == recordId } ?: return
+    SectionLabel("응답 초안 선택")
+    val cardId = view.cardId
+    if (cardId != null) {
+        for (option in view.options) {
+            ToolOutlinedButton(onClick = { model.attempt {
+                model.service().selectReplyCoachOption(recordId, cardId, option.key)
+            } }, enabled = view.selected == null, modifier = Modifier.fillMaxWidth()) {
+                Text(option.key + ": " + option.text)
+            }
+        }
+        Note("직접 선택한 초안은 60초 내 다음 응답 제안 한 번에 현재 선택한 AI로 전달됩니다. 다른 모델로 자동 전환하지 않고, 발화나 합의로 간주하지 않으며 음성 출력·업무 실행을 하지 않습니다.")
+    }
+    view.selected?.let { Note("직접 선택: $it") }
+    view.observed?.let { Note("채널 1 전사 문구 일치: $it · 실제 화자·선택 여부 미확인") }
+    Note("자동 문구 일치는 화면에서만 확인합니다. 현재 대화에만 표시되며 원본 전사·화자·저장 기록을 변경하지 않습니다.")
 }

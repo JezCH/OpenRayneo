@@ -45,7 +45,11 @@ internal object PhoneMediaSession {
                         val status: String = "미디어 세션 미확인", val authorized: Boolean = false) {
         val current get() = tracks.singleOrNull { it.token == selected }
     }
-    data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false)
+    /** One optional readback of a successfully submitted transport command.
+     * No authority to dispatch another command or choose a different session. */
+    data class Readback internal constructor(val before: Track, val action: LocalMediaPolicy.Action)
+    data class Result(val message: String, val dispatched: Boolean = false, val observed: Boolean = false,
+                      val readback: Readback? = null)
     /** Provider-exposed queue entries, not inferred catalog search results. */
     data class QueueEntry(val id: Long, val mediaId: String, val title: String, val subtitle: String)
     data class ReviewedQueue(val token: MediaSession.Token, val entries: List<QueueEntry>,
@@ -215,16 +219,26 @@ internal object PhoneMediaSession {
         // claim it played the requested song even if metadata changes immediately.
         if (action == LocalMediaPolicy.Action.SEARCH)
             return Result("선택한 재생 앱에 검색 재생 요청 전달 · 곡 일치 및 재생 결과 미확인. 재생 정보를 확인하세요.", dispatched = true)
-        val after = snapshot(context).current?.takeIf { it.token == item.token }
-        val observed = after != null && when (action) {
+        val receipt = Readback(live, action)
+        val observed = observeReadback(receipt, snapshot(context))
+        return if (observed != null) Result(observed, true, true)
+            else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true,
+                readback = receipt)
+    }
+
+    /** Use the already scheduled phone-screen refresh; never retry playback.
+     * A state observed after the request is not proof that this command caused it. */
+    fun observeReadback(receipt: Readback, snapshot: Snapshot): String? {
+        val before = receipt.before
+        val after = snapshot.current?.takeIf { snapshot.authorized && it.token == before.token } ?: return null
+        val observed = when (receipt.action) {
             LocalMediaPolicy.Action.PLAY -> after.playback == PlaybackState.STATE_PLAYING
             LocalMediaPolicy.Action.PAUSE -> after.playback == PlaybackState.STATE_PAUSED
             LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS ->
-                (live.mediaId.isNotBlank() && after.mediaId.isNotBlank() && live.mediaId != after.mediaId) ||
-                    (live.title.isNotBlank() && after.title.isNotBlank() && (live.title != after.title || live.artist != after.artist))
+                (before.mediaId.isNotBlank() && after.mediaId.isNotBlank() && before.mediaId != after.mediaId) ||
+                    (before.title.isNotBlank() && after.title.isNotBlank() && (before.title != after.title || before.artist != after.artist))
             LocalMediaPolicy.Action.READ, LocalMediaPolicy.Action.SEARCH -> false
         }
-        return if (observed) Result("${action.label} 요청 · 선택 세션 상태 확인\n${after?.status} · ${after?.label()}", true, true)
-            else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true)
+        return if (observed) "${receipt.action.label} 요청 후 선택 세션 상태 확인\n${after.status} · ${after.label()}" else null
     }
 }

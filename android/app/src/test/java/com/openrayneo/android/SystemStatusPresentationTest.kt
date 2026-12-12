@@ -107,16 +107,17 @@ class SystemStatusPresentationTest {
         chat.configureWakeArchive(true)
         val ticket = chat.wakeArchiveTicket()
         chat.rememberWake(ticket, "비공개 전용 질문", "전용 답변")
-        chat.remember(chat.ticket("일반"), "phone", "일반 질문", "일반 답변")
+        chat.remember(chat.ticket("일반 질문"), "phone", "일반 질문", "일반 답변")
         assertEquals(1, saved.wakeTurns.size)
         assertEquals(1, saved.turns.size)
         assertEquals(listOf("일반 질문"), chat.ticket("비공개 전용 질문")?.turns?.map { it.question })
         assertEquals(saved, ChatContinuity({ saved }, { saved = it }).state)
+        val lateTicket = chat.wakeArchiveTicket()
         chat.configureWakeArchive(false)
         assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
         assertEquals(1, saved.turns.size)
         chat.configureWakeArchive(true)
-        assertEquals(null, chat.rememberWake(ticket, "늦은 질문", "늦은 답변"))
+        assertEquals(null, chat.rememberWake(lateTicket, "늦은 질문", "늦은 답변"))
     }
 
     @Test fun dedicatedWakeArchiveClearsAndBoundsWithoutChangingOrdinaryTurns() {
@@ -126,14 +127,16 @@ class SystemStatusPresentationTest {
         chat.configureWakeArchive(true)
         val ticket = chat.wakeArchiveTicket()
         assertEquals(null, chat.rememberWake(ticket, "질문", "[PASS]"))
-        repeat(34) { chat.rememberWake(ticket, "질문 $it", "답변 $it") }
+        assertEquals(null, chat.rememberWake(ticket, "질문", "재사용 답변"))
+        repeat(34) { chat.rememberWake(chat.wakeArchiveTicket(), "질문 $it", "답변 $it") }
         assertEquals(30, saved.wakeTurns.size)
         assertEquals("질문 4", saved.wakeTurns.first().question)
         assertEquals(emptyList<ChatContinuity.Turn>(), chat.ticket("질문")?.turns)
+        val lateTicket = chat.wakeArchiveTicket()
         chat.clear()
         assertEquals(true, saved.wakeArchiveEnabled)
         assertEquals(emptyList<ChatContinuity.Turn>(), saved.wakeTurns)
-        assertEquals(null, chat.rememberWake(ticket, "이전 질문", "답"))
+        assertEquals(null, chat.rememberWake(lateTicket, "이전 질문", "답"))
         chat.rememberWake(chat.wakeArchiveTicket(), "새 질문", "답")
         chat.configure(false)
         assertEquals(ChatContinuity.State(), saved)

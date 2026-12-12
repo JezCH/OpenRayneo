@@ -14,16 +14,17 @@ import androidx.compose.ui.unit.dp
 
 /** Separate opt-in for unattended attachment, accessible directly from ordinary chat. */
 @Composable
-internal fun OrdinaryContextButton() {
+internal fun OrdinaryContextButton(prominent: Boolean = false) {
     val context = LocalContext.current.applicationContext
     val store = remember(context) { OrdinaryContextStore(context) }
     var open by remember { mutableStateOf(false) }
     var revision by remember { mutableIntStateOf(0) }
     val current = remember(store, revision) { runCatching { store.read() } }
-    TextButton(onClick = { open = true }) {
-        Text(if (current.isFailure) "자동 기억 참조 · 읽기 오류"
-            else if (current.getOrThrow().enabled) "자동 기억 참조 · 범위 설정됨" else "자동 기억 참조 · 꺼짐")
-    }
+    val label = if (current.isFailure) "자동 기억 참조 · 읽기 오류"
+        else if (current.getOrThrow().enabled) "자동 기억 참조 · 범위 설정됨" else "자동 기억 참조 · 꺼짐"
+    if (prominent) {
+        ToolOutlinedButton(onClick = { open = true }, modifier = Modifier.fillMaxWidth()) { Text(label) }
+    } else TextButton(onClick = { open = true }) { Text(label) }
     if (open) OrdinaryContextDialog(store) { open = false; revision++ }
 }
 
