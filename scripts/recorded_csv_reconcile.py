@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-"""Explicit local CSV reconciliation trial for an inert EDITH skill candidate."""
+"""Explicit local CSV/XLSX reconciliation trial for an inert EDITH skill candidate."""
 import argparse
 import csv
 import io
@@ -8,9 +8,12 @@ import os
 from pathlib import Path
 import re
 import stat
+from zipfile import ZipFile, BadZipFile
 
 MAX_BYTES = 16 * 1024 * 1024
 MAX_ROWS = 100_000
+MAX_XLSX_COLUMNS = 256
+MAX_XLSX_EXPANDED = 64 * 1024 * 1024
 
 
 class ReconcileError(ValueError):
@@ -84,8 +87,66 @@ def read_rows(path, encoding, keys, amounts, scale, side):
     text = raw.decode(encoding)
     if "\x00" in text:
         raise ReconcileError(f"{side}: NUL in CSV")
-    reader = csv.reader(io.StringIO(text, newline=""), strict=True)
+    return index_rows(csv.reader(io.StringIO(text, newline=""), strict=True),
+                      keys, amounts, scale, side)
+
+
+def xlsx_cell(cell, *, amount=False):
+    value = getattr(cell, "value", None)
+    kind = getattr(cell, "data_type", None)
+    if kind == "s" and isinstance(value, str) and "\x00" not in value:
+        return value
+    # Excel numeric identifiers may have lost leading zeros. Only text IDs.
+    # Accept exact integer amounts within Excel's 15-digit precision; decimal
+    # amounts must be explicit text, not binary floats or cached formulas.
+    if amount and kind == "n" and type(value) is int and abs(value) < 10**15:
+        return str(value)
+    raise ReconcileError("Excel selected cell must be literal text or an exact integer amount")
+
+
+def read_xlsx_rows(path, sheet, keys, amounts, scale, side):
+    try:
+        from openpyxl import DEFUSEDXML, load_workbook
+        from openpyxl.utils.exceptions import InvalidFileException
+        from defusedxml.common import DefusedXmlException
+    except ImportError:
+        raise ReconcileError("Excel mode requires an existing openpyxl and defusedxml installation") from None
+    if not DEFUSEDXML:
+        raise ReconcileError("Excel mode requires defusedxml enabled")
+    raw = local_bytes(path, MAX_BYTES)
+    workbook = None
+    try:
+        with ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            if (len(entries) > 2048 or sum(e.file_size for e in entries) > MAX_XLSX_EXPANDED
+                    or len({e.filename for e in entries}) != len(entries)):
+                raise ReconcileError("Excel archive exceeds bounds or has duplicate entries")
+        workbook = load_workbook(io.BytesIO(raw), read_only=True, data_only=False, keep_links=False)
+        if sheet not in workbook.sheetnames:
+            raise ReconcileError("Selected Excel worksheet not found")
+        ws = workbook[sheet]
+        if not hasattr(ws, "reset_dimensions"):
+            raise ReconcileError("Selected Excel object is not a worksheet")
+        # Some exporters understate the dimension. Do not silently truncate rows.
+        ws.reset_dimensions()
+        rows = index_rows(ws.iter_rows(), keys, amounts, scale, side, xlsx=True)
+        return rows
+    except ReconcileError:
+        raise
+    except (BadZipFile, InvalidFileException, DefusedXmlException, ValueError,
+            TypeError, KeyError, IndexError, OSError, SyntaxError) as error:
+        raise ReconcileError(f"{side}: invalid Excel file ({type(error).__name__})") from None
+    finally:
+        if workbook is not None:
+            workbook.close()
+
+
+def index_rows(reader, keys, amounts, scale, side, xlsx=False):
     header = next(reader, None)
+    if xlsx:
+        if not header or len(header) > MAX_XLSX_COLUMNS:
+            raise ReconcileError(f"{side}: missing or oversized Excel header")
+        header = [xlsx_cell(c) for c in header]
     if (not header or any(not col.strip() for col in header) or len(set(header)) != len(header)
             or not set(keys + amounts) <= set(header)):
         raise ReconcileError(f"{side}: missing, empty, or duplicate header")
@@ -93,15 +154,23 @@ def read_rows(path, encoding, keys, amounts, scale, side):
     amount_idx = [header.index(k) for k in amounts]
     rows = {}
     for record, row in enumerate(reader, 2):
-        if record > MAX_ROWS + 1 or len(row) != len(header):
+        if record > MAX_ROWS + 1 or len(row) > len(header) or (not xlsx and len(row) != len(header)):
             raise ReconcileError(f"{side}: row limit or width error at record {record}")
-        key = tuple(row[i] for i in key_idx)
+        if xlsx:
+            row = tuple(row) + (None,) * (len(header) - len(row))
+            try:
+                key = tuple(xlsx_cell(row[i]) for i in key_idx)
+            except ReconcileError:
+                raise ReconcileError(f"{side}: invalid Excel key at row {record}") from None
+        else:
+            key = tuple(row[i] for i in key_idx)
         if any(not k.strip() for k in key):
             raise ReconcileError(f"{side}: blank key at record {record}")
         if key in rows:
             raise ReconcileError(f"{side}: duplicate key at records {rows[key][0]} and {record}")
         try:
-            values = tuple(minor_units(row[i], scale) for i in amount_idx)
+            values = tuple(minor_units(xlsx_cell(row[i], amount=True) if xlsx else row[i], scale)
+                           for i in amount_idx)
         except ValueError:
             raise ReconcileError(f"{side}: invalid amount at record {record}") from None
         rows[key] = (record, values)
@@ -142,20 +211,22 @@ def compare(expected, actual, keys, amounts, scale):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--reconcile-candidate", required=True, type=Path)
-    p.add_argument("--map-tool", required=True, help="SOURCE=csv_reconcile")
-    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV path")
-    p.add_argument("--actual", required=True, help="DECLARED_ID=local CSV path")
+    p.add_argument("--map-tool", required=True, help="SOURCE=csv_reconcile or SOURCE=table_reconcile")
+    p.add_argument("--expected", required=True, help="DECLARED_ID=local CSV/XLSX path")
+    p.add_argument("--actual", required=True, help="DECLARED_ID=local CSV/XLSX path")
     p.add_argument("--key", action="append", required=True, help="Expected column=actual column")
     p.add_argument("--amount", action="append", required=True, help="Expected column=actual column")
     p.add_argument("--scale", type=int, choices=range(5), required=True, help="Minor-unit decimal places; KRW usually 0")
     p.add_argument("--expected-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
     p.add_argument("--actual-encoding", choices=["utf-8-sig", "cp949"], default="utf-8-sig")
+    p.add_argument("--expected-sheet", help="Explicit worksheet name for expected .xlsx")
+    p.add_argument("--actual-sheet", help="Explicit worksheet name for actual .xlsx")
     p.add_argument("--result-output", required=True, type=Path)
     a = p.parse_args(argv)
     try:
         source, target = pair(a.map_tool)
-        if target != "csv_reconcile":
-            raise ReconcileError("Only csv_reconcile is supported")
+        if target not in {"csv_reconcile", "table_reconcile"}:
+            raise ReconcileError("Only csv_reconcile and table_reconcile are supported")
         left_id, left_path = pair(a.expected)
         right_id, right_path = pair(a.actual)
         validate_candidate(a.reconcile_candidate.expanduser(), source, [left_id, right_id])
@@ -169,9 +240,29 @@ def main(argv=None):
         left, right = Path(left_path).expanduser(), Path(right_path).expanduser()
         if left.samefile(right):
             raise ReconcileError("Expected and actual must be distinct files")
-        expected = read_rows(left, a.expected_encoding, [v[0] for v in keys], [v[0] for v in amounts], a.scale, "expected")
-        actual = read_rows(right, a.actual_encoding, [v[1] for v in keys], [v[1] for v in amounts], a.scale, "actual")
+        inputs = [(left, a.expected_sheet, a.expected_encoding, "expected"),
+                  (right, a.actual_sheet, a.actual_encoding, "actual")]
+        # Validate both format choices before reading either input.
+        for path, sheet, encoding, side in inputs:
+            excel = path.suffix.lower() == ".xlsx"
+            if excel != (sheet is not None) or (excel and (target != "table_reconcile" or encoding != "utf-8-sig")):
+                raise ReconcileError(f"{side}: Excel requires table_reconcile and an explicit sheet; no CSV encoding")
+            if path.suffix.lower() in {".xls", ".xlsm", ".xlsb"}:
+                raise ReconcileError("Only .xlsx Excel files are supported")
+        tables = []
+        for index, (path, sheet, encoding, side) in enumerate(inputs):
+            columns = ([v[index] for v in keys], [v[index] for v in amounts])
+            tables.append(read_xlsx_rows(path, sheet, *columns, a.scale, side) if sheet is not None
+                          else read_rows(path, encoding, *columns, a.scale, side))
+        expected, actual = tables
+        if not expected and not actual:
+            raise ReconcileError("Both inputs have no data rows; no comparison evidence")
         report = compare(expected, actual, keys, amounts, a.scale)
+        if a.expected_sheet is not None or a.actual_sheet is not None:
+            report["scope"] = "selected CSV/XLSX keys and amount columns only; not ERP verification or skill activation"
+            report["record_numbering"] = "logical CSV record or worksheet row, header as 1"
+            report["inputs"] = {side: {"format": "xlsx", "sheet": sheet} if sheet is not None
+                                else {"format": "csv"} for _, sheet, _, side in inputs}
         # No input edits, external transmission, model call, or automatic activation.
         with open(a.result_output.expanduser(), "x", encoding="utf-8",
                   opener=lambda path, flags: os.open(path, flags, 0o600)) as stream:
