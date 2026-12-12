@@ -40,7 +40,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     const result = results.get(agent.id)
     if (!result) return
     if (message.source?.rpcId === result.requestId) result.ownedTurn = turn
-    else if (message.source?.kind === 'user') result.sharedTurns.add(turn)
+    else if (message.source?.kind === 'user' || message.source?.kind === 'retry') result.sharedTurns.add(turn)
   })
   ctx.on('session/event', (session, event) => {
     const result = results.get(session.id)
@@ -51,6 +51,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     if (event.type === 'turn/end' && event.data.turn === result.ownedTurn) {
       result.reason = event.data.reason.kind
       result.activeTurn = null
+      // A different queued turn may keep the driver busy after our own result is ready.
+      if (result.reason === 'completed' && !result.sharedTurns.has(result.ownedTurn)) result.completedTurn.resolve()
     }
   })
 
@@ -193,7 +195,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       agent = ctx.agents.get(sessionId)
       if (agent) await abortable(agent.whenIdle(), signal)
-      result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set()}
+      result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set(), completedTurn: Promise.withResolvers()}
       results.set(sessionId, result)
       // A lost progress ACK is not a revoked grant. Reconcile the existing
       // binding once by reading the phone; never replay the task or grant write.
@@ -226,7 +228,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       }, signal)
       agent = ctx.agents.get(sessionId)
       if (!agent) throw new Error('DSH agent was not created')
-      await agent.whenIdle()
+      await Promise.race([agent.whenIdle(), result.completedTurn.promise])
       signal.throwIfAborted()
       monitorController.abort(); await watching
       if (result.reason !== 'completed') throw new Error(`DSH 작업 종료: ${result.reason || '결과 미확인'}. DSH에서 확인하세요`)
