@@ -2838,7 +2838,7 @@ internal class BridgeService : Service() {
                 if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
             })
-        translator = LiveTranslator(this, main, { source, target, final -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final))) }, ::notifyUI) {
+        translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
         }
@@ -5819,7 +5819,15 @@ internal class BridgeService : Service() {
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
             starting = true
-            val negotiated = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            val baseRequest = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            // Only the pinned firmware parser has been checked for Type 12.
+            // A newer version number alone is not capability evidence.
+            val segmented = config.optBoolean("nativeSeparateChannels", false) &&
+                deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+                (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest))
+            val negotiated = baseRequest.copy(segmentedPresentation = segmented,
+                segmentedClassicTranslation = segmented && !baseRequest.captions &&
+                    baseRequest.localDualEngine == null && config.optBoolean("nativeMultiClassic", false))
             translator.startNativeSubtitle(config, negotiated)
             dispatch(GlassesEvent.StartNativeSubtitle(negotiated))
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }

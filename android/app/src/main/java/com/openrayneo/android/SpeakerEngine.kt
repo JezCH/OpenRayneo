@@ -65,6 +65,18 @@ internal class SpeakerEngine(context: Context, private val people: () -> List<Vo
         vad.flush(); drain(); analyzedThroughMS = offsetMS + acceptedSamples * 1000 / 16000
     }
 
+    /** Reuse the existing diarizer and anonymous clusters for an ASR-owned clip.
+     * Called on one worker; no overlapping channel time axes in evidence. */
+    fun classifyCaptionClip(samples: FloatArray, offsetMS: Long): Assignment {
+        beginRound(offsetMS)
+        evidence.clear()
+        accept(samples)
+        flush()
+        val assignment = assignment(offsetMS, offsetMS + samples.size * 1000L / 16000)
+        evidence.clear()
+        return assignment
+    }
+
     private fun drain() {
         while (!vad.empty()) {
             val speech = vad.front()
@@ -195,5 +207,71 @@ internal class SpeakerEngine(context: Context, private val people: () -> List<Vo
         var dot = 0.0; var aa = 0.0; var bb = 0.0
         for (i in a.indices) { dot += a[i] * b[i]; aa += a[i] * a[i]; bb += b[i] * b[i] }
         return (dot / sqrt(aa * bb).coerceAtLeast(1e-12)).toFloat()
+    }
+}
+
+/** Anonymous caption classifier. Never reads registered people or writes
+ * audio/voiceprints. One in-flight clip only; busy or uncertain keeps the
+ * channel label. Model and clusters retire at a round boundary. */
+internal class NativeCaptionSpeakerAnalysis(
+    private val context: Context, private val main: android.os.Handler
+) {
+    private val worker = java.util.concurrent.Executors.newSingleThreadExecutor { task ->
+        Thread(task, "openrayneo-caption-speaker")
+    }
+    private val busy = java.util.concurrent.atomic.AtomicBoolean(false)
+    @Volatile private var epoch = 0L
+    @Volatile private var closed = false
+    @Volatile private var unavailableEpoch = -1L
+    private var engine: SpeakerEngine? = null // worker only
+    private var owner = -1L
+    private var offsetMS = 0L
+
+    fun classify(samples: FloatArray, deliver: (String?) -> Unit): Boolean {
+        val ticket = epoch
+        if (closed || unavailableEpoch == ticket || !busy.compareAndSet(false, true)) return false
+        worker.execute {
+            try {
+                if (closed || ticket != epoch) return@execute
+                if (owner != ticket || engine == null) {
+                    engine?.close(); engine = null
+                    engine = SpeakerEngine(context, { emptyList<VoicePerson>() }, { 0.7f }, { _, _ -> })
+                        .also { it.reset(labelPrefix = "화자 ") }
+                    owner = ticket; offsetMS = 0L
+                }
+                val match = checkNotNull(engine).classifyCaptionClip(samples, offsetMS)
+                offsetMS += samples.size * 1000L / 16000 + 1
+                val label = match.speaker.takeIf {
+                    match.stable && !match.mixed && it.matches(Regex("화자 (?:[A-Z]|S[0-9]+)"))
+                }
+                main.post { if (!closed && epoch == ticket) deliver(label) }
+            } catch (_: Exception) {
+                unavailableEpoch = ticket
+                runCatching { engine?.close() }; engine = null
+                main.post { if (!closed && epoch == ticket) deliver(null) }
+            } catch (_: LinkageError) {
+                unavailableEpoch = ticket
+                runCatching { engine?.close() }; engine = null
+                main.post { if (!closed && epoch == ticket) deliver(null) }
+            } finally { busy.set(false) }
+        }
+        return true
+    }
+
+    fun retire() {
+        if (closed) return
+        val retired = ++epoch
+        worker.execute {
+            if (owner < retired) {
+                runCatching { engine?.close() }; engine = null; owner = -1
+            }
+        }
+    }
+
+    fun close() {
+        if (closed) return
+        closed = true; epoch++
+        worker.execute { runCatching { engine?.close() }; engine = null }
+        worker.shutdown()
     }
 }
