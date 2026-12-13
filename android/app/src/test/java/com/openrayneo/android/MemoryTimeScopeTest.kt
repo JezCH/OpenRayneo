@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import java.time.LocalDateTime
+import java.time.ZoneId
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MemoryTimeScopeTest {
+    private val zone = ZoneId.of("Asia/Seoul")
+    private val now = LocalDateTime.of(2026, 12, 14, 15, 0).atZone(zone).toInstant().toEpochMilli()
+
+    @Test
+    fun unsupportedLeadingFutureAndPastCuesFailClosed() {
+        val blocked = listOf(
+            "내일 회의",
+            "모레 회의",
+            "내일모레 회의",
+            "글피 회의",
+            "명일 회의",
+            "익일 회의",
+            "다음 주 회의",
+            "다음주 회의",
+            "다음 달 회의",
+            "다음 주말 회의",
+            "이번 주말 회의",
+            "지난 주말 회의",
+            "내년 회의",
+            "작년 회의",
+            "재작년 회의",
+            "내일부터모레까지 회의",
+            "내일부터 모레까지 회의",
+            "내일~모레 회의",
+            "내일은 회의",
+            "2027-01-01 회의",
+            "오늘부터 내일까지 회의",
+            "어제~내일 회의",
+        )
+        for (query in blocked) {
+            assertTrue("expected hasLeadingDate=true for: $query", MemoryTimeScope.hasLeadingDate(query))
+            assertNull("expected resolve=null for: $query", MemoryTimeScope.resolve(query, now, zone))
+        }
+    }
+
+    @Test
+    fun supportedDatesAndRangesRemainResolvable() {
+        val single = MemoryTimeScope.resolve("오늘 회의", now, zone)
+        assertNotNull(single)
+        assertEquals("회의", single!!.query)
+
+        val tilde = MemoryTimeScope.resolve("어제~오늘 회의", now, zone)
+        assertNotNull(tilde)
+        assertEquals("회의", tilde!!.query)
+
+        val fromTo = MemoryTimeScope.resolve("지난주부터 이번주까지 회의", now, zone)
+        assertNotNull(fromTo)
+        assertEquals("회의", fromTo!!.query)
+    }
+
+    @Test
+    fun nonDateLeadingWordsAreNotBlocked() {
+        val allowed = listOf(
+            "전주 비빔밥",
+            "내일신문 기사",
+            "회의 안건",
+            "프로젝트 일정",
+        )
+        for (query in allowed) {
+            assertFalse("expected hasLeadingDate=false for: $query", MemoryTimeScope.hasLeadingDate(query))
+            assertNull(MemoryTimeScope.resolve(query, now, zone))
+        }
+    }
+}

@@ -123,13 +123,13 @@ def main():
 
     # 6. Per-case check counts match the gates in the capture loop. These numbers
     #    are read off the gates in `main()` and must move with them.
-    expected = {"dark-393dp": 16, "light-393dp": 8, "dark-320dp-large": 9}
+    expected = {"dark-393dp": 17, "light-393dp": 9, "dark-320dp-large": 10}
     total = 0
     for case, count in expected.items():
         got = capture.expected_checks(capture.SUITES, case)
         check(got == count, "%s must run %d checks, plan says %d" % (case, count, got))
         total += count
-    check(total == 33, "all cases must run 33 checks, plan says %d" % total)
+    check(total == 36, "all cases must run 36 checks, plan says %d" % total)
     whole = plan("--suites", *capture.SUITES)
     check(whole["screens"] == capture.SCREENS_PER_CASE * len(capture.CASE_NAMES),
           "plan must capture %d screens" % (capture.SCREENS_PER_CASE * len(capture.CASE_NAMES)))
@@ -155,7 +155,11 @@ def main():
     named = plan("--case", "dark-393dp", "--suites", "task-first", "optical-controls")
     check(flags["cases"] == named["cases"],
           "the deprecated switches must select what --suites selects")
-    check(plan()["checks"] == 33, "an empty selection must mean every suite")
+    check(plan()["checks"] == 36, "an empty selection must mean every suite")
+    check(plan("--case", "dark-393dp", "--suites", "nexus-ux")["checks"] == 3,
+          "Nexus-only must count two baseline checks and one Nexus interaction")
+    check(suites_for(scope.PREFIX + "NexusCurrentIssues.kt") == ("nexus-ux",),
+          "Nexus issue logic must select its evidence suite")
 
     if FAILURES:
         print("UI_PLAN_TEST_FAILED %d" % len(FAILURES))

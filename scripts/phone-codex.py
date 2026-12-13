@@ -10,6 +10,7 @@ from pathlib import Path
 import secrets
 import shutil
 import subprocess
+import sys
 
 
 
@@ -81,6 +82,9 @@ def save_recorded_skill_candidate(source, destination):
 
 
 def main():
+    if any(arg == "--reconcile-candidate" or arg.startswith("--reconcile-candidate=") for arg in sys.argv[1:]):
+        from recorded_csv_reconcile import main as reconcile_main
+        raise SystemExit(reconcile_main(sys.argv[1:]))
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workspace", type=Path, default=Path.cwd())
     parser.add_argument("--port", type=int, default=4500)

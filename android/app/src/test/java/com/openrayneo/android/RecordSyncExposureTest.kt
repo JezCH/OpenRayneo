@@ -22,6 +22,21 @@ class RecordSyncExposureTest {
         assertEquals(RecordSyncExposure.LOOPBACK, RecordSyncExposurePolicy.restoredExposure())
     }
 
+    @Test fun closedTransferCanReportOnlyWhileItsListenerStillOwnsTheLease() {
+        var owned = true
+        val socket = java.net.Socket()
+        try {
+            val lease = RecordSyncConnections.Lease(socket, { owned }, 30_000, 60_000)
+            assertTrue(lease.isCurrent())
+            socket.close()
+            assertFalse(lease.isCurrent())
+            assertTrue(lease.listenerCurrent())
+            owned = false
+            assertFalse(lease.listenerCurrent())
+            assertFalse(lease.isCurrent())
+        } finally { socket.close() }
+    }
+
     @Test fun aGrantStartsClosed() {
         val grant = RecordSyncLanGrant()
         assertFalse(grant.active(1_000L))
