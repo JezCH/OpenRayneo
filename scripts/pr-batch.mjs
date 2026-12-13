@@ -331,11 +331,45 @@ function reviewCheck(base,head,criteriaPath,findingsPath,cwd=process.cwd()){
   return {packetId:packet.packetId,base,head,findings,approval:false,note:"Only quoted source is checked; correctness, reviewer identity, completeness and proposed fixes remain unverified. No merge or execution authorized."};
 }
 
+function writeScope(base, target, scopePath, cwd=process.cwd()){
+  const gitBytes=(...args)=>execFileSync("git",["--no-replace-objects","--literal-pathspecs",...args],{cwd,maxBuffer:64*1024*1024,stdio:["ignore","pipe","pipe"]});
+  const decode=bytes=>new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes);
+  const scope=JSON.parse(decode(readFileSync(scopePath)));
+  const validPath=p=>typeof p==="string"&&p.length>0&&!p.includes("\0")&&!p.startsWith("/")&&p.split("/").every(x=>x&&x!=="."&&x!=="..");
+  const validList=a=>Array.isArray(a)&&a.every(validPath)&&new Set(a).size===a.length;
+  if(!scope||scope.schema!==1||scope.base!==base||!validList(scope.allowedPaths)||!scope.allowedPaths.length||!validList(scope.approvedDeletions)||scope.approvedDeletions.some(p=>!scope.allowedPaths.includes(p)))fail("Invalid pinned write scope");
+  const commit=sha=>/^[a-f0-9]{40}$/.test(sha)&&decode(gitBytes("cat-file","-t",sha)).trim()==="commit";
+  if(!commit(base))fail("Use an exact base commit SHA");
+  if(target==="index"){
+    if(decode(gitBytes("rev-parse","HEAD")).trim()!==base)fail("HEAD moved; refresh scope before staging");
+    if(gitBytes("ls-files","-u","-z").length)fail("Unmerged index; resolve explicitly");
+    // Refuse merge/cherry-pick/rebase state: this guard is for ordinary source commits.
+    for(const ref of ["MERGE_HEAD","CHERRY_PICK_HEAD","REVERT_HEAD","REBASE_HEAD"]){
+      const p=spawnSync("git",["rev-parse","--verify","--quiet",ref],{cwd,stdio:"ignore"});
+      if(p.error||p.status!==1)fail("Operation in progress or cannot verify: "+ref);
+    }
+  }else{
+    if(!commit(target))fail("Use an exact target commit SHA or index");
+    gitBytes("merge-base","--is-ancestor",base,target);
+  }
+  const changed=deleted=>{
+    const raw=decode(gitBytes("diff","--no-ext-diff","--no-renames","--name-only","-z",...(deleted?["--diff-filter=D"]:[]),...(target==="index"?["--cached",base]:[base,target]),"--"));
+    return raw?raw.slice(0,-1).split("\0"):[];
+  };
+  const paths=changed(false),removed=changed(true),allowed=new Set(scope.allowedPaths),deletions=new Set(scope.approvedDeletions);
+  const unexpected=paths.filter(p=>!allowed.has(p)),unapproved=removed.filter(p=>!deletions.has(p));
+  if(!paths.length||unexpected.length||unapproved.length)fail("Write scope rejected: "+JSON.stringify({paths,unexpected,unapproved}));
+  if(target==="index"&&decode(gitBytes("rev-parse","HEAD")).trim()!==base)fail("HEAD moved during scope check");
+  return {base,target,paths,removed,note:"Path scope only; not a lock, content validation, CI, independent review or merge permission"};
+}
+
 function main(){
   const [cmd,...a]=process.argv.slice(2);
   if(cmd==="inventory"&&a.length===2){
     const [repo,path]=a;if(!/^[-\w.]+\/[-\w.]+$/.test(repo))fail("Invalid repository");
     const s=stable(repo),p=makePlan(repo,s.main,s.prs);writePlan(path,p);console.log(JSON.stringify(summary(p),null,2));
+  }else if(cmd==="write-scope"&&a.length===3){
+    console.log(JSON.stringify(writeScope(a[0],a[1],a[2]),null,2));
   }else if(cmd==="review-packet"&&a.length===3){
     process.stdout.write(reviewPacket(a[0],a[1],a[2]));
   }else if(cmd==="review-check"&&a.length===4){
@@ -346,6 +380,6 @@ function main(){
     const v=verifyLocal(readPlan(a[0]),a[1],Number(a[2]));
     console.log(JSON.stringify({head:v.tip,branch:v.branch,included:v.chosen.map(p=>p.number),nextBacklog:v.snapshot.nextBacklog,note:"Coverage verified; independent review and required CI still necessary"},null,2));
   }else if(cmd==="reconcile"&&a.length===2&&/^[1-9]\d*$/.test(a[1]))reconcile(readPlan(a[0]),Number(a[1]));
-  else fail("Usage: inventory OWNER/REPO PLAN | stage PLAN WORKTREE batch/NAME | publish PLAN WORKTREE | verify PLAN WORKTREE BATCH_PR | reconcile PLAN BATCH_PR | review-packet BASE_SHA HEAD_SHA CRITERIA_FILE | review-check BASE_SHA HEAD_SHA CRITERIA_FILE FINDINGS_FILE");
+  else fail("Usage: write-scope BASE_SHA index|HEAD_SHA SCOPE_JSON | inventory OWNER/REPO PLAN | stage PLAN WORKTREE batch/NAME | publish PLAN WORKTREE | verify PLAN WORKTREE BATCH_PR | reconcile PLAN BATCH_PR | review-packet BASE_SHA HEAD_SHA CRITERIA_FILE | review-check BASE_SHA HEAD_SHA CRITERIA_FILE FINDINGS_FILE");
 }
 try{main()}catch(e){console.error(e.message);process.exitCode=1}
