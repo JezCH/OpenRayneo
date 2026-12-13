@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Read selected local KEC general tax invoice XML exports; no signature verification."""
 import re
+import stat
 from datetime import date
 
 NS = "{urn:kr:or:kec:standard:Tax:ReusableAggregateBusinessInformationEntitySchemaModule:1:0}"
@@ -66,17 +67,27 @@ def read_batch(path, keys, amounts, local_bytes, total_limit):
     if ("IssueID" not in keys or not set(keys) <= KEYS or not set(amounts) <= AMOUNTS
             or not {"ChargeTotalAmount", "TaxTotalAmount"} <= set(amounts)):
         raise ValueError("XML requires IssueID key and ChargeTotalAmount/TaxTotalAmount mappings")
-    if path.is_symlink():
-        raise ValueError("Select a non-symlink XML file or directory")
     def inventory():
+        if path.is_symlink():
+            raise ValueError("Select a non-symlink XML file or directory")
         if path.is_dir():
             files = sorted((p for p in path.iterdir() if p.suffix.lower() == ".xml"), key=lambda p: p.name)
         else:
             files = [path] if path.suffix.lower() == ".xml" else []
-        if not 1 <= len(files) <= MAX_XML_FILES or any(p.is_symlink() or not p.is_file() for p in files):
+        if not 1 <= len(files) <= MAX_XML_FILES:
             raise ValueError("Select 1–1000 regular XML files in one non-recursive batch")
-        return files
-    files = inventory()
+        # Capture file identity and metadata for the entire selected batch, not
+        # just membership. Earlier files can change while later files are read.
+        snapshot = []
+        for file in files:
+            info = file.lstat()
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("Select 1–1000 regular XML files in one non-recursive batch")
+            snapshot.append((file, info.st_dev, info.st_ino, info.st_size,
+                             info.st_mtime_ns, info.st_ctime_ns))
+        return snapshot
+    snapshot = inventory()
+    files = [entry[0] for entry in snapshot]
     rows, names, ids, total = [], [], set(), 0
     for index, file in enumerate(files, 1):
         try:
@@ -92,6 +103,6 @@ def read_batch(path, keys, amounts, local_bytes, total_limit):
             # Do not disclose file names or raw XML in terminal diagnostics.
             reason = str(error) if isinstance(error, ValueError) else type(error).__name__
             raise ValueError(f"XML file {index}: {reason}") from None
-    if inventory() != files:
-        raise ValueError("XML batch membership changed while reading")
+    if inventory() != snapshot:
+        raise ValueError("XML batch membership or file metadata changed while reading")
     return rows, names
