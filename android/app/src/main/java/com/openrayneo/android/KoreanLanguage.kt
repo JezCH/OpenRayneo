@@ -12,8 +12,14 @@ internal object KoreanLanguage {
     val answerOptions = listOf("ko-KR" to "한국어", "en-US" to "영어", "ja-JP" to "일본어", "zh-CN" to "중국어(간체)")
     fun answerLanguage(saved: String) = saved.takeIf { code -> answerOptions.any { it.first == code } } ?: DEFAULT_LOCALE
     fun answerPolicy(saved: String): String {
-        val language = answerOptions.first { it.first == answerLanguage(saved) }.second
-        return "[응답 언어] 기본 답변 언어는 $language 입니다. 사용자가 다른 언어를 명시하거나 번역을 요청한 경우 그 요청을 따르세요. 원문 인용, 이름, 코드, JSON 키와 값의 계약, 도구 인수는 언어 정책 때문에 바꾸지 마세요."
+        val locale = answerLanguage(saved)
+        val language = answerOptions.first { it.first == locale }.second
+        val policy = "[응답 언어] 기본 답변 언어는 $language 입니다. 사용자가 다른 언어를 명시하거나 번역을 요청한 경우 그 요청을 따르세요. 원문 인용, 이름, 코드, JSON 키와 값의 계약, 도구 인수는 언어 정책 때문에 바꾸지 마세요."
+        // Korean generation guidance, independently worded after reviewing
+        // snflkd/fluent-korean@ce8683f0eba8cddb91de4dcd151425ff73e60498 (MIT).
+        // Keep other locale prompts unchanged, and never add another inference call.
+        if (locale != DEFAULT_LOCALE) return policy
+        return policy + "\n[한국어 문체] 한국어 일반 설명에서는 필요한 조사와 서술어로 뜻을 분명히 하고 명사 나열이나 모호한 비유를 피하세요. 요청한 문체·번역·인용, 제목·목록, HUD 길이와 [PASS] 등 지정된 출력 형식은 우선하며 사실과 도구 결과를 바꾸지 마세요."
     }
     fun withAnswerPolicy(context: String, saved: String) = answerPolicy(saved) + "\n" + context
     val phoneInputOptions = listOf("ko-KR" to "한국어", "en-US" to "영어", "zh-CN" to "중국어(간체)")
