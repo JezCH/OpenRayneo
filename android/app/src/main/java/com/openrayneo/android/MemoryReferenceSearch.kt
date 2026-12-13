@@ -42,7 +42,7 @@ internal object MemoryReferenceSearch {
                     segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
             } }
         val scope = MemoryTimeScope.resolve(query, System.currentTimeMillis())
-        require(scope != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 확인할 수 없습니다. 한 날짜 또는 한 주·달과 검색어를 지정하세요" }
+        require(scope != null || !MemoryTimeScope.hasLeadingDate(query)) { "날짜 범위를 확인할 수 없습니다. 날짜 또는 같은 단위의 시작~종료 날짜와 검색어를 지정하세요" }
         return AutomaticMemoryPolicy.related(scope?.query ?: query, MemoryReferencePolicy.MAX_RESULTS,
             if (scope == null) sources else sources.filter { scope.contains(it.start, it.end) })
     }
@@ -54,10 +54,35 @@ internal object MemoryReferenceSearch {
             } }
         return AutomaticMemoryPolicy.search(question, options, now, sources)
     }
-    fun current(result: MemoryReferencePolicy.Result, records: List<ConversationRecord>): Boolean =
-        result.hits.all { hit -> records.any { row -> row.id == hit.source.recordId && row.revision == hit.source.recordRevision &&
-            row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
-                segment.text.contains(hit.excerpt) } } }
+    private fun topicSources(records: List<ConversationRecord>): Sequence<MemoryReferencePolicy.Source> =
+        records.asSequence().filter { it.endedAt != null && !it.processingPending && !it.audioPending &&
+            it.mode != ConversationMode.ENROLL && !it.transcriptIncomplete }
+            .flatMap { row -> row.segments.asSequence().map { segment ->
+                MemoryReferencePolicy.Source(row.id, row.revision, segment.id, row.timeOf(segment), row.endTimeOf(segment),
+                    segment.text, segment.personId, segment.stable, segment.mixed, segment.identityBasis, segment.timeBasis, row.transcriptIncomplete)
+            } }
+
+    fun expandTopic(anchor: MemoryReferencePolicy.Hit, topic: TopicPolicy.Topic, query: String, now: Long,
+                    records: List<ConversationRecord>): MemoryReferencePolicy.Result =
+        MemoryTopicLinks.expand(anchor, topic, query, now, topicSources(records))
+
+    fun expandPerson(anchor: MemoryReferencePolicy.Hit, query: String, now: Long,
+                     records: List<ConversationRecord>, people: Map<String, Int>): MemoryReferencePolicy.Result =
+        MemoryTopicLinks.expandPerson(anchor, query, now, topicSources(records), people)
+
+    fun current(result: MemoryReferencePolicy.Result, records: List<ConversationRecord>, topicId: String? = null,
+                people: Map<String, Int> = emptyMap()): Boolean =
+        result.hits.all { hit ->
+            val link = hit.topicLink
+            val person = hit.personLink
+            if (person != null) MemoryTopicLinks.currentPerson(hit, topicId,
+                topicSources(records.filter { it.id == hit.source.recordId || it.id == person.anchorRecordId }), people)
+            else if (link != null) MemoryTopicLinks.current(hit, topicId,
+                topicSources(records.filter { it.id == hit.source.recordId || it.id == link.anchorRecordId }))
+            else records.any { row -> row.id == hit.source.recordId && row.revision == hit.source.recordRevision &&
+                row.segments.any { segment -> segment.id == hit.source.segmentId && segment.text == hit.source.text &&
+                    segment.text.contains(hit.excerpt) } }
+        }
 
     /** Revalidate the exact bounded tool result before a subsequent model call or delivery.
      * This uses the repository snapshot, never a new search or a wider reference scope. */
@@ -90,6 +115,10 @@ internal object MemoryReferenceSearch {
                 .put("transcriptIncomplete", source.incomplete)
             if (source.personId != null && source.stable && !source.mixed &&
                 source.identityBasis !in setOf("unknown", "mixed", "channel1_default_self")) row.put("personId", source.personId)
+            if (hit.topicLink != null) row.put("retrievalBasis", "user_linked_topic")
+            if (hit.personLink != null) row.put("retrievalBasis", "recorded_speaker_attribution")
+            if (hit.topicLink != null || hit.personLink != null)
+                row.put("queryEvidence", if (hit.score > 0) "lexical_match" else "relation_only")
             // The DSH adapter bounds tool results to 8 KiB. Leave room for outer fields.
             if (items.toString().toByteArray(Charsets.UTF_8).size + row.toString().toByteArray(Charsets.UTF_8).size > 6800) {
                 more = true

@@ -123,19 +123,20 @@ internal object AutomaticMemoryPolicy {
 
     /** User-facing manual search permits partial term matches; the exact external tool contract is unchanged. */
     fun related(query: String, limit: Int, records: Sequence<MemoryReferencePolicy.Source>,
-                automatic: Boolean = false): MemoryReferencePolicy.Result {
-        require(limit in 1..MemoryReferencePolicy.MAX_RESULTS)
+                automatic: Boolean = false, linkedRecords: Boolean = false): MemoryReferencePolicy.Result {
+        require(limit in 1..MemoryReferencePolicy.MAX_RESULTS && !(automatic && linkedRecords))
         val latest = MemoryRecencyPolicy.topic(query)
         val searchQuery = latest ?: query
         val phrase = normalize(searchQuery).replace(whitespace, " ")
         val terms = terms(searchQuery)
-        val ranking = if (latest == null) ordinaryRanking else {
+        val lexicalRanking = if (latest == null) ordinaryRanking else {
             val latestOrder = MemoryRecencyPolicy.order(OrdinaryContextPolicy.MIN_SCORE)
             Comparator<Candidate> { left, right ->
                 val comparison = latestOrder.compare(left.recencyRank(), right.recencyRank())
                 if (comparison != 0) comparison else ordinaryRanking.compare(left, right)
             }
         }
+        val ranking = if (linkedRecords) compareByDescending<Candidate> { it.hit.score > 0 }.then(lexicalRanking) else lexicalRanking
         val compactPhrase = phrase.replace(" ", "")
         val flexiblePhrase = if (compactPhrase.length in 4..32 && phrase.all { it in '가'..'힣' || it == ' ' })
             Regex(compactPhrase.map { Regex.escape(it.toString()) }.joinToString("[ \\t]*")) else null
@@ -146,11 +147,12 @@ internal object AutomaticMemoryPolicy {
         for (source in records) {
             if (source.recordId.isBlank() || source.segmentId.isBlank() || source.text.isBlank()) continue
             val text = normalize(source.text)
-            val full = evidence(text, phrase, flexiblePhrase, terms, automatic) ?: continue
-            val match = bestExcerpt(source, text, searchQuery, phrase, flexiblePhrase, exactPhrase, terms, full, automatic) ?: continue
-            val candidate = Candidate(match.hit, text.replace(whitespace, " "), match.coverage)
-            if (automatic) {
-                val duplicate = best.firstOrNull { it.key == candidate.key }
+            val full = evidence(text, phrase, flexiblePhrase, terms, automatic)
+            val match = full?.let { bestExcerpt(source, text, searchQuery, phrase, flexiblePhrase, exactPhrase, terms, it, automatic) }
+                ?: if (linkedRecords) RankedExcerpt(MemoryReferencePolicy.excerpt(source, 0, 0), 0) else continue
+            val candidate = Candidate(match.hit, if (automatic) text.replace(whitespace, " ") else "", match.coverage)
+            if (automatic || linkedRecords) {
+                val duplicate = best.firstOrNull { if (linkedRecords) it.hit.source.recordId == source.recordId else it.key == candidate.key }
                 if (duplicate != null) {
                     if (ranking.compare(candidate, duplicate) >= 0) continue
                     best.remove(duplicate)

@@ -16,32 +16,49 @@ internal object MemoryTimeScope {
 
     private val koreanDate = Regex("([0-9]{4})년[ \\t]*([0-9]{1,2})월[ \\t]*([0-9]{1,2})일")
     private val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
-    private val leading = Regex("^(오늘|어제|그제|그저께|이번[ \\t]*주|지난[ \\t]*주|이번[ \\t]*달|지난[ \\t]*달|${koreanDate.pattern.replace("(", "(?:")}|"
-        + isoDate.pattern + ")(에는|에도|부터의|까지의|이후의|이전의|부터|까지|이후|이전|말고|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+(.*))?$")
+    private val dateCue = "오늘|어제|그제|그저께|이번[ \\t]*주|지난[ \\t]*주|이번[ \\t]*달|지난[ \\t]*달|${koreanDate.pattern.replace("(", "(?:")}|" + isoDate.pattern
+    private val leading = Regex("^($dateCue)(에는|에도|부터의|까지의|이후의|이전의|부터|까지|이후|이전|말고|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+(.*))?$")
+    // Only two complete, same-granularity calendar endpoints form an inclusive range.
+    private val tildeRange = Regex("^($dateCue)[ \\t]*[~～〜∼][ \\t]*($dateCue)[ \\t]+(.+)$")
+    private val fromToRange = Regex("^($dateCue)[ \\t]*부터[ \\t]*($dateCue)[ \\t]*까지[ \\t]+(.+)$")
+    // A compact range must not silently become an unscoped lexical search.
+    private val leadingRange = Regex("^(?:$dateCue)[ \\t]*(?:[~～〜∼–—−-]|부터|까지|이후|이전|말고|(?:하고|와|과|랑)[ \\t]*(?:$dateCue))")
     // A second date cue, range, contrast, or quotation can change what the leading date means.
     private val ambiguous = Regex("오늘|어제|그제|그저께|내일|모레|지난[ \\t]*(주|달)|이번[ \\t]*(주|달)|다음[ \\t]*(주|달)|[0-9]+[ \\t]*(일|월|년|주)|"
         + isoDate.pattern + "|말고|제외|비교|이후|이전|부터|까지|[\"'“”‘’「」『』]")
     private val unsupportedSuffixes = setOf("부터의", "까지의", "이후의", "이전의", "부터", "까지", "이후", "이전", "말고", "하고", "와", "과", "랑")
 
     /** A recognized date request must not turn into an unrestricted search when it is ambiguous. */
-    fun hasLeadingDate(question: String): Boolean = leading.matches(question.trim())
+    fun hasLeadingDate(question: String): Boolean = question.trim().let { leading.matches(it) || leadingRange.containsMatchIn(it) }
 
     fun resolve(question: String, now: Long, zone: ZoneId = ZoneId.systemDefault()): Window? {
-        val match = leading.matchEntire(question.trim()) ?: return null
+        val text = question.trim()
+        val range = tildeRange.matchEntire(text) ?: fromToRange.matchEntire(text)
+        val match = range ?: leading.matchEntire(text) ?: return null
         val query = match.groupValues[3].trim()
-        if (query.isBlank() || match.groupValues[2] in unsupportedSuffixes || ambiguous.containsMatchIn(query)) return null
+        if (query.isBlank() || ambiguous.containsMatchIn(query) ||
+            (range == null && match.groupValues[2] in unsupportedSuffixes)) return null
         val today = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+        val first = bounds(match.groupValues[1], today) ?: return null
+        val last = if (range != null) bounds(range.groupValues[2], today) ?: return null else first
+        if (first.unit != last.unit || first.start > last.start) return null
+        fun millis(date: LocalDate) = date.atStartOfDay(zone).toInstant().toEpochMilli()
+        return Window(query, millis(first.start), minOf(millis(last.end), now))
+    }
+
+    private enum class Granularity { DAY, WEEK, MONTH }
+    private data class Bounds(val start: LocalDate, val end: LocalDate, val unit: Granularity)
+    private fun bounds(date: String, today: LocalDate): Bounds? {
         val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
         val first = today.withDayOfMonth(1)
-        val date = match.groupValues[1]
-        val (start, end) = when (date.replace(Regex("[ \\t]+"), "")) {
-            "오늘" -> today to today.plusDays(1)
-            "어제" -> today.minusDays(1) to today
-            "그제", "그저께" -> today.minusDays(2) to today.minusDays(1)
-            "이번주" -> monday to monday.plusWeeks(1)
-            "지난주" -> monday.minusWeeks(1) to monday
-            "이번달" -> first to first.plusMonths(1)
-            "지난달" -> first.minusMonths(1) to first
+        return when (date.replace(Regex("[ \\t]+"), "")) {
+            "오늘" -> Bounds(today, today.plusDays(1), Granularity.DAY)
+            "어제" -> Bounds(today.minusDays(1), today, Granularity.DAY)
+            "그제", "그저께" -> Bounds(today.minusDays(2), today.minusDays(1), Granularity.DAY)
+            "이번주" -> Bounds(monday, monday.plusWeeks(1), Granularity.WEEK)
+            "지난주" -> Bounds(monday.minusWeeks(1), monday, Granularity.WEEK)
+            "이번달" -> Bounds(first, first.plusMonths(1), Granularity.MONTH)
+            "지난달" -> Bounds(first.minusMonths(1), first, Granularity.MONTH)
             else -> {
                 val day = try {
                     val korean = koreanDate.matchEntire(date)
@@ -49,10 +66,8 @@ internal object MemoryTimeScope {
                     else LocalDate.parse(date)
                 } catch (_: DateTimeException) { return null }
                 if (day.year < 1 || day > today) return null
-                day to day.plusDays(1)
+                Bounds(day, day.plusDays(1), Granularity.DAY)
             }
         }
-        fun millis(date: LocalDate) = date.atStartOfDay(zone).toInstant().toEpochMilli()
-        return Window(query, millis(start), minOf(millis(end), now))
     }
 }
