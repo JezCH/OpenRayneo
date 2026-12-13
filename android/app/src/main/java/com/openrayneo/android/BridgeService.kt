@@ -2334,7 +2334,9 @@ internal class BridgeService : Service() {
         if (!active.running || active.stopping || active.reprocessing || active.source != ConversationSource.REALTIME ||
             !cfg.optBoolean(ReplyCoachPolicy.KEY) || AiModelSelection.legacy(cfg) ||
             destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return null
-        val recipient = AiModelSelection.direct(cfg) ?: return null
+        val primary = AiModelSelection.direct(cfg) ?: return null
+        if (!AiModelSelection.coachRouteCompatible(primary)) return null
+        val recipient = AiModelSelection.coachRecipient(primary)
         val key = cfg.optString("nativeConversationKey").takeIf { it.isNotBlank() } ?: return null
         return ReplyCoachPolicy.ContextScope(id, linkEpoch, recipient, key)
     }

@@ -258,4 +258,44 @@ class AiModelSelectionTest {
         cfg.put(AiModelSelection.KEY, custom.id)
         assertEquals(custom, AiModelSelection.direct(cfg))
     }
+
+    @Test fun explicitlySelectedCoachModelStaysInsideSameConnectionAndOnlyLiveCoach() {
+        val primary = custom.copy(replyCoachModel = "fast-model")
+        val cfg = JSONObject().put(AiModelSelection.KEY, primary.id)
+        cfg.put(AiModelSelection.PROFILES, AiModelSelection.withProfile(cfg, primary, listOf(primary.model, "fast-model")))
+        assertEquals(primary, AiModelSelection.direct(cfg))
+        val input = JSONObject().put("source", "REALTIME").put("realtimeHint", true).put("replyCoach", true)
+            .put(ReplyCoachPolicy.CONTEXT_FIELD, "context")
+        val resolved = AiModelSelection.forReplyCoach(primary, input, true, false, false)
+        assertEquals("fast-model", resolved.model)
+        assertEquals(primary.id, resolved.id)
+        assertEquals(primary.requestUrl(), resolved.requestUrl())
+        assertEquals(primary.key, resolved.key)
+        assertEquals(primary.apiProtocol, resolved.apiProtocol)
+        assertEquals(AiModelSelection.ReasoningEffort.DEFAULT, resolved.reasoningEffort)
+        assertEquals("", resolved.replyCoachModel)
+        assertEquals(resolved, AiModelSelection.coachRecipient(primary))
+        for (invalid in listOf(JSONObject(input.toString()).put("purpose","explicit_question"),
+            JSONObject(input.toString()).put("source","ALWAYS_ON"),
+            JSONObject(input.toString()).put("replyCoach",false),
+            JSONObject(input.toString()).put("backfill",true),
+            JSONObject(input.toString()).put("streamHint",true),
+            JSONObject(input.toString()).put("history",org.json.JSONArray()),
+            JSONObject(input.toString()).put("references",org.json.JSONArray()),
+            JSONObject(input.toString()).put("previousExplicitTurns",org.json.JSONArray()),
+            JSONObject(input.toString()).put("automaticContext",JSONObject()))) {
+            assertEquals(primary, AiModelSelection.forReplyCoach(primary, invalid, true, false, false))
+        }
+        assertEquals(primary, AiModelSelection.forReplyCoach(primary, input, false, false, false))
+        assertEquals(primary, AiModelSelection.forReplyCoach(primary, input, true, true, false))
+        assertEquals(primary, AiModelSelection.forReplyCoach(primary, input, true, false, true))
+        assertTrue(runCatching { AiModelSelection.withProfile(JSONObject(), primary, listOf(primary.model)) }.isFailure)
+        assertFalse(primary.copy(id = AiModelSelection.CHATGPT_PLAN).validCoachModel)
+        val old = primary.copy(replyCoachModel = "")
+        assertEquals(old, AiModelSelection.forReplyCoach(old, input, true, false, false))
+        val rows = org.json.JSONArray(cfg.getString(AiModelSelection.PROFILES))
+        rows.getJSONObject(0).put("models", org.json.JSONArray().put(primary.model))
+        cfg.put(AiModelSelection.PROFILES, rows.toString())
+        assertNull(AiModelSelection.direct(cfg))
+    }
 }
