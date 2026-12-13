@@ -2607,7 +2607,7 @@ internal class BridgeService : Service() {
             if (reconnectCapture.pending) tryResumeAlwaysOn()
             if (voiceAlwaysOnStart.expire(SystemClock.elapsedRealtime())) { onLog("종일 기록 음성 시작 요청 만료"); updateNotification() }
             pollLocalClock()
-            translator.pollWake(SystemClock.elapsedRealtime())
+            translator.poll(SystemClock.elapsedRealtime())
             if ((ambientWakeRequest != null || ambientWake.awaitingQuestion) && (!ambientWakeCurrent() || !settings.read().optBoolean("ambientWakeEnabled"))) resetAmbientWake()
             else if (ambientWake.expire(System.currentTimeMillis(), settings.read().optString("wakeFollowSeconds").toIntOrNull() ?: 12)) {
                 ambientWakeStatus = "후속 질문 시간 만료 · 다음 호출 대기"; notifyUI()

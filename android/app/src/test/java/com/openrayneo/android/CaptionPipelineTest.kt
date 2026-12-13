@@ -8,6 +8,20 @@ import org.junit.Test
 class CaptionPipelineTest {
 
     @Test
+    fun interruptedVisibleCaptionRetiresOnlyTheUnfinishedOrdinal() {
+        // Final 4 may still be translating; visible draft 5 has no final after
+        // the recognizer is retired. New hypotheses must use 6, not 5.
+        val retired = checkNotNull(CaptionDraftBoundary.abandonedOrdinal(4L, 5L, false))
+        assertEquals(5L, retired)
+        assertEquals(6L, retired + 1L)
+        assertTrue(4L <= retired) // the older final cannot replace the newer visible draft
+        assertEquals(5L, CaptionDraftBoundary.abandonedOrdinal(4L, 0L, true))
+        assertEquals(null, CaptionDraftBoundary.abandonedOrdinal(4L, 4L, false))
+        assertEquals(null, CaptionDraftBoundary.abandonedOrdinal(4L, 0L, false))
+        assertEquals(null, CaptionDraftBoundary.abandonedOrdinal(5L, 0L, false))
+    }
+
+    @Test
     fun fixedLanguagePlaybackUsesAsyncOnlyForLiveSenseVoiceCaptions() {
         val policy = CaptionSenseVoiceScheduling
         assertTrue(policy.fixedMediaAsync(true, true, true, false))

@@ -19,6 +19,15 @@ internal object CaptionSenseVoiceScheduling {
         media && interim && fixedLanguage && !twoPass
 }
 
+/** A visible draft from an interrupted ASR round has no future final.
+ * Its ordinal is consumed without counting a recognized final; late older
+ * translations must not overwrite the visible draft, and the next round
+ * starts with a distinct ordinal. Undisplayed hypotheses consume nothing. */
+internal object CaptionDraftBoundary {
+    fun abandonedOrdinal(latestFinal: Long, shownDraft: Long, koreanPartial: Boolean): Long? =
+        if (koreanPartial || shownDraft > latestFinal) latestFinal + 1L else null
+}
+
 internal class SourceAgreement {
     val committed = ArrayList<String>()
     var pending: List<String> = emptyList()
