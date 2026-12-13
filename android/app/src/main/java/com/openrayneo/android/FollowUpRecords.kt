@@ -10,6 +10,28 @@ internal object FollowUpRecords {
                    val approved: FollowUpPolicy.Approval?, val eventId: Long?)
     data class Batch(val segments: List<SpeechSegment>, val payload: JSONObject)
     fun rows(record: ConversationRecord): List<Row> = record.derived.filter { it.id.startsWith(FollowUpPolicy.PREFIX) }.map(::decode)
+    /** One local projection of existing source-bound candidates, no new store or AI call.
+     * A malformed record is reported, not silently treated as an empty suggestion list. */
+    data class InboxEntry(val record: ConversationRecord, val row: Row, val stale: Boolean,
+                          val group: FollowUpPolicy.InboxGroup)
+    data class Inbox(val entries: List<InboxEntry>, val unreadable: Int)
+    fun inbox(records: List<ConversationRecord>): Inbox {
+        val entries = mutableListOf<InboxEntry>()
+        var unreadable = 0
+        for (record in records) {
+            if (record.mode == ConversationMode.ENROLL || record.endedAt == null) continue
+            val decoded = runCatching { rows(record) }
+            if (decoded.isFailure) { unreadable++; continue }
+            val sources = record.segments.mapTo(mutableSetOf()) { it.id }
+            for (row in decoded.getOrThrow()) {
+                val stale = row.item.stale || row.item.sourceRevision != record.revision ||
+                    row.candidate.segmentId !in sources || record.audioPending || record.processingPending
+                val group = FollowUpPolicy.inboxGroup(row.status, stale) ?: continue
+                entries.add(InboxEntry(record, row, stale, group))
+            }
+        }
+        return Inbox(entries.sortedByDescending { it.row.item.updatedAt }, unreadable)
+    }
     fun batch(record: ConversationRecord, page: Int): Batch {
         require(page >= 0 && page.toLong() * FollowUpPolicy.PAGE_SIZE < record.segments.size)
         val segments = record.segments.drop(page * FollowUpPolicy.PAGE_SIZE).take(FollowUpPolicy.PAGE_SIZE)

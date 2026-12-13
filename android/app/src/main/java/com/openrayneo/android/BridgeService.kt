@@ -2007,6 +2007,30 @@ internal class BridgeService : Service() {
     }
     private lateinit var audio: PromptAudio
     private lateinit var voiceAudio: PromptAudio
+    private fun rewindHostConfig(): JSONObject? {
+        if (!::deviceSettings.isInitialized || deviceSettings.state.initialization.firmwareVersion != "1.0.7.15") return null
+        val config = settings.read()
+        if (!config.optBoolean(NativeLiveRewind.CONSENT_KEY)) return null
+        return NativeLiveRewind.localConfig(this, config)
+    }
+    private fun rewindAdmission(): Boolean =
+        !destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            ::deviceSettings.isInitialized && ::voiceTransport.isInitialized && ::conversations.isInitialized &&
+            ::translator.isInitialized && ::speechOutput.isInitialized &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true &&
+            deviceSettings.state.settings.optJSONObject("wakeupConfig")?.deviceInt("crownSwitch") == 6 &&
+            voiceTransport.source == ConversationSource.ALWAYS_ON && conversations.state.running &&
+            !conversations.state.stopping && conversations.state.source == ConversationSource.ALWAYS_ON &&
+            !voiceTransport.nativeActive && !translator.active && !mediaCaptionState.busy &&
+            !prompterReserved && !speechOutput.speaking && !navigation.enabled &&
+            state.intent == DisplayIntent.Idle && state.session == null && nativeStartProbe == null
+    private val liveRewind by lazy {
+        NativeLiveRewind(this, main, ::rewindAdmission, ::rewindHostConfig,
+            { packet, current, done -> connection.sendFrame(packet, current, done) },
+            { status -> diagnosticEvent("native-rewind", status) })
+    }
+    fun cancelNativeLiveRewind() { liveRewind.cancel() }
     val navigation get() = NavigationFeed
     lateinit var agent: MobileAgent; private set
     lateinit var chatContinuity: ChatContinuity; private set
@@ -2675,9 +2699,16 @@ internal class BridgeService : Service() {
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
+                if (frame.protocol == NativeLiveRewind.BUSINESS) {
+                    liveRewind.receive(frame, source)
+                    return@runCatching
+                }
+                if (frame.protocol == NativeScheduleSuggestion.BUSINESS &&
+                    receiveScheduleSuggestion(frame, source)) return@runCatching
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
                     val wake = StockAssistantWake.decode(message)
+                    if (message.type == 1) liveRewind.cancel()
                     if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
                         !state.disconnecting) {
                         deviceSettings.noteRecorderActivity()
@@ -2734,7 +2765,7 @@ internal class BridgeService : Service() {
             })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
-        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI)
+        deviceSettings = GlassesDeviceSettings(requests, ::notifyUI) { rewindHostConfig() != null }
         // Each initialization fact settles for this connection on its own, so a held stock menu
         // start is decided as soon as the fact it waits for exists instead of after every
         // optional read (A01 · A03).
@@ -3051,6 +3082,14 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if ((previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) ||
+                    (!previous.disconnecting && state.disconnecting) ||
+                    (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING))
+                    liveRewind.cancel(resetLink = true)
+                else if (state.intent != DisplayIntent.Idle || state.session != null) liveRewind.cancel()
+                if (state.link.phase != LinkPhase.FULL || state.disconnecting ||
+                    state.intent != DisplayIntent.Idle || state.session != null)
+                    cancelScheduleSuggestion("안경 연결 또는 표시 상태 변경 · 승인 요청 취소")
                 if (!state.nativeNavigationClosePending && currentEvent != GlassesEvent.NativeNavigationCloseUnconfirmed)
                     nativeCloseTicket = null
                 // Retire queued visibility notifications before waiting for a page to close.
@@ -7761,6 +7800,27 @@ internal class BridgeService : Service() {
         cancelAgentProbe()
         agentProbe.reset()
     }
+    /** User-reviewed work snapshot only. Never dispatch an AI task or grant approval. */
+    fun updateWorkDashboard(target: ContentReceiptIdentity.Target, reviewed: List<DashboardWorkSnapshot.Entry>?,
+                            completion: (Result<JSONObject>) -> Unit) {
+        val epoch = linkEpoch
+        fun allowed() = !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            focusPolicy.allows(FocusPolicy.Output.GENERAL_NOTIFICATION) && !migration.state.busy &&
+            epoch == linkEpoch && content.receiptTarget() == target
+        check(allowed()) { "안경 연결·화면 상태와 지원 펌웨어를 확인하세요." }
+        val entries = if (reviewed == null) emptyList() else
+            DashboardWorkSnapshot.rows(agentServer.reviews, agentServer.receipts).also {
+                check(it.isNotEmpty() && it == reviewed) { "작업 상태가 변경되었습니다. 다시 검토하세요." }
+            }
+        val observed = java.time.ZonedDateTime.now()
+        val time = observed.format(java.time.format.DateTimeFormatter.ofPattern("MM-dd HH:mm"))
+        requests.withPermission(::allowed) {
+            content.runWithResult({ content.updateWorkDashboard(target, entries, time, observed.toEpochSecond().toString()) }, completion)
+        }
+    }
+
     fun checkExternalHudReady() {
         check(AppUpdate.supported) { "검증 앱에서만 사용할 수 있습니다." }
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
@@ -7825,6 +7885,183 @@ internal class BridgeService : Service() {
     }
 
     private var followUpExtraction: String? = null
+    private class ScheduleSuggestionTicket(
+        val uid: String, val epoch: Long, val device: String, val expiresAt: Long,
+        val recordId: String, val revision: Int, val row: FollowUpRecords.Row,
+        val approval: FollowUpPolicy.Approval, val completion: (Result<String>) -> Unit
+    ) {
+        @Volatile var active = true
+    }
+    private var scheduleSuggestion: ScheduleSuggestionTicket? = null
+    private var scheduleSuggestionInFlight: ScheduleSuggestionTicket? = null
+    // No record, title, approval or callback retained after cancellation.
+    private data class CancelledSuggestion(val uid: String, val epoch: Long, val device: String, val until: Long)
+    private var cancelledSuggestion: CancelledSuggestion? = null
+    private var scheduleSuggestionSequence = 0x7500
+    private fun scheduleSuggestionReady(): Boolean {
+        val head = deviceSettings.state.settings.optJSONObject("headGestures")
+        return !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Idle && state.session == null &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15" &&
+            head?.deviceFlag("enabled") == true && head.deviceInt("mode") in 0..1 &&
+            focusPolicy.allows(FocusPolicy.Output.GENERAL_NOTIFICATION) && !migration.state.busy &&
+            !conversations.state.running && !conversations.state.stopping && !prompterReserved &&
+            !teleprompter.state.smartFollow && !translator.active && !mediaCaptionState.busy &&
+            !voiceTransport.nativeActive && !navigation.enabled && nativeStartProbe == null
+    }
+    private fun scheduleSuggestionSourceCurrent(ticket: ScheduleSuggestionTicket): Boolean {
+        val record = conversations.repository.referenceSnapshot().firstOrNull {
+            it.id == ticket.recordId && it.revision == ticket.revision
+        } ?: return false
+        if (record.audioPending || record.processingPending || record.endedAt == null) return false
+        return FollowUpRecords.rows(record).any { row ->
+            row.item.id == ticket.row.item.id && row.item.revision == ticket.row.item.revision &&
+                row.candidate == ticket.row.candidate && row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE &&
+                FollowUpPolicy.mayAttempt(row.status, row.item.stale || row.item.sourceRevision != record.revision,
+                    record.segments.any { it.id == row.candidate.segmentId })
+        }
+    }
+    private fun scheduleSuggestionLinkCurrent(epoch: Long, device: String) =
+        !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
+            epoch == linkEpoch && connection.resolvedClassicAddress == device
+    private fun scheduleSuggestionLinkCurrent(ticket: ScheduleSuggestionTicket) =
+        scheduleSuggestionLinkCurrent(ticket.epoch, ticket.device)
+    private fun scheduleSuggestionReplyAllowed(epoch: Long, device: String) =
+        scheduleSuggestionLinkCurrent(epoch, device) && state.ownership == DisplayOwnership.APP &&
+            deviceSettings.state.initialization.firmwareVersion == "1.0.7.15"
+
+    private fun sendScheduleSuggestionResult(uid: String, epoch: Long, device: String, success: Boolean) {
+        if (!scheduleSuggestionReplyAllowed(epoch, device)) return
+        val ack = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS, scheduleSuggestionSequence++ and 65535,
+            NativeScheduleSuggestion.RESULT, NativeScheduleSuggestion.result(uid, success).toString(), byteArrayOf())
+        // An unknown or lost ACK never authorizes another calendar write.
+        runCatching { connection.sendFrame(ack, { scheduleSuggestionReplyAllowed(epoch, device) }) { result ->
+            if (!destroyed) diagnosticEvent("native-suggest",
+                "result write success=${result.isSuccess}; action accepted=$success; HUD unconfirmed")
+        } }
+    }
+
+    /** A phone-reviewed exact schedule can be handed to the stock approval
+     * card. Sending the card never reserves or writes an actual schedule. */
+    fun offerScheduleSuggestion(recordId: String, revision: Int, row: FollowUpRecords.Row,
+                                approval: FollowUpPolicy.Approval, completion: (Result<String>) -> Unit) {
+        check(scheduleSuggestionReady() && scheduleSuggestion == null && scheduleSuggestionInFlight == null) {
+            "머리 제스처·안경 연결과 다른 승인/표시 상태를 확인하세요."
+        }
+        require(row.candidate.kind == FollowUpPolicy.Kind.SCHEDULE)
+        val device = checkNotNull(connection.resolvedClassicAddress)
+        val uid = java.util.UUID.randomUUID().toString().replace("-", "")
+        val body = NativeScheduleSuggestion.offer(uid, approval, java.time.ZoneId.systemDefault())
+        val ticket = ScheduleSuggestionTicket(uid, linkEpoch, device,
+            SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS,
+            recordId, revision, row, approval, completion)
+        check(scheduleSuggestionSourceCurrent(ticket)) { "일정 후보 또는 원본이 변경되었습니다." }
+        cancelledSuggestion = null
+        scheduleSuggestion = ticket
+        main.postDelayed({
+            if (scheduleSuggestion === ticket) cancelScheduleSuggestion("안경 승인 요청 만료 · 등록하지 않았습니다.")
+        }, NativeScheduleSuggestion.LIFETIME_MS)
+        val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
+            scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER, body.toString(), byteArrayOf())
+        try {
+            connection.sendFrame(packet, { ticket.active }) { result ->
+                if (scheduleSuggestion === ticket && result.isFailure)
+                    cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
+            }
+        } catch (error: Exception) {
+            cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
+        }
+    }
+    private fun cancelScheduleSuggestion(message: String, withdrawQueued: Boolean = true) {
+        val ticket = scheduleSuggestion ?: return
+        // First revoke the one-shot approval, even if the offer is already in flight.
+        scheduleSuggestion = null; ticket.active = false
+        fun canWithdraw() = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
+        if (withdrawQueued && canWithdraw()) {
+            // Type 2 removes only queued offers. Retain one bounded identity
+            // for a late action from the still-displayed offer; never approve it.
+            cancelledSuggestion = CancelledSuggestion(ticket.uid, ticket.epoch, ticket.device,
+                SystemClock.elapsedRealtime() + NativeScheduleSuggestion.LIFETIME_MS)
+            val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
+                scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER,
+                NativeScheduleSuggestion.withdraw(ticket.uid).toString(), byteArrayOf())
+            // FIFO business lane: a queued offer either sees active=false or
+            // precedes this same-UID withdrawal. Never send on a replacement
+            // link; do not retry, delete a calendar event or claim HUD removal.
+            runCatching {
+                connection.sendFrame(packet, { canWithdraw() }) { result ->
+                    if (!destroyed) diagnosticEvent("native-suggest",
+                        "queued withdrawal write success=${result.isSuccess}; HUD removal unconfirmed")
+                }
+            }.onFailure {
+                if (!destroyed) diagnosticEvent("native-suggest", "queued withdrawal not submitted")
+            }
+        }
+        ticket.completion(Result.failure(IllegalStateException(message)))
+    }
+    fun cancelScheduleSuggestionForRecord(recordId: String): Boolean {
+        if (scheduleSuggestion?.recordId != recordId) return false
+        cancelScheduleSuggestion("안경 승인 요청 취소 · 등록하지 않았습니다.")
+        return true
+    }
+    private fun receiveScheduleSuggestion(frame: ProtocolCodec.Frame, source: String): Boolean {
+        if (frame.acknowledgement) return false
+        val message = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return false
+        if (message.type != NativeScheduleSuggestion.ACTION) return false
+        if (source != "SPP") return true
+        val action = NativeScheduleSuggestion.parse(message) ?: return true
+        val now = SystemClock.elapsedRealtime()
+        val ticket = scheduleSuggestion
+        if (ticket == null) {
+            val retired = cancelledSuggestion ?: return true
+            if (now >= retired.until || !scheduleSuggestionReplyAllowed(retired.epoch, retired.device)) {
+                cancelledSuggestion = null
+                return true
+            }
+            // No new offer or executing approval may be displaced by an old result.
+            if (scheduleSuggestionInFlight == null && retired.uid == action.uid) {
+                cancelledSuggestion = null
+                sendScheduleSuggestionResult(retired.uid, retired.epoch, retired.device, false)
+            }
+            return true
+        }
+        if (ticket.uid != action.uid) return true
+        val sameLink = scheduleSuggestionReplyAllowed(ticket.epoch, ticket.device)
+        val decision = NativeScheduleSuggestion.disposition(ticket.uid, action, now, ticket.expiresAt,
+            sameLink, sameLink && now < ticket.expiresAt && scheduleSuggestionReady() &&
+                runCatching { scheduleSuggestionSourceCurrent(ticket) }.getOrDefault(false))
+        if (decision == NativeScheduleSuggestion.Disposition.IGNORE) return true
+        // Claim exactly once before any repository mutation. Rejecting a matching
+        // action requires the result protocol, not merely a queue withdrawal.
+        scheduleSuggestion = null; ticket.active = false
+        cancelledSuggestion = null
+        if (decision == NativeScheduleSuggestion.Disposition.REJECT) {
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, false)
+            ticket.completion(Result.failure(IllegalStateException("승인 조건 또는 원본이 변경되었거나 만료되었습니다. 등록하지 않았습니다.")))
+            return true
+        }
+        scheduleSuggestionInFlight = ticket
+        fun finish(success: Boolean, text: String) {
+            if (scheduleSuggestionInFlight !== ticket) return
+            scheduleSuggestionInFlight = null
+            sendScheduleSuggestionResult(ticket.uid, ticket.epoch, ticket.device, success)
+            if (!destroyed) ticket.completion(if (success) Result.success(text) else Result.failure(IllegalStateException(text)))
+        }
+        if (action.command == NativeScheduleSuggestion.IGNORE) {
+            // Ignore dismisses only the current HUD offer. The phone candidate
+            // is retained for later review; no calendar write or deletion.
+            finish(true, "안경에서 거절 · 휴대폰 후보 유지")
+        } else {
+            try {
+                approveFollowUp(ticket.recordId, ticket.revision, ticket.row, ticket.approval) { result ->
+                    val confirmed = result.getOrNull() == FollowUpPolicy.Status.CONFIRMED
+                    finish(confirmed, if (confirmed) "안경 승인 및 일정 재조회 확인"
+                        else "일정 등록 결과 미확인 · 중복 등록하지 않고 목록을 확인하세요.")
+                }
+            } catch (_: Exception) { finish(false, "승인한 일정이 변경되었거나 등록을 시작하지 못했습니다.") }
+        }
+        return true
+    }
     fun extractFollowUps(recordId: String, revision: Int, page: Int, completion: (Result<Int>) -> Unit) {
         check(!destroyed && !conversations.state.running && followUpExtraction == null) { "현재 기록 또는 후보 추출을 먼저 마치세요" }
         check(aiReady()) { "선택 모델 연결 상태를 확인하세요" }
@@ -7855,11 +8092,12 @@ internal class BridgeService : Service() {
         return FollowUpRecords.proposeManual(conversations.repository, recordId, revision, candidate)
             .also { conversations.refreshRecords() }
     }
-    /** The approval entry point is only called by the phone review UI; never a registered Agent tool. */
+    /** Explicit phone review or matching stock-card approval; never a registered Agent tool. */
     fun approveFollowUp(recordId: String, revision: Int, row: FollowUpRecords.Row,
                         approval: FollowUpPolicy.Approval, completion: (Result<FollowUpPolicy.Status>) -> Unit) {
         check(!destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL && !conversations.state.running &&
             !teleprompter.state.smartFollow) { "기록 및 따라 읽기를 종료하고 안경을 연결하세요" }
+        cancelScheduleSuggestion("휴대폰 직접 승인으로 이전 안경 승인 요청 취소")
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 연결을 확인하세요" }
         val repository = conversations.repository
         val reserved = FollowUpRecords.reserve(repository, recordId, revision, row.item.id, row.item.revision, approval)
@@ -7885,6 +8123,8 @@ internal class BridgeService : Service() {
         catch (error: Exception) { finished(Result.failure(error)) }
     }
     fun dismissFollowUp(recordId: String, row: FollowUpRecords.Row) {
+        if (scheduleSuggestion?.row?.item?.id == row.item.id)
+            cancelScheduleSuggestion("후보 제외로 안경 승인 요청 취소")
         FollowUpRecords.dismiss(conversations.repository, recordId, row.item.id, row.item.revision)
         conversations.refreshRecords()
     }
@@ -8258,6 +8498,9 @@ internal class BridgeService : Service() {
         }
     }
     override fun onDestroy() {
+        cancelScheduleSuggestion("서비스 종료 · 승인 요청 취소", withdrawQueued = false)
+        cancelledSuggestion = null; scheduleSuggestionInFlight = null
+        liveRewind.cancel(resetLink = true)
         replyCoachContext = null
         coachOffer = null; coachChoiceEvidence = null; coachCaption.clear()
         hostVisibilityRevision++

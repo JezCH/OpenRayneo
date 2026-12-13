@@ -19,6 +19,74 @@ internal data class CompanionContentState(val dashboard: JSONObject? = null, val
 /** Local-only callback from the admitted receipt, never a model or HTTP argument. */
 internal typealias ContentMutationPrepared = (ContentReceiptIdentity.Target, JSONObject) -> Unit
 
+/** Stock AP 1.0.7.15 dashboard recommendation type "workpal".
+ * A manual, time-labelled projection of the actual existing queue, not a new
+ * task, approval, live progress feed or inferred work breakdown. */
+internal object DashboardWorkSnapshot {
+    const val COMMAND = "recommend_update"
+    const val LIMIT = 5
+    data class Entry(val name: String, val status: String)
+    fun rows(reviews: List<LocalAgentServer.Review>, receipts: List<LocalAgentServer.Receipt>): List<Entry> =
+        (reviews.map { Entry(SelectedToolApproval.label(it.name) + " · 승인 대기", "pending") } +
+            receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }.map {
+                Entry(SelectedToolApproval.label(it.name) + " · " + it.status, "in_progress")
+            } + receipts.filter { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }.map {
+                Entry(SelectedToolApproval.label(it.name) + " · 재확인: " + it.status, "pending")
+            }).take(LIMIT)
+    // AP 0x107a295c parses an entire array; 0x107a588c parses the workpal
+    // taskId/title/subtasks fields. Empty array is an explicit full clear.
+    fun data(entries: List<Entry>, observedTime: String): JSONArray {
+        require(entries.size <= LIMIT)
+        if (entries.isEmpty()) return JSONArray()
+        require(observedTime.isNotBlank())
+        val subtasks = JSONArray()
+        entries.forEach { entry ->
+            require(entry.name.isNotBlank() && entry.status in setOf("pending", "in_progress"))
+            subtasks.put(JSONObject().put("name", entry.name.take(96)).put("status", entry.status))
+        }
+        return JSONArray().put(JSONObject().put("type", "workpal").put("data", JSONArray().put(
+            JSONObject().put("taskId", "edith-work-status").put("title", "EDITH " + observedTime + " 조회")
+                .put("subtasks", subtasks))))
+    }
+    fun command(entries: List<Entry>, observedTime: String, timestamp: String): JSONObject =
+        JSONObject().put("cmd", COMMAND).put("payload", JSONObject().put("value", 0).put("mode", 0)
+            .put("data", data(entries, observedTime)).put("ts", timestamp))
+    fun code(body: JSONObject): Int? {
+        if (body.optString("cmd") != COMMAND) return null
+        val n = (body.optJSONObject("payload")?.opt("code") as? Number)?.toDouble() ?: return null
+        return n.toInt().takeIf { n == it.toDouble() && it in 0..1 }
+    }
+}
+
+/** AP 1.0.7.15 config serializer 0x107a0da0; update parser 0x107a0ef8.
+ * simple_mode (0..2) is not style (1..4). widget_enable is an
+ * alternative legacy mode input and must not be sent alongside simple_mode. */
+internal object StockDashboardLayout {
+    data class Fields(val mode: Int, val style: Int, val widgets: List<Int>)
+    private fun integer(value: Any?, range: IntRange): Int? {
+        val n = (value as? Number)?.toDouble() ?: return null
+        return n.toInt().takeIf { n == it.toDouble() && it in range }
+    }
+    fun read(config: JSONObject): Fields? {
+        val mode = integer(config.opt("simple_mode"), 0..2) ?: return null
+        val style = integer(config.opt("style"), 1..4) ?: return null
+        val array = config.optJSONArray("widgets") ?: return null
+        if (array.length() > 9) return null
+        val widgets = (0 until array.length()).map { integer(array.opt(it), 1..9) ?: return null }
+        if (widgets.distinct().size != widgets.size) return null
+        return Fields(mode, style, widgets)
+    }
+    fun update(mode: Int, widgets: List<Int>, style: Int? = null): JSONObject {
+        require(mode in 0..2 && widgets.size in 1..5 && widgets.distinct().size == widgets.size)
+        require(style == null || (style in 1..4 && widgets.all { it in 1..9 }))
+        return JSONObject().put("simple_mode", mode).put("widgets", JSONArray(widgets)).apply {
+            if (style != null) put("style", style)
+        }
+    }
+    fun matches(config: JSONObject, mode: Int, widgets: List<Int>, style: Int): Boolean =
+        read(config) == Fields(mode, style, widgets)
+}
+
 /** Device-backed content shared by manual pages, model tools and the local Agent API. */
 internal class CompanionContent(private val context: Context, private val requests: GlassesRequests,
     private val address: () -> String?, private val changed: () -> Unit,
@@ -209,6 +277,23 @@ internal class CompanionContent(private val context: Context, private val reques
     fun execute(name: String, args: JSONObject, completion: (Result<JSONObject>) -> Unit,
                 prepare: ContentMutationPrepared? = null) = execute({ tool(name, args, prepare) }, completion)
 
+    // Deliberately not an Agent tool and not part of automatic weather/layout sync.
+    fun updateWorkDashboard(target: ContentReceiptIdentity.Target, entries: List<DashboardWorkSnapshot.Entry>,
+                            observedTime: String, timestamp: String): JSONObject {
+        requireContentTarget(target)
+        val body = DashboardWorkSnapshot.command(entries, observedTime, timestamp)
+        val response = checkNotNull(requests.request(15, 18, body) { type, json ->
+            type == 19 && json.optString("cmd") == DashboardWorkSnapshot.COMMAND
+        })
+        requireContentTarget(target)
+        val code = DashboardWorkSnapshot.code(response)
+        check(code != null) { "추천 데이터 처리 결과 미확인 · 자동 재전송하지 않습니다." }
+        check(code == 0) { "안경이 추천 데이터 스냅샷을 거절했습니다." }
+        return JSONObject().put("message", if (entries.isEmpty())
+            "추천 데이터 초기화 응답 수신 · 실제 안경 표시 별도 확인"
+            else "작업 상태 스냅샷 처리 응답 수신 · 실제 안경 표시 별도 확인")
+    }
+
     fun dashboard(): JSONObject {
         val id = device(); val revision = linkRevision
         val response = launcher("dashboard_config", "", "0")
@@ -217,18 +302,30 @@ internal class CompanionContent(private val context: Context, private val reques
         check(address() == id && linkRevision == revision) { "안경 연결이 변경되어 이전 Dashboard 응답 폐기" }
         state = state.copy(dashboard = config); return config
     }
-    fun layout(mode: Int, widgets: List<Int>): JSONObject {
-        require(mode in 0..2 && widgets.size in 1..5 && widgets.distinct().size == widgets.size)
+    fun layout(mode: Int, widgets: List<Int>, style: Int? = null,
+               reviewed: StockDashboardLayout.Fields? = null,
+               target: ContentReceiptIdentity.Target? = null): JSONObject {
+        val payload = StockDashboardLayout.update(mode, widgets, style)
+        // The exact-firmware UI supplies the complete last observed layout and
+        // current authenticated target. Never silently choose a missing style.
+        require(style == null || (reviewed != null && target != null))
+        if (target != null) requireContentTarget(target)
         val previous = dashboard()
-        launcher("dashboard_update", JSONObject().put("simple_mode", mode).put("widgets", JSONArray(widgets)).toString())
+        if (reviewed != null) check(StockDashboardLayout.read(previous) == reviewed) {
+            "안경 홈 설정이 변경되었습니다. 다시 읽고 검토하세요."
+        }
+        if (target != null) requireContentTarget(target)
+        launcher("dashboard_update", payload.toString())
         val added = widgets.filter { id -> id !in previous.optJSONArray("widgets").ints() }
         // Layout writes are independent of weather content. A later explicit/automatic weather
         // sync reads the resulting configuration before sending the detail card.
         if (1 in added) weatherAttemptAt = 0L
         if (6 in added) pushClock()
         val actual = dashboard()
-        val same = actual.optInt("simple_mode") == mode && actual.optJSONArray("widgets").ints() == widgets
-        return JSONObject().put("readBack", same).put("config", actual).put("message", if (same) "홈 레이아웃이 재조회로 확인됨" else "기기 레이아웃이 요청과 다릅니다. 위젯 콘텐츠가 설정되었는지 확인하세요")
+        if (target != null) requireContentTarget(target)
+        val same = if (style != null) StockDashboardLayout.matches(actual, mode, widgets, style)
+            else actual.optInt("simple_mode", -1) == mode && actual.optJSONArray("widgets").ints() == widgets
+        return JSONObject().put("readBack", same).put("config", actual).put("message", if (same) "홈 레이아웃이 재조회로 확인됨 · 실제 안경 표시 별도 확인" else "기기 레이아웃이 요청과 다릅니다. 다시 읽고 확인하세요")
     }
     fun events(eventType: Int, target: ContentReceiptIdentity.Target = requireContentTarget()): List<JSONObject> {
         requireContentTarget(target)

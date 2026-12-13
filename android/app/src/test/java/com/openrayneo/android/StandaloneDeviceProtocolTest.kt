@@ -871,6 +871,123 @@ class StandaloneDeviceProtocolTest {
         assertTrue(policy.canSelect(4, 0, "1.0.7.15"))
         assertTrue(policy.canSelect(5, 0, "1.0.7.15"))
     }
+    @Test fun rewindBatchRequiresExactSequenceAndBinaryLength() {
+        val id = "rewind-test"
+        fun packet(number: Int, finish: Boolean, bytes: ByteArray = ByteArray(240)): NativeLiveRewind.Packet =
+            NativeLiveRewind.Packet(id, number, 1, finish, bytes)
+        val batch = NativeLiveRewind.Batch(id)
+        assertEquals(NativeLiveRewind.Admission.WAITING, batch.accept(packet(0, false)))
+        assertEquals(NativeLiveRewind.Admission.DUPLICATE, batch.accept(packet(0, false)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, batch.accept(packet(2, true)))
+        assertEquals(NativeLiveRewind.Admission.COMPLETE, batch.accept(packet(1, true)))
+        assertEquals(2, batch.frames().size)
+        assertEquals(NativeLiveRewind.Admission.INVALID, batch.accept(packet(2, true)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(0, true, ByteArray(239))))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(0, true).copy(frameCount = 17)))
+        assertEquals(NativeLiveRewind.Admission.INVALID, NativeLiveRewind.Batch(id).accept(packet(1, true)))
+        assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.15"))
+        assertTrue(CrownWakePolicy.canSelect(6, 0, "1.0.7.15", true))
+        assertFalse(CrownWakePolicy.canSelect(6, 0, "1.0.7.22", true))
+        assertFalse(CrownWakePolicy.choices(0, null, true).any { it.first == 6 })
+    }
+    @Test fun rewindRetiredIdAndQueuedResultStayBoundToTheOriginalSession() {
+        val ids = NativeLiveRewind.RetiredIds()
+        fun control(id: String, type: Int = 4): ProtocolCodec.Message =
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(NativeLiveRewind.BUSINESS, 1, type,
+                org.json.JSONObject().put("id", id).toString())).single().decodedMessage
+        val cancelled = NativeLiveRewind.cancelId(control("cancelled-before-audio"))
+        assertEquals("cancelled-before-audio", cancelled)
+        ids.remember(checkNotNull(cancelled))
+        assertTrue("cancelled-before-audio" in ids)
+        assertFalse("different-task" in ids)
+        assertNull(NativeLiveRewind.cancelId(control("invalid id")))
+        assertNull(NativeLiveRewind.cancelId(control("different-task", type = 2)))
+        assertTrue(NativeLiveRewind.resultCurrent(false, 24_999L, 25_000L))
+        assertFalse(NativeLiveRewind.resultCurrent(false, 25_000L, 25_000L))
+        assertFalse(NativeLiveRewind.resultCurrent(true, 1L, 25_000L))
+        repeat(32) { ids.remember("later-$it") }
+        assertFalse("cancelled-before-audio" in ids)
+        assertTrue("later-31" in ids)
+        ids.clear()
+        assertFalse("later-31" in ids)
+    }
+    @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
+        val uid = "0123456789abcdef0123456789abcdef"
+        val policy = NativeScheduleSuggestion
+        val approval = FollowUpPolicy.Approval("회의", 1796601600L, 1796605200L)
+        val offer = policy.offer(uid, approval, java.time.ZoneId.of("Asia/Seoul"))
+        assertEquals(uid, offer.getString("suggestUID"))
+        assertEquals(1, offer.getInt("type"))
+        assertEquals(1, offer.getInt("suggestType"))
+        assertEquals("회의", offer.getString("title"))
+        val withdrawal = policy.withdraw(uid)
+        assertEquals(2, withdrawal.getInt("type"))
+        assertEquals(uid, withdrawal.getString("suggestUID"))
+        assertEquals(policy.CALENDAR, withdrawal.getInt("suggestType"))
+        assertEquals(3, withdrawal.length())
+        assertFalse(withdrawal.has("title"))
+        assertFalse(withdrawal.has("cmd"))
+        val withdrawFrame = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(policy.BUSINESS, 10, policy.OFFER, withdrawal.toString(), byteArrayOf())).single()
+        assertEquals(policy.BUSINESS, withdrawFrame.protocol)
+        val withdrawMessage = ProtocolCodec.message(withdrawFrame.payload)
+        assertEquals(policy.OFFER, withdrawMessage.type)
+        assertEquals(2, org.json.JSONObject(withdrawMessage.json!!).getInt("type"))
+        assertNull(policy.parse(withdrawMessage))
+        fun wire(body: String) = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x15, 9, 0x22, body, byteArrayOf())).single().payload)
+        val valid = """{"suggestUID":"$uid","suggestType":1,"cmd":1}"""
+        val action = policy.parse(wire(valid))!!
+        assertEquals(policy.ADD, action.command)
+        assertEquals(NativeScheduleSuggestion.Disposition.ACCEPT, policy.disposition(uid, action, 100L, 101L, true, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.REJECT, policy.disposition(uid, action, 101L, 101L, true, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.REJECT, policy.disposition(uid, action, 100L, 101L, true, false))
+        assertEquals(NativeScheduleSuggestion.Disposition.IGNORE, policy.disposition(uid, action, 100L, 101L, false, true))
+        assertEquals(NativeScheduleSuggestion.Disposition.IGNORE, policy.disposition("ffffffffffffffffffffffffffffffff", action, 100L, 101L, true, true))
+        assertTrue(policy.matches(uid, action, 100L, 101L))
+        assertFalse(policy.matches(uid, action, 101L, 101L))
+        assertFalse(policy.matches("ffffffffffffffffffffffffffffffff", action, 100L, 101L))
+        assertEquals(policy.IGNORE, policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":2")))?.command)
+        assertNull(policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":3"))))
+        assertNull(policy.parse(wire(valid.replace("\"cmd\":1", "\"cmd\":1.5"))))
+        assertNull(policy.parse(wire(valid.replace("\"suggestType\":1", "\"suggestType\":2"))))
+        assertEquals(0, policy.result(uid, true).getInt("code"))
+        assertEquals(1, policy.result(uid, false).getInt("code"))
+    }
+    @Test fun stockDashboardWorkSnapshotUsesArrayAndExactResultCode() {
+        val row = DashboardWorkSnapshot.Entry("실제 작업 · 승인 대기", "pending")
+        val command = DashboardWorkSnapshot.command(listOf(row), "12-09 16:00", "1796799600")
+        val payload = command.getJSONObject("payload")
+        val item = payload.getJSONArray("data").getJSONObject(0)
+        assertEquals("workpal", item.getString("type"))
+        val task = item.getJSONArray("data").getJSONObject(0)
+        assertEquals("edith-work-status", task.getString("taskId"))
+        assertEquals("EDITH 12-09 16:00 조회", task.getString("title"))
+        assertEquals(row.name, task.getJSONArray("subtasks").getJSONObject(0).getString("name"))
+        assertEquals("pending", task.getJSONArray("subtasks").getJSONObject(0).getString("status"))
+        assertEquals(0, DashboardWorkSnapshot.data(emptyList(), "").length())
+        // Stock dashboard mode and style are independent numeric fields.
+        val layout = StockDashboardLayout.update(2, listOf(1, 7, 9), 4)
+        assertEquals(2, layout.getInt("simple_mode"))
+        assertEquals(4, layout.getInt("style"))
+        assertFalse(layout.has("widget_enable"))
+        assertFalse(StockDashboardLayout.update(2, listOf(1)).has("style"))
+        assertTrue(StockDashboardLayout.matches(layout, 2, listOf(1, 7, 9), 4))
+        assertFalse(StockDashboardLayout.matches(layout, 2, listOf(1, 7, 9), 3))
+        assertNull(StockDashboardLayout.read(org.json.JSONObject(layout.toString()).put("style", "4")))
+        assertNull(StockDashboardLayout.read(org.json.JSONObject(layout.toString()).put("style", 5)))
+        assertNull(StockDashboardLayout.read(org.json.JSONObject(layout.toString()).put("simple_mode", 1.5)))
+        assertNull(StockDashboardLayout.read(org.json.JSONObject(layout.toString()).put("widgets", org.json.JSONArray(listOf(1, 1)))))
+        fun ack(code: Any) = org.json.JSONObject().put("cmd", DashboardWorkSnapshot.COMMAND)
+            .put("payload", org.json.JSONObject().put("code", code))
+        assertEquals(0, DashboardWorkSnapshot.code(ack(0)))
+        assertEquals(1, DashboardWorkSnapshot.code(ack(1)))
+        assertNull(DashboardWorkSnapshot.code(ack("0")))
+        assertNull(DashboardWorkSnapshot.code(ack(0.5)))
+        assertNull(DashboardWorkSnapshot.code(ack(2)))
+        assertNull(DashboardWorkSnapshot.code(org.json.JSONObject().put("cmd", DashboardWorkSnapshot.COMMAND)
+            .put("payload", org.json.JSONObject().put("value", 0))))
+    }
     @Test fun bleControlAllowsOnlyReadAndExplicitWakeEnable() {
         assertTrue(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 0, 0, ""))
         assertFalse(ProtocolCodec.allowedBleLauncher(1, "request_general_status", 1, 0, ""))
