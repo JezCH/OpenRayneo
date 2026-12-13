@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal object ApiModelCatalog {
     private const val MAX_BYTES = 2 * 1024 * 1024L
     private const val MAX_IDS = 2000
+    private const val MAX_KEY_BYTES = 64 * 1024L
 
     fun endpoint(address: String, key: String): String =
         MobileModelEndpoint.resolve(address, key).removeSuffix("/chat/completions") + "/models"
@@ -33,9 +34,55 @@ internal object ApiModelCatalog {
         return ids.toList()
     }
 
+    data class OpenRouterDaily(val used: Int, val limit: Int, val remaining: Int)
+    data class OpenRouterKeyState(val freeTierHistory: Boolean?, val daily: OpenRouterDaily?) {
+        fun summary(): String {
+            val history = when (freeTierHistory) {
+                true -> "충전 이력 없음"
+                false -> "충전 이력 있음"
+                null -> "충전 이력 미확인"
+            }
+            val allowance = daily?.let { "UTC 일일 무료 요청 잔여 ${it.remaining}/${it.limit} · 사용 ${it.used}" }
+                ?: "일일 무료 요청 잔여량 미확인"
+            return "$history · $allowance"
+        }
+    }
+
+    fun openRouterKeyEndpoint(address: String, key: String): String? {
+        if (key.length !in 1..4096 || key.any { it.code !in 33..126 }) return null
+        val uri = runCatching { java.net.URI(MobileModelEndpoint.resolve(address, key)) }.getOrNull() ?: return null
+        return if (uri.scheme.equals("https", ignoreCase = true) && uri.host.equals("openrouter.ai", ignoreCase = true) &&
+            uri.port in setOf(-1, 443) && uri.rawPath == "/api/v1/chat/completions") "https://openrouter.ai/api/v1/key" else null
+    }
+
+    private fun count(value: Any?): Int? {
+        val n = (value as? Number)?.toDouble() ?: return null
+        return n.takeIf { it.isFinite() && it in 0.0..Int.MAX_VALUE.toDouble() && it % 1.0 == 0.0 }?.toInt()
+    }
+
+    fun parseOpenRouterKey(raw: String): OpenRouterKeyState {
+        val data = StrictCommandJson.objectValue(raw, MAX_KEY_BYTES.toInt()).optJSONObject("data")
+            ?: throw IllegalArgumentException("계정 응답 형식 오류")
+        val daily = data.optJSONObject("free_model_daily_requests")?.let { row ->
+            val used = count(row.opt("used"))
+            val limit = count(row.opt("limit"))
+            val remaining = count(row.opt("remaining"))
+            if (used != null && limit != null && remaining != null && remaining <= limit)
+                OpenRouterDaily(used, limit, remaining) else null
+        }
+        return OpenRouterKeyState(data.opt("is_free_tier") as? Boolean, daily)
+    }
+
+    /** Explicit, read-only account metadata. It neither reserves quota nor runs inference. */
+    suspend fun openRouterKey(address: String, key: String): OpenRouterKeyState =
+        get(checkNotNull(openRouterKeyEndpoint(address, key)), key, MAX_KEY_BYTES, ::parseOpenRouterKey)
+
     suspend fun list(address: String, key: String): List<String> {
         require(address.length in 1..2048 && key.length <= 4096 && key.all { it.code in 33..126 })
-        val url = endpoint(address, key)
+        return get(endpoint(address, key), key, MAX_BYTES, ::parse)
+    }
+
+    private suspend fun <T> get(url: String, key: String, maxBytes: Long, decode: (String) -> T): T {
         val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY)
             .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false)
             .connectTimeout(8, TimeUnit.SECONDS).readTimeout(15, TimeUnit.SECONDS).callTimeout(20, TimeUnit.SECONDS)
@@ -64,8 +111,8 @@ internal object ApiModelCatalog {
                         response.use {
                             check(it.isSuccessful) { "모델 목록 HTTP 오류" }
                             val source = checkNotNull(it.body).source()
-                            require(!source.request(MAX_BYTES + 1)) { "모델 목록 응답 크기 초과" }
-                            parse(StrictCommandJson.decodeUtf8(source.readByteArray()))
+                            require(!source.request(maxBytes + 1)) { "제공자 메타데이터 응답 크기 초과" }
+                            decode(StrictCommandJson.decodeUtf8(source.readByteArray()))
                         }
                     }
                     close()

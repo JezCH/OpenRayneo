@@ -222,6 +222,8 @@ internal fun ModelSelectionScreen(model: AppModel) {
         var catalogFilter by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
         var catalogNotice by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
         var catalogPage by remember(id, candidate.url, candidate.key, catalogFilter) { mutableIntStateOf(0) }
+        var keyCheckNotice by remember(id, candidate.url, candidate.key) { mutableStateOf("") }
+        var keyCheckBusy by remember(id) { mutableStateOf(false) }
         var catalogBusy by remember(id) { mutableStateOf(false) }
         var catalogJob by remember(id) { mutableStateOf<Job?>(null) }
         val catalogScope = rememberCoroutineScope()
@@ -416,9 +418,38 @@ internal fun ModelSelectionScreen(model: AppModel) {
                         }
                     }, enabled = model.aiSwitchAllowed && !catalogBusy && !importOpen && catalogEndpoint != null,
                         modifier = Modifier.fillMaxWidth()) {
-                        Text(if (catalogBusy) "모델 목록 조회 중…" else "공급자 모델 목록 조회")
+                        Text(if (catalogBusy && !keyCheckBusy) "모델 목록 조회 중…" else "공급자 모델 목록 조회")
                     }
                     if (catalogNotice.isNotBlank()) Text(catalogNotice, style = MaterialTheme.typography.bodySmall)
+                    val keyEndpoint = if (urlError == null && keyError == null)
+                        ApiModelCatalog.openRouterKeyEndpoint(candidate.url, candidate.key) else null
+                    if (keyEndpoint != null) {
+                        Text("계정 확인 시 공식 /api/v1/key로 API Key만 전송합니다. 질문이나 추론 요청은 보내지 않습니다.",
+                            style = MaterialTheme.typography.bodySmall)
+                        ToolOutlinedButton(onClick = {
+                            if (catalogBusy || editId != id || importOpen || !model.aiSwitchAllowed ||
+                                url.trim() != candidate.url || key.trim() != candidate.key) return@ToolOutlinedButton
+                            val address = candidate.url
+                            val token = candidate.key
+                            catalogBusy = true; keyCheckBusy = true; keyCheckNotice = ""
+                            catalogJob = catalogScope.launch {
+                                try {
+                                    val state = ApiModelCatalog.openRouterKey(address, token)
+                                    if (editId == id && url.trim() == address && key.trim() == token)
+                                        keyCheckNotice = state.summary() + " · 계정 응답 기준, 무과금·실제 추론 가능 여부 별도 확인"
+                                } catch (cancelled: CancellationException) {
+                                    throw cancelled
+                                } catch (_: Exception) {
+                                    if (editId == id && url.trim() == address && key.trim() == token)
+                                        keyCheckNotice = "계정 상태 조회 실패 · 주소와 인증을 확인하세요."
+                                } finally { keyCheckBusy = false; catalogBusy = false }
+                            }
+                        }, enabled = model.aiSwitchAllowed && !catalogBusy && !importOpen,
+                            modifier = Modifier.fillMaxWidth()) {
+                            Text(if (keyCheckBusy) "계정 상태 조회 중…" else "OpenRouter 계정 상태 확인")
+                        }
+                        if (keyCheckNotice.isNotBlank()) Text(keyCheckNotice, style = MaterialTheme.typography.bodySmall)
+                    }
                     if (catalog.isNotEmpty()) {
                         OpticalSearchField(catalogFilter, { catalogFilter = it }, "모델 ID 검색")
                         val matching = catalog.filter { it.contains(catalogFilter.trim(), ignoreCase = true) }
