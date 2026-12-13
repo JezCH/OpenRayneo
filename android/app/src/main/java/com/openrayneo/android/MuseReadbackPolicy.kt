@@ -25,6 +25,32 @@ internal object MuseReadbackPolicy {
         else Route(base + "/muse/report", "muse_report", "report_ticket", "Muse 보고서 조회 승인 요청")
     }
 
+    // Reuse the same endpoint contract for a user-requested second read only.
+    fun repeatRoute(endpoint: String, tool: String): Route? {
+        val (suffix, delegate) = when (tool) {
+            "muse_history" -> "/muse/history" to "muse_delegate"
+            "muse_report" -> "/muse/report" to "muse_delegate_report"
+            else -> return null
+        }
+        if (!endpoint.endsWith(suffix)) return null
+        val source = if (delegate == "muse_delegate") "/muse/delegate" else "/muse/delegate-report"
+        return route(endpoint.removeSuffix(suffix) + source, delegate)?.takeIf { it.endpoint == endpoint }
+            ?.copy(label = if (tool == "muse_history") "Muse 답변 다시 조회 승인 요청" else "Muse 보고서 다시 조회 승인 요청")
+    }
+
+    fun acceptsRepeat(route: Route, status: Int?, state: String, session: String, effectVerified: Any?,
+                      approvedTicket: String, originalConnection: String, currentConnection: String): Boolean {
+        val expectedState = when (route.tool) {
+            "muse_history" -> "history_unconfirmed"
+            "muse_report" -> "report_not_found"
+            else -> return false
+        }
+        return status == 200 && state == expectedState && effectVerified == false &&
+            approvedTicket.length in 3..1200 && ticketShape.matches(approvedTicket) &&
+            originalConnection.isNotEmpty() && originalConnection == currentConnection &&
+            runCatching { UUID.fromString(session).toString() }.getOrNull() == session
+    }
+
     fun accepts(route: Route, status: Int?, state: String, session: String, effectVerified: Any?,
                 ticket: String, reportPath: String?): Boolean {
         val accepted = when (status) {
