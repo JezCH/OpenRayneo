@@ -1294,6 +1294,8 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
                 model.attempt { model.service().agentServer.restoreReceiptAttention(receipt.attentionKey) }
             }, enabled = model.state.available, modifier = Modifier.fillMaxWidth()) { Text("재확인 목록에 다시 표시") }
         }
+        if (model != null && receipt.origin == "외부 Agent" && receipt.name == "외부 Agent 요청")
+            RelayWorkCheck(model, receipt)
         if (model != null && receipt.contentResultRef != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE)
             ContentReceiptCheck(model, receipt)
         if (openDestination != null && receipt.kind != AiWorkQueuePolicy.Kind.ACTIVE) {
@@ -1304,6 +1306,52 @@ private fun AgentReceiptLine(receipt: LocalAgentServer.Receipt, openDestination:
                 Note("현재 상태 확인용 · 이 작업의 실행 결과를 보증하거나 재실행하지 않습니다.")
             }
         }
+    }
+}
+
+private data class RelayWorkObservation(val requestId: String, val sessionId: String, val label: String, val canInspectTurn: Boolean)
+
+private fun relayWorkObservation(expectedId: String, actualId: Any?, state: Any?, sessionId: Any?): RelayWorkObservation {
+    require(expectedId.isNotBlank() && actualId == expectedId && sessionId is String) { "작업 조회 정보가 일치하지 않습니다" }
+    val label = when (state) {
+        "queued" -> "Agent 수신 미확인"
+        "running" -> if (sessionId.isBlank()) "Agent 수신 · 세션 미확인" else "Agent 세션 연결 보고 · 완료 미확인"
+        "unknown" -> "결과 미확인 · 자동 재실행 금지"
+        "completed" -> "Agent 완료 보고 · 실제 효과 별도 확인"
+        "failed" -> "Agent 실패 보고 · 이미 실행된 변경 확인"
+        "cancelled" -> "취소 기록"
+        else -> error("지원하지 않는 업무 상태입니다")
+    }
+    return RelayWorkObservation(expectedId, sessionId, label, state == "running" && sessionId.isNotBlank())
+}
+
+@Composable
+private fun RelayWorkCheck(model: AppModel, receipt: LocalAgentServer.Receipt) {
+    val available = model.state.available
+    var observation by remember(model, receipt.attentionKey, available) { mutableStateOf<RelayWorkObservation?>(null) }
+    ToolOutlinedButton(onClick = {
+        observation = null
+        model.attempt {
+            check(model.state.available) { "연결 서비스 상태를 확인하세요" }
+            val owner = model.service()
+            val status = owner.agent.harness.status(receipt.id)
+            check(model.state.available && model.service() === owner) { "연결 서비스가 변경되었습니다. 다시 조회하세요" }
+            observation = relayWorkObservation(receipt.id, status.opt("id"), status.opt("state"), status.opt("sessionId"))
+        }
+    }, enabled = available, modifier = Modifier.fillMaxWidth()) {
+        Text(if (observation == null) "DSH 작업·세션 확인" else "DSH 작업 다시 조회")
+    }
+    observation?.let { result ->
+        OpticalStateLine(result.label, OpticalStatusTone.NEUTRAL)
+        SelectionContainer {
+            Column {
+                Text("업무 ID: ${result.requestId}", style = MaterialTheme.typography.bodySmall)
+                if (result.sessionId.isNotBlank())
+                    Text("보고된 세션 ID: ${result.sessionId}", style = MaterialTheme.typography.bodySmall)
+            }
+        }
+        if (result.canInspectTurn)
+            Note("조회 시점의 연결 보고입니다. DSH Go에서 같은 세션의 현재 작업을 확인한 뒤 직접 추가 지시하세요.")
     }
 }
 
