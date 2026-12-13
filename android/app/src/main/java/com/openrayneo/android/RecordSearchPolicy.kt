@@ -28,6 +28,20 @@ internal object RecordSearchPolicy {
 
     internal class Search(private val query: String, private val includeDailyAggregates: Boolean = true) {
         private val normalized = nfc(query)
+        // Unicode Hangul leading-consonant mapping; see toss/es-hangul getChoseong
+        // (MIT, 0ecc91ee2e3f130824d726595ad246c859f88656). Match source syllables
+        // directly instead of deleting non-Hangul characters or changing offsets.
+        private val initialPhrase: Regex? = run {
+            val initials = "ㄱㄲㄴㄷㄸㄹㅁㅂㅃㅅㅆㅇㅈㅉㅊㅋㅌㅍㅎ"
+            val indices = normalized.map { ch ->
+                if (ch in '\u1100'..'\u1112') ch - '\u1100' else initials.indexOf(ch)
+            }
+            if (indices.size !in 2..12 || indices.any { it < 0 }) null
+            else Regex(indices.joinToString("[ \t]?") { index ->
+                val first = '가' + index * 588
+                "[$first-${first + 587}]"
+            })
+        }
         private fun spacing(term: String): Regex? {
             val compact = term.filterNot { it == ' ' || it == '\t' }
             if (compact.length !in 4..32 || compact.any { it !in '가'..'힣' }) return null
@@ -87,6 +101,7 @@ internal object RecordSearchPolicy {
             if (!relaxed) return literal(text, query)
             val canonical = nfc(text)
             val match = literal(canonical, normalized)
+                ?: initialPhrase?.find(canonical)?.let { Span(it.range.first, it.range.last + 1) }
                 ?: if (person) null else flexiblePhrase?.find(canonical)?.let { Span(it.range.first, it.range.last + 1) }
                 ?: if (person) null else cooccurrence(canonical)
             return match?.let { rawSpan(text, canonical, it) }
