@@ -41,8 +41,12 @@ internal object ScopedRulePolicy {
     private fun matches(trigger: String, question: String): Boolean {
         val key = normalize(trigger)
         if (key.isEmpty()) return false
-        val suffix = if (key.last() in '가'..'힣')
-            "(?:에서는|에서|에게|으로|까지|부터|은|는|이|가|을|를|의|에|도|와|과|로)?" else ""
+        // Korean requests also attach particles to Latin acronyms and numeric identifiers.
+        // Keep a finite particle list and both token boundaries; never allow arbitrary suffixes.
+        val suffix = if (key.last() in '가'..'힣' || key.last() in 'a'..'z' || key.last() in '0'..'9')
+            "(?:에서는|에서도|에서만|에게서도|에게서만|에게서|에게는|에게도|에게만|으로는|으로도|으로만|" +
+                "로는|로도|로만|에는|에도|에만|까지는|까지도|까지만|부터는|부터도|부터만|" +
+                "에서|에게|으로|까지|부터|은|는|이|가|을|를|의|에|도|와|과|로|만|마다)?" else ""
         return Regex("(?<![\\p{L}\\p{N}])" + Regex.escape(key) + suffix +
             "(?![\\p{L}\\p{N}])").containsMatchIn(normalize(question))
     }
