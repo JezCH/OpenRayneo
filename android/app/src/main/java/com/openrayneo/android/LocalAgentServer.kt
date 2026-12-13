@@ -153,7 +153,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         }
             .map { task ->
                 val result = task.result
-                val verification = ToolTaskReceipts.verificationOf(result)
+                val verification = ToolTaskReceipts.verificationOf(result, task.name)
                 val delivery = ToolTaskReceipts.deliveryOf(result)
                 val navigationAccepted = task.name == "native_navigation_start" && result != null &&
                     result.opt("acceptedNewRoute") == true && result.opt("started") != true && result.opt("pending") == true
@@ -169,6 +169,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     result?.opt("duplicate") == true -> "중복 요청 · 재조회 필요"
                     delivery == TaskReceiptBook.Delivery.FAILED -> "전송 안 됨"
                     verification == TaskReceiptBook.Verification.VERIFIED -> when {
+                        task.name in setOf("timer_start", "timer_control") -> "휴대폰 타이머 변경 확인"
                         result?.has("readBack") == true && ContentReceiptIdentity.type(task.name) == 0 -> "현재 일정 요청값 재조회 일치"
                         result?.has("readBack") == true -> "기기 재조회 확인"
                         result?.opt("persisted") == true -> "로컬 저장 확인"

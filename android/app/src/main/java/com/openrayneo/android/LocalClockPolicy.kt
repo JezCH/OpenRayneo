@@ -8,9 +8,10 @@ internal object LocalClockPolicy {
     enum class TimerPhase { IDLE, RUNNING, PAUSED, COMPLETED }
     data class Readout(val timer: String, val stopwatch: String, val timerPhase: TimerPhase)
     data class Command(val kind: Kind, val durationMs: Long? = null, val name: String? = null)
+    data class TimerSnapshot(val id: String?, val name: String?, val phase: TimerPhase, val remainingMs: Long?)
     const val FOCUS_TIMER_MS = 25 * 60_000L
     private val nameDelimiter = Regex("\\s+이름(?:은\\s*|\\s*[:：]\\s*)")
-    private fun validName(name: String): Boolean = name.length in 1..60 &&
+    fun validName(name: String): Boolean = name.length in 1..60 &&
         name.isNotBlank() && name.none { it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt() ||
             Character.getType(it) == Character.LINE_SEPARATOR.toInt() || Character.getType(it) == Character.PARAGRAPH_SEPARATOR.toInt() } &&
         name == name.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
@@ -62,6 +63,9 @@ internal object LocalClockPolicy {
         private var pausedRemaining: Long? = null
         private var completed = false
         private var timerName: String? = null
+        private var timerId: String? = null
+        fun timerSnapshot(now: Long): TimerSnapshot = TimerSnapshot(timerId, timerName, timerPhase,
+            deadline?.let { (it - now).coerceAtLeast(0) } ?: pausedRemaining ?: if (completed) 0L else null)
         private val timerLabel get() = timerName?.let { "$it 타이머" } ?: "타이머"
         private var watchStart: Long? = null
         private var watchElapsed = 0L
@@ -81,7 +85,7 @@ internal object LocalClockPolicy {
             completed = true
             return true
         }
-        fun clear() { deadline = null; pausedRemaining = null; completed = false; timerName = null; watchStart = null; watchElapsed = 0L }
+        fun clear() { deadline = null; pausedRemaining = null; completed = false; timerName = null; timerId = null; watchStart = null; watchElapsed = 0L }
         private fun elapsed(now: Long) = watchElapsed + (watchStart?.let { (now - it).coerceAtLeast(0) } ?: 0L)
         /** Caller drains poll() first so expiration is delivered exactly once. */
         fun execute(command: Command, now: Long): String = when (command.kind) {
@@ -92,7 +96,7 @@ internal object LocalClockPolicy {
                     command.name != null && !validName(command.name) -> "타이머 이름은 올바른 문자로 1~60자까지 입력하세요."
                     timerActive -> "이미 타이머가 설정되어 있습니다. 먼저 취소해 주세요."
                     else -> {
-                        completed = false; timerName = command.name; deadline = now + duration
+                        completed = false; timerName = command.name; timerId = java.util.UUID.randomUUID().toString(); deadline = now + duration
                         "휴대폰 $timerLabel ${format(duration)} 시작."
                     }
                 }
@@ -118,7 +122,7 @@ internal object LocalClockPolicy {
             }
             Kind.TIMER_CANCEL -> if (timerActive) {
                 val cancelled = if (timerName == null) "타이머를 취소했습니다." else "$timerLabel 취소."
-                deadline = null; pausedRemaining = null; completed = false; timerName = null; cancelled
+                deadline = null; pausedRemaining = null; completed = false; timerName = null; timerId = null; cancelled
             } else "실행 중인 타이머가 없습니다."
             Kind.WATCH_START -> if (watchRunning) "이미 스톱워치가 실행 중입니다." else { watchStart = now; "휴대폰 스톱워치 시작." }
             Kind.WATCH_READ -> "스톱워치 ${format(elapsed(now))} (${if (watchRunning) "실행 중" else "정지"})."
