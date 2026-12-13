@@ -48,16 +48,21 @@ internal class AsrWorkMeter(private val queued: AtomicInteger) {
 }
 
 /** Monotonic observation of local worker progress, independent of text/VAD.
- * Silence can legitimately produce no text. Only outstanding work that fails
- * to advance, or initialization that has not completed, can time out here.
+ * Silence can legitimately produce no text. Only outstanding work, unfinished
+ * initialization or an explicitly requested terminal drain can time out here.
  * Does not assert the cause or interrupt a native inference call. */
 internal class LocalAsrProgressWatchdog(private val openedAt: Long,
-    private val initializationMs: Long = 30_000L, private val stallMs: Long = 20_000L) {
-    enum class Fault { INITIALIZATION, PROCESSING }
+    private val initializationMs: Long = 30_000L, private val stallMs: Long = 20_000L,
+    private val finalizationMs: Long = 30_000L) {
+    enum class Fault { INITIALIZATION, PROCESSING, FINALIZATION }
     private var ready = false
     private var submitted = 0L
     private var processed = 0L
     private var lastProgress = openedAt
+    private var finishAt: Long? = null
+    fun beginFinish(now: Long) {
+        if (finishAt == null) finishAt = now
+    }
     fun admit(samples: Int, now: Long) {
         require(samples >= 0)
         if (submitted == processed && samples > 0) lastProgress = now
@@ -70,7 +75,16 @@ internal class LocalAsrProgressWatchdog(private val openedAt: Long,
         if (!ready) { ready = true; lastProgress = now }
         val done = timing.processedSamples.coerceIn(0L, submitted)
         if (done > processed) { processed = done; lastProgress = now }
-        if (submitted <= processed) { lastProgress = now; return null }
+        if (submitted <= processed) {
+            // A live idle round is healthy, but after finish() the terminal
+            // callback is outstanding even when all PCM has been consumed.
+            // Start its budget no earlier than the last observed PCM progress.
+            val finish = finishAt
+            if (finish != null)
+                return if (now - maxOf(finish, lastProgress) >= finalizationMs) Fault.FINALIZATION else null
+            lastProgress = now
+            return null
+        }
         return if (now - lastProgress >= stallMs) Fault.PROCESSING else null
     }
 }

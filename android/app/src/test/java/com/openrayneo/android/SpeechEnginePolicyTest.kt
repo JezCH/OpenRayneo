@@ -29,6 +29,41 @@ class SpeechEnginePolicyTest {
         assertNull(running.check(141_999L, meter(24000, true)))
     }
 
+    @Test fun localAsrWatchdogKeepsFinishingRoundsBoundedWithoutTimingOutLiveSilence() {
+        fun meter(done: Long = 0L, ready: Boolean = true) =
+            AsrWorkTiming(0, 0, done, 0L, initialized = ready)
+        val idle = LocalAsrProgressWatchdog(0L)
+        assertNull(idle.check(100_000L, meter()))
+        assertNull(idle.check(200_000L, meter()))
+        idle.beginFinish(201_000L)
+        assertNull(idle.check(230_999L, meter()))
+        idle.beginFinish(230_999L) // duplicate finish cannot renew the deadline
+        assertEquals(LocalAsrProgressWatchdog.Fault.FINALIZATION, idle.check(231_000L, meter()))
+        val queued = LocalAsrProgressWatchdog(0L)
+        queued.admit(32000, 0L)
+        assertNull(queued.check(0L, meter()))
+        queued.beginFinish(1_000L)
+        assertNull(queued.check(19_999L, meter()))
+        assertEquals(LocalAsrProgressWatchdog.Fault.PROCESSING, queued.check(20_000L, meter()))
+        val draining = LocalAsrProgressWatchdog(0L)
+        draining.admit(32000, 0L)
+        assertNull(draining.check(0L, meter()))
+        draining.beginFinish(1_000L)
+        assertNull(draining.check(19_000L, meter(16000)))
+        assertNull(draining.check(38_000L, meter(32000)))
+        assertNull(draining.check(67_999L, meter(32000)))
+        assertEquals(LocalAsrProgressWatchdog.Fault.FINALIZATION, draining.check(68_000L, meter(32000)))
+        val cold = LocalAsrProgressWatchdog(0L)
+        cold.beginFinish(1_000L)
+        assertNull(cold.check(29_999L, meter(ready = false)))
+        assertEquals(LocalAsrProgressWatchdog.Fault.INITIALIZATION, cold.check(30_000L, meter(ready = false)))
+        val noAudio = LocalAsrProgressWatchdog(0L)
+        noAudio.beginFinish(1_000L)
+        assertNull(noAudio.check(2_000L, meter()))
+        assertNull(noAudio.check(31_999L, meter()))
+        assertEquals(LocalAsrProgressWatchdog.Fault.FINALIZATION, noAudio.check(32_000L, meter()))
+    }
+
     private val none = SpeechEnginePolicy.Availability(emptySet(), geminiKey = false)
     private val device = SpeechEnginePolicy.Availability(setOf("zipformer-ko", "nemotron-multilingual"), false)
     private val withGemini = SpeechEnginePolicy.Availability(emptySet(), geminiKey = true)
