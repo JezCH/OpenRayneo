@@ -82,13 +82,22 @@ internal fun EdithPrecisionCore(
             val key = pose.map { (it*64).roundToInt() } + listOf((activity.sweep*64).roundToInt(), (activity.playback*64).roundToInt()) + (if(compact) { if(dynamic) 144 else 192 } else if(dynamic) 240 else 384)
             if(key!=previousKey){
                 val size=key.last()
-                artwork=withContext(Dispatchers.Default){
-                    val pixels=EdithPrecisionGeometry.render(size,light,key[0]/64.0,
-                        EdithPrecisionGeometry.Signal(key[1]/64.0,key[2]/64.0,
-                            EdithSpectrum.Bands(key[3]/64.0,key[4]/64.0,key[5]/64.0),
-                            EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact,antialiasStatic=!dynamic,sweep=key[9]/64.0,playback=key[10]/64.0)
-                    Bitmap.createBitmap(pixels,size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
+                suspend fun renderFrame(resolution: Int, antialias: Boolean): ImageBitmap =
+                    withContext(Dispatchers.Default) {
+                        val pixels=EdithPrecisionGeometry.render(resolution,light,key[0]/64.0,
+                            EdithPrecisionGeometry.Signal(key[1]/64.0,key[2]/64.0,
+                                EdithSpectrum.Bands(key[3]/64.0,key[4]/64.0,key[5]/64.0),
+                                EdithSpectrum.Bands(key[6]/64.0,key[7]/64.0,key[8]/64.0)),compact,antialiasStatic=antialias,sweep=key[9]/64.0,playback=key[10]/64.0)
+                        Bitmap.createBitmap(pixels,resolution,resolution,Bitmap.Config.ARGB_8888).asImageBitmap()
+                    }
+                // The first settled frame used to wait for a 2x supersampled
+                // raster (up to 768x768), leaving an empty hero on cold entry.
+                // Show the same actual pose with a bounded first pass, then
+                // refine it. No placeholder geometry or fabricated activity.
+                if (artwork == null && !dynamic) {
+                    artwork = renderFrame(if (compact) 144 else 192, false)
                 }
+                artwork = renderFrame(size, !dynamic)
                 previousKey=key
             }
             if(!dynamic)break
