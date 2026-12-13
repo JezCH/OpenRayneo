@@ -350,7 +350,9 @@ function writeScope(base, target, scopePath, cwd=process.cwd()){
     }
   }else{
     if(!commit(target))fail("Use an exact target commit SHA or index");
-    gitBytes("merge-base","--is-ancestor",base,target);
+    // One ordinary commit only: net diffs can hide unauthorized intermediate changes.
+    const lineage=decode(gitBytes("rev-list","--parents","-n","1",target)).trim().split(/\s+/);
+    if(lineage.length!==2||lineage[0]!==target||lineage[1]!==base)fail("Target must be one ordinary commit directly on pinned base");
   }
   const changed=deleted=>{
     const raw=decode(gitBytes("diff","--no-ext-diff","--no-renames","--name-only","-z",...(deleted?["--diff-filter=D"]:[]),...(target==="index"?["--cached",base]:[base,target]),"--"));
