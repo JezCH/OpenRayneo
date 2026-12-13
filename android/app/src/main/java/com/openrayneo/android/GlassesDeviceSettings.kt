@@ -458,39 +458,15 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun prepareNativeAssistant(overBle: Boolean = false) {
         if (!overBle) check(state.loaded)
         perform {
-            val route = if (overBle) "BLE" else "SPP"
-            var fresh = checkNotNull(readSettingsForVoice(overBle)) { "$route 기기 설정 회신 없음 · 초기화하지 않았습니다." }
-            check(fresh.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) {
-                "안경 마이크 허용 상태가 꺼져 있거나 미확인입니다. 개인정보 설정을 먼저 확인하세요."
-            }
-            val initial = checkNotNull(fresh.optJSONObject("voiceAssistantConfig")) { "펌웨어 AI 상태 미보고 · 변경하지 않았습니다." }
-            check(initial.deviceFlag("enabled") != null && initial.deviceFlag("voiceWakeup") != null) {
-                "펌웨어 AI 또는 깨우기 값 미보고 · 변경하지 않았습니다."
-            }
-            for ((field, command) in listOf("enabled" to "set_ai_state", "voiceWakeup" to "set_ai_voice_wakeup")) {
-                val current = fresh.optJSONObject("voiceAssistantConfig")?.deviceFlag(field)
-                    ?: error("기기 상태가 변경되어 나머지 초기화 중단")
-                // AIX IO arms wake on each standby setup even if the saved flag
-                // was already on. Explicit BLE experiment reasserts only wake=on.
-                if (current && !(overBle && field == "voiceWakeup")) continue
-                try {
-                    requests.request(15, 16, JSONObject().put("cmd", command).put("payload", payload(mode = 1)), overBle = overBle) { type, body ->
-                        type == 17 && body.optString("cmd") in setOf(command, "sync_ai_settings")
-                    }
-                } catch (_: IllegalStateException) { /* Do not repeat ambiguous writes. */ }
-                fresh = checkNotNull(readSettingsForVoice(overBle)) { "$route $field 변경 후 새 상태 미확인 · 나머지 초기화 중단" }
-                check(fresh.optJSONObject("voiceAssistantConfig")?.deviceFlag(field) == true) {
-                    "$field 활성화가 재조회에서 확인되지 않아 나머지 초기화를 중단했습니다."
-                }
-                check(fresh.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == true) {
-                    "마이크 허용 상태 변경 · 초기화 중단"
-                }
-            }
-            val final = fresh.optJSONObject("voiceAssistantConfig")
-            check(final?.deviceFlag("enabled") == true && final.deviceFlag("voiceWakeup") == true) {
-                "두 스위치가 동시에 활성화되었는지 확인하지 못했습니다."
-            }
-            "$route 펌웨어 AI·깨우기 설정 재조회 확인 · 실제 호출 이벤트는 별도 확인하세요."
+            NativeAssistantPreparation(route = if (overBle) "BLE" else "SPP", overBle = overBle,
+                read = { readPreparationSettings(overBle) },
+                write = { command ->
+                    try {
+                        requests.request(15, 16, JSONObject().put("cmd", command).put("payload", payload(mode = 1)), overBle = overBle) { type, body ->
+                            type == 17 && body.optString("cmd") in setOf(command, "sync_ai_settings")
+                        }
+                    } catch (_: IllegalStateException) { /* Do not repeat ambiguous writes. */ }
+                }).run()
         }
     }
     fun voiceWake(enabled: Boolean) = apply("set_ai_voice_wakeup", 16, 17, payload(mode = if (enabled) 1 else 0), "voiceAssistantConfig") {
@@ -564,6 +540,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
      * used to send the query (the device may reply on the other channel).
      * An explicit BLE diagnostic stays BLE-only for outgoing requests. */
     private fun readLauncherSnapshot(type: Int, command: String, field: String, overBle: Boolean = false,
+                                     requirePreferred: Boolean = false,
                                      prefer: (JSONObject) -> Boolean = { true }): JSONObject? {
         fun read(ble: Boolean, accept: (JSONObject) -> Boolean = { true }): JSONObject? =
             requests.request(15, type, envelope(command), overBle = ble) { reply, body ->
@@ -572,6 +549,16 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                     snapshot != null && snapshot.length() > 0 && accept(snapshot)
                 }
             }?.optJSONObject(field)
+        // A mutation preparation must consume only a correlated matching read reply.
+        // Do not return an observation from the matcher before request correlation accepts it.
+        if (requirePreferred) {
+            // Attribute the correlated reply first; a rejecting matcher leaves A05 reply debt
+            // and would HOLD the BLE fallback's complete reply. Judge completeness afterwards.
+            return PreparationSnapshotRead(
+                spp = { runCatching { read(false) }.getOrNull() },
+                ble = { runCatching { read(true) }.getOrNull() }
+            ).read(overBle, prefer)
+        }
         if (overBle) return read(true)
         // A partial SPP settings snapshot may omit the microphone flag required
         // by native menu entry. Query the existing BLE route once rather than
@@ -591,6 +578,12 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }.getOrNull()
         return complete ?: partial.get()
     }
+    // Explicit preparation only: partial settings reports and write ACKs cannot establish
+    // the microphone consent and both firmware switch values. Wait for a correlated
+    // complete read (or explicit microphone OFF); never authorize from the merged cache.
+    private fun readPreparationSettings(overBle: Boolean): JSONObject? =
+        readLauncherSnapshot(4, "request_general_settings", "generalSettings", overBle,
+            requirePreferred = true, prefer = ::preparationSnapshotComplete)
     private fun readSettingsForVoice(overBle: Boolean = false): JSONObject? =
         readLauncherSnapshot(4, "request_general_settings", "generalSettings", overBle)
     private fun exactInt(value: Any?): Int? {
