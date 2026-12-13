@@ -325,7 +325,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                                     org.json.JSONObject().put("ticket", fresh.ticket))
                             }
                         }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(muse.route.label) }
-                        Note("등록된 동일 브리지의 조회 승인 요청만 만듭니다. 승인 전에는 전송하지 않습니다. 새 요청이 최신 업무 화면에 표시됩니다.")
+                        Note("조회 승인 요청만 만듭니다. 아직 결과가 없다면 같은 연결에서 다시 조회할 수 있습니다. 원래 업무는 다시 실행하지 않습니다.")
                     }
                 }
                 if (taskRunning && !approval) ToolOutlinedButton(onClick = {
@@ -350,7 +350,8 @@ private fun museReadbackCandidate(row: org.json.JSONObject,
     if (row.opt("state") != "completed" || row.opt("phase") != "returned") return null
     val endpoint = row.opt("targetEndpoint") as? String ?: return null
     val name = row.opt("targetTool") as? String ?: return null
-    val route = MuseReadbackPolicy.route(endpoint, name) ?: return null
+    val initial = MuseReadbackPolicy.route(endpoint, name)
+    val route = initial ?: MuseReadbackPolicy.repeatRoute(endpoint, name) ?: return null
     if (connections.singleOrNull { it.state.webhook && it.state.endpoint == endpoint &&
             it.state.tools.singleOrNull()?.name == name } == null) return null
     val target = connections.singleOrNull { it.state.webhook && !it.state.busy &&
@@ -371,9 +372,15 @@ private fun museReadbackCandidate(row: org.json.JSONObject,
     if (envelope.opt("isError") != false || envelope.opt("bodyTruncated") != false) return null
     val body = envelope.opt("body") as? String ?: return null
     val receipt = runCatching { RemoteMcpClient.objectJson(body) }.getOrNull() ?: return null
-    val ticket = receipt.opt(route.ticketField) as? String ?: return null
-    if (!MuseReadbackPolicy.accepts(route, envelope.opt("httpStatus") as? Int,
-            receipt.opt("state") as? String ?: return null, receipt.opt("session_id") as? String ?: return null,
-            receipt.opt("effect_verified"), ticket, receipt.opt("report_path") as? String)) return null
+    val status = envelope.opt("httpStatus") as? Int
+    val state = receipt.opt("state") as? String ?: return null
+    val session = receipt.opt("session_id") as? String ?: return null
+    val ticket = if (initial != null) receipt.opt(route.ticketField) as? String ?: return null
+        else row.opt("approvedReadbackTicket") as? String ?: return null
+    val accepted = if (initial != null) MuseReadbackPolicy.accepts(route, status, state, session,
+        receipt.opt("effect_verified"), ticket, receipt.opt("report_path") as? String)
+    else MuseReadbackPolicy.acceptsRepeat(route, status, state, session, receipt.opt("effect_verified"),
+        ticket, row.optString("targetConnectionId"), target.state.id)
+    if (!accepted) return null
     return MuseReadbackCandidate(target, route, ticket)
 }

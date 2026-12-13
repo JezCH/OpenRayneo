@@ -92,6 +92,20 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let {
             // Local reviewed workspace only. The external task API still excludes this task.
             taskJSON(it).put("targetEndpoint", it.args.optString("endpoint")).put("targetTool", it.args.optString("tool"))
+                .apply {
+                    // A repeated read uses the prior approved local arguments, never a ticket
+                    // returned by the remote readback. This view is not exposed via HTTP or model.
+                    if (it.state == "completed" && it.phase == "returned" &&
+                        it.args.optString("transport") == "webhook-post" &&
+                        MuseReadbackPolicy.repeatRoute(it.args.optString("endpoint"), it.args.optString("tool")) != null) {
+                        val arguments = it.args.optJSONObject("arguments")
+                        val ticket = arguments?.opt("ticket") as? String
+                        if (arguments?.length() == 1 && ticket != null) {
+                            put("targetConnectionId", it.args.optString("connection_id"))
+                            put("approvedReadbackTicket", ticket)
+                        }
+                    }
+                }
         } ?: taskReceipts.row(id)?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let(::receiptJSON)
     }
     fun refreshRemoteMcp(expectedId: String) {
