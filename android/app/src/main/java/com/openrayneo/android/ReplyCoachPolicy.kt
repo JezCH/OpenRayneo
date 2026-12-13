@@ -102,6 +102,32 @@ internal object ReplyCoachPolicy {
                             offeredAt: Long, expiresAt: Long, now: Long, deadline: Long): Boolean =
         dualMic && live && channel == 1 && !mixed && anchored && beginsAt >= offeredAt &&
             endsAt > beginsAt && endsAt <= expiresAt && now < deadline
+    /** Use the committed speech clock, not inference completion or HUD write time.
+     * The input must include the latest live boundary; later backfill is not new speech.
+     * Equal-end concurrent segments are conservatively required at admission. */
+    data class SpeechBoundary(val endMS: Long, val atEndCount: Int)
+    fun requestSpeechBoundary(segments: List<SpeechSegment>, ids: List<String>): SpeechBoundary? {
+        if (ids.isEmpty() || ids.toSet().size != ids.size) return null
+        val wanted = ids.toHashSet()
+        val admitted = segments.filter { it.id in wanted }
+        if (admitted.size != ids.size || admitted.any { it.processingMode != "live" || it.endMS <= it.beginMS }) return null
+        val end = admitted.maxOf { it.endMS }
+        if (end <= 0L || segments.any {
+                it.processingMode == "live" && (it.endMS > end || it.endMS == end && it.id !in wanted)
+            }) return null
+        return SpeechBoundary(end, admitted.count { it.endMS == end })
+    }
+    fun speechStillCurrent(segments: List<SpeechSegment>, boundary: SpeechBoundary): Boolean {
+        if (boundary.endMS <= 0L || boundary.atEndCount <= 0) return false
+        var atEndCount = 0
+        for (segment in segments) {
+            if (segment.processingMode != "live") continue
+            if (segment.endMS > boundary.endMS) return false
+            if (segment.endMS == boundary.endMS) atEndCount++
+        }
+        return atEndCount == boundary.atEndCount
+    }
+
     data class Segment(val channel: Int, val mixed: Boolean, val self: Boolean, val live: Boolean,
                        val beginMS: Long, val endMS: Long)
     fun contextEligible(dualMic: Boolean, segments: List<Segment>): Boolean =

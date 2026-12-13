@@ -97,6 +97,34 @@ class NativeDualCaptionPolicyTest {
         assertNull(cursor.latest(scope.copy(recordId = "new"), 106L))
     }
 
+    @Test fun replyCoachCannotPublishAdviceForAnOlderCommittedUtterance() {
+        val first = SpeechSegment("first", 10L, 200L, "납기는 언제인가요", sourceChannel = 2)
+        val newer = SpeechSegment("new", 210L, 400L, "음", sourceChannel = 2)
+        val backfill = SpeechSegment("backfill", 500L, 600L, "보충 전사", processingMode = "backfill")
+        val boundary = ReplyCoachPolicy.SpeechBoundary(200L, 1)
+        assertEquals(boundary, ReplyCoachPolicy.requestSpeechBoundary(listOf(first), listOf(first.id)))
+        assertTrue(ReplyCoachPolicy.speechStillCurrent(listOf(first), boundary))
+        assertFalse(ReplyCoachPolicy.speechStillCurrent(listOf(first, newer), boundary))
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first, newer), listOf(first.id)))
+        assertEquals(ReplyCoachPolicy.SpeechBoundary(400L, 1),
+            ReplyCoachPolicy.requestSpeechBoundary(listOf(first, newer), listOf(newer.id)))
+        assertTrue(ReplyCoachPolicy.speechStillCurrent(listOf(first, backfill), boundary))
+        assertEquals(boundary, ReplyCoachPolicy.requestSpeechBoundary(listOf(first, backfill), listOf(first.id)))
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first, backfill), listOf(backfill.id)))
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first), listOf("unknown")))
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first), emptyList()))
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first), listOf(first.id, first.id)))
+        assertFalse(ReplyCoachPolicy.speechStillCurrent(emptyList(), boundary))
+        assertFalse(ReplyCoachPolicy.speechStillCurrent(listOf(first), ReplyCoachPolicy.SpeechBoundary(0L, 1)))
+        assertFalse(ReplyCoachPolicy.speechStillCurrent(listOf(first), ReplyCoachPolicy.SpeechBoundary(200L, 0)))
+        val sameEnd = first.copy(id = "other-channel", sourceChannel = 1)
+        assertNull(ReplyCoachPolicy.requestSpeechBoundary(listOf(first, sameEnd), listOf(first.id)))
+        assertFalse(ReplyCoachPolicy.speechStillCurrent(listOf(first, sameEnd), boundary))
+        val both = ReplyCoachPolicy.SpeechBoundary(200L, 2)
+        assertEquals(both, ReplyCoachPolicy.requestSpeechBoundary(listOf(first, sameEnd), listOf(first.id, sameEnd.id)))
+        assertTrue(ReplyCoachPolicy.speechStillCurrent(listOf(first, sameEnd), both))
+    }
+
     @Test fun decoderQueueBoundsActualDurationAndSeparatesGenerations() {
         val old = DecoderQueueBudget()
         repeat(40) { assertTrue(old.reserve(120_000L)) }

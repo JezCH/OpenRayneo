@@ -5023,8 +5023,20 @@ internal class BridgeService : Service() {
             input.put("realtimeHint", true).put("streamHint", stream).put("voiceContext", payload)
                 .put("replyCoach", coach).put("replyCoachLimit", coachLimit)
                 .put("hintDeadline", SystemClock.elapsedRealtime() + lifetime)
-            if (coach) input.put("replyCoachScene", coachScene.id).put("replyCoachOptions", coachCount)
-                .put("replyCoachContextRevision", coachContext?.revision ?: 0L)
+            if (coach) {
+                val row = conversations.state.activeRecord
+                val boundary = row?.takeIf { it.id == request.recordId }?.let {
+                    ReplyCoachPolicy.requestSpeechBoundary(it.segments, request.segmentIds)
+                }
+                if (boundary == null) {
+                    request.retainInAgentContext = false
+                    return true
+                }
+                input.put("replyCoachSpeechEnd", boundary.endMS)
+                    .put("replyCoachSpeechEndCount", boundary.atEndCount)
+                    .put("replyCoachScene", coachScene.id).put("replyCoachOptions", coachCount)
+                    .put("replyCoachContextRevision", coachContext?.revision ?: 0L)
+            }
             if (coach && (coachLimit < 16 || !request.replyCoachEligible)) {
                 // An actual wearer reply invalidates previous advice but does
                 // not launch a model turn. Mono, mixed, overlapping or backfill
@@ -5314,7 +5326,10 @@ internal class BridgeService : Service() {
                 input.optLong("displayRevision", -1) == state.revision)) &&
             ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), input.optLong("hintDeadline")) > 0L &&
             input.optBoolean("replyCoach") == cfg.optBoolean(ReplyCoachPolicy.KEY) &&
-            (!input.optBoolean("replyCoach") || (input.optString("replyCoachScene") == ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY)).id &&
+            (!input.optBoolean("replyCoach") || (active.activeRecord?.let {
+                ReplyCoachPolicy.speechStillCurrent(it.segments, ReplyCoachPolicy.SpeechBoundary(
+                    input.optLong("replyCoachSpeechEnd"), input.optInt("replyCoachSpeechEndCount")))
+            } == true && input.optString("replyCoachScene") == ReplyCoachPolicy.scene(cfg.optString(ReplyCoachPolicy.SCENE_KEY)).id &&
                 input.optInt("replyCoachOptions") == ReplyCoachPolicy.optionCount(cfg.optString(ReplyCoachPolicy.COUNT_KEY)) &&
                 input.optInt("replyCoachLimit") == ReplyCoachPolicy.limit(cfg.optString("answerMaxChars").toIntOrNull() ?: DEFAULT_ANSWER_MAX_CHARS) &&
                 input.optLong("replyCoachContextRevision") == (currentReplyCoachContext()?.revision ?: 0L))) &&
