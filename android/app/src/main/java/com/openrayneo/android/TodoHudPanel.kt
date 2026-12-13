@@ -38,6 +38,9 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
     var lastSent by remember(device, owner, revision, display.mode, display.rows, display.focusRows) { mutableStateOf<Pair<TodoHudPages.Cursor, TodoHudPages.Page>?>(null) }
     var exportReview by remember(device, owner, revision) { mutableStateOf<TodoHudPages.Manuscript?>(null) }
     var followChanges by remember(device, owner, revision) { mutableStateOf(false) }
+    var completionPreview by remember(device, owner, revision, display) {
+        mutableStateOf<TodoHudPages.CompletedReview?>(null)
+    }
     var refreshGeneration by remember(device, owner, revision) { mutableStateOf(0L) }
     val panelActive = remember(device, owner, revision) { mutableStateOf(true) }
     DisposableEffect(panelActive) { onDispose { panelActive.value = false } }
@@ -181,10 +184,26 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
             review = null
             message = ""
             val content = service.content
+            val resume = completionPreview
+            completionPreview = null
             content.runWithResult({
                 content.readTodoPage(display, LocalTodoPolicy.PageAction.RESET, voice = false)
             }) { result ->
+                if (!panelActive.value) return@runWithResult
                 result.onFailure { message = it.message ?: "할 일 조회 실패" }
+                if (resume != null && result.getOrNull()?.optBoolean("readBack") == true &&
+                    !followChanges && autoAllowed && model.todoHudDisplay == display) {
+                    model.attempt {
+                        check(model.service() === service && service.authenticatedNavigationDevice == expected &&
+                            service.content === content && content.todoReviewRevision == revision)
+                        val reread = content.state.todoCursor ?: return@attempt
+                        val next = TodoHudPages.nextPreviewAfterCompletion(
+                            resume, reread, content.state.todos.any { it.optString("syncState") == "outcome_unknown" }
+                        ) ?: return@attempt
+                        // Only move the reviewed preview; never use movePage() (which may transmit).
+                        content.selectTodoPage(reread, display, next)
+                    }
+                }
             }
         }
     }
@@ -265,11 +284,19 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                             "할 일 목록이 변경되었습니다. 다시 읽으세요."
                         }
                         if (!followChanges) lastSent = null
+                        completionPreview = null
                         message = ""
                         val args = JSONObject().put("event_id", item.id).put("completed", true)
                             .put("request_id", UUID.randomUUID().toString())
                         content.runWithResult({ content.todo("update", args, reviewed = item) }) { result ->
+                            if (!panelActive.value) return@runWithResult
                             if (result.getOrNull()?.optBoolean("readBack") != true) lastSent = null
+                            if (!followChanges && model.todoHudDisplay == display) {
+                                completionPreview = result.getOrNull()?.let {
+                                    TodoHudPages.verifiedCompletion(cursor, item.id,
+                                        it.optLong("eventID", Long.MIN_VALUE), it.optBoolean("readBack"))
+                                }
+                            }
                             message = result.fold({
                                 if (it.optBoolean("readBack")) "완료 변경이 기기 재조회로 확인되었습니다." +
                                     (if (followChanges && lastSent != null) " 변경 목록 자동 표시 대기." else " 목록을 다시 읽으세요.")
@@ -297,6 +324,7 @@ internal fun TodoHudPanel(model: AppModel, device: String?, editable: Boolean, p
                 Text("목록 변경 시 자동 표시", modifier = Modifier.weight(1f))
                 Switch(checked = followChanges, onCheckedChange = {
                     refreshGeneration++
+                    completionPreview = null
                     if (!it) lastSent = null
                     followChanges = it
                 }, enabled = followChanges || canAct)

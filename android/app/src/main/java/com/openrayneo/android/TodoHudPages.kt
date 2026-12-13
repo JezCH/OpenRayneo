@@ -44,6 +44,26 @@ internal object TodoHudPages {
         require(index in build(previous.items, format).indices) { "표시할 페이지를 확인하세요." }
         return previous.copy(display = format, index = index)
     }
+    class CompletedReview internal constructor(val previous: Cursor, val id: Long)
+
+    fun verifiedCompletion(previous: Cursor?, id: Long, replyId: Long, readBack: Boolean): CompletedReview? {
+        if (previous == null || !readBack || id != replyId || previous.items.count { it.id == id } != 1) return null
+        return CompletedReview(previous, id)
+    }
+
+    /** A verified one-row removal may move the preview, never send a HUD frame. */
+    fun nextPreviewAfterCompletion(completion: CompletedReview, fresh: Cursor, hasUnknown: Boolean): Int? {
+        val before = completion.previous
+        if (hasUnknown || before.revision != fresh.revision || before.display != fresh.display ||
+            fresh.index != 0 || fresh.items.isEmpty()) return null
+        val removed = before.items.indexOfFirst { it.id == completion.id }
+        if (removed < 0 || before.items.filterNot { it.id == completion.id } != fresh.items ||
+            fresh.items.distinctBy { it.id }.size != fresh.items.size) return null
+        val anchor = fresh.items[minOf(removed, fresh.items.lastIndex)].id
+        return build(fresh.items, fresh.display).indexOfFirst { page -> page.items.any { it.id == anchor } }
+            .takeIf { it >= 0 }
+    }
+
     /** Re-read every time, and never advance a cursor whose reviewed contents or device generation changed. */
     fun voicePage(previous: Cursor?, revision: Long, items: List<TodoHudItem>, display: Display,
                   action: LocalTodoPolicy.PageAction): VoicePage {

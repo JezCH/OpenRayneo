@@ -61,7 +61,8 @@ internal class RelayTaskReceipts(
         val current = book.receipt(id) ?: return
         when (current.execution) {
             TaskReceiptBook.Execution.OUTCOME_UNKNOWN -> {
-                if (book.resolveOutcomeUnknown(id, completed = true, resultRef = null))
+                if (book.resolveOutcomeUnknown(id, completed = true, resultRef = null) &&
+                    current.delivery == TaskReceiptBook.Delivery.PENDING)
                     book.transition(id, delivery = TaskReceiptBook.Delivery.ACCEPTED)
             }
             TaskReceiptBook.Execution.QUEUED, TaskReceiptBook.Execution.RUNNING -> {
@@ -69,7 +70,7 @@ internal class RelayTaskReceipts(
                 if (current.execution == TaskReceiptBook.Execution.QUEUED)
                     book.transition(id, execution = TaskReceiptBook.Execution.RUNNING)
                 book.transition(id, execution = TaskReceiptBook.Execution.COMPLETED,
-                    delivery = TaskReceiptBook.Delivery.ACCEPTED)
+                    delivery = TaskReceiptBook.Delivery.ACCEPTED.takeIf { current.delivery == TaskReceiptBook.Delivery.PENDING })
             }
             // A late completion and its acceptance are separate durable writes. On restore
             // the saved terminal outbox report can repair a missed acceptance without replay.

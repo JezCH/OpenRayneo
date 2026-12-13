@@ -17,6 +17,8 @@ import android.os.Handler
 /** A previously authenticated pair gets one bounded direct reconnect after losing a live link,
  * then waits for a connectable advertisement. Two silent/failed scan windows permit
  * one bounded Android autoConnect probe, never parallel with the scan or a direct attempt.
+ * If the filtered scan remains silent for ten complete windows after that probe,
+ * a slow, bounded direct recheck prevents permanent scan-only starvation.
  * Explicit disconnect, scan or service stop cancels the in-memory recovery permission.
  *
  * The wait itself is bounded: one filtered scan registration is trusted for [watchWindowMs],
@@ -35,6 +37,7 @@ internal class ConnectionSupervisor(
     private val nativeHostSupport: () -> Boolean = { false },
     private val bleHostCapabilityWritten: () -> Unit = {},
     private val linkEvidenceEvent: (String, String) -> Unit = { _, _ -> },
+    private val resumeInitialRestore: () -> Unit = {},
 ) : RayneoConnection.Listener {
     val transport = RayneoConnection(context, this)
     var state = LinkState(); private set
@@ -104,11 +107,19 @@ internal class ConnectionSupervisor(
                         transport.abortConnection("휴대폰 블루투스 꺼짐")
                     } else if (waiting) publish(LinkState(LinkPhase.DISCONNECTED, "안경 미연결 · 블루투스 꺼짐", state.lastFailure, true))
                 }
-                BluetoothAdapter.STATE_ON -> if (waiting && target != null && !automatic) {
-                    // Adapter restart invalidates the old scan registrations and
-                    // their silence premise, not the authenticated device identity.
-                    scanFallback.reset()
-                    failures = 0; scheduleWatch(1_000)
+                BluetoothAdapter.STATE_ON -> {
+                    if (waiting && target != null && !automatic) {
+                        // Adapter restart invalidates the old scan registrations and
+                        // their silence premise, not the authenticated device identity.
+                        scanFallback.reset()
+                        failures = 0; scheduleWatch(1_000)
+                    } else if (!restoreAttempted && !waiting && !automatic && target == null &&
+                        state.phase == LinkPhase.DISCONNECTED && adapterEnabled()) {
+                        // Opening the app with Bluetooth off leaves restoreLast
+                        // unconsumed and without a target. The visible host alone
+                        // may resume its ordinary authenticated restore entry.
+                        resumeInitialRestore()
+                    }
                 }
             }
         }
@@ -213,6 +224,7 @@ internal class ConnectionSupervisor(
     }.getOrDefault(false)
     private fun beginAutomaticAttempt() {
         lastAutomaticAttemptAt = android.os.SystemClock.elapsedRealtime()
+        scanFallback.connectionAttempt()
     }
     private fun noteLiveLinkLoss() {
         val stableFor = android.os.SystemClock.elapsedRealtime() - connectedAt
@@ -238,7 +250,7 @@ internal class ConnectionSupervisor(
     private fun onWatchWindowElapsed() {
         watchDeadline = null
         if (closed || !watching || automatic || !waiting || target == null) return
-        scanFallback.observe(reportPresenceWindow("window"))
+        scanFallback.observe(reportPresenceWindow("window"), completeWindow = true)
         // Replace the registration instead of trusting one that stopped delivering.
         transport.stopPresenceWatch()
         watching = false
@@ -314,6 +326,18 @@ internal class ConnectionSupervisor(
                     .onFailure { transport.abortConnection(it.message ?: "시스템 자동 연결 실패") }
                 return
             }
+        }
+        // A callback-blind filtered scan can stay silent forever even when
+        // the remembered glasses return. Reuse the existing bounded direct
+        // connection path at a slow cadence; no extra scan, timer or pairing.
+        if (scanFallback.blindDirectEligible && confirmedBond(expected) && scanFallback.claimBlindDirect()) {
+            transport.stopPresenceWatch()
+            watching = false; waiting = false; automatic = true
+            beginAutomaticAttempt()
+            linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=prolonged-scan-silence")
+            runCatching { transport.connect(expected, automatic = true) }
+                .onFailure { transport.abortConnection(it.message ?: "장기 미감지 후 재연결 실패") }
+            return
         }
         if (!rearm) lastPresenceOutcome = null // a new streak starts its own comparison
         watching = true

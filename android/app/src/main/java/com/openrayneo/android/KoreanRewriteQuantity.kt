@@ -40,11 +40,17 @@ internal object KoreanRewriteQuantity {
     private val koreanUnit = """(?:센티미터|밀리미터|킬로미터|키로미터|킬로그램|키로그램|밀리그램|밀리리터|미터|그램|리터|인치|피트|마일|톤|$shortUnit)"""
     // Require a word boundary or a complete common particle/quantity suffix.
     // For example, a meter reading is not a reference to a 미터기 device.
-    private val unitTail = """(?=$|[^가-힣A-Za-z0-9]|(?:은|는|이|가|을|를|의|에|와|과|도|만|으로|로|보다|부터|까지|씩|쯤|가량|정도|이상|이하|미만|초과|당|짜리|밖에)(?=$|[^가-힣A-Za-z0-9]))"""
+    private val unitTail = """(?=$|[^가-힣A-Za-z0-9]|(?:은|는|이|가|을|를|의|에|와|과|도|만|으로|로|보다|부터|까지|씩|쯤|가량|정도|이상|이하|미만|초과|당|짜리|밖에|이다|입니다|이에요|예요|다|이었다|였다|이었습니다|였습니다|이고|이며|인|이라고|라고|이라|이면|인데)(?=$|[^가-힣A-Za-z0-9]))"""
     private val spoken = Regex("""(?<![가-힣0-9])($nativeNumber)[ \t\u00a0]*($koreanUnit)$unitTail""")
     private val digitShort = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*)[ \t\u00a0]*($shortUnit)$unitTail""")
     // Currency denomination is also a fact, even when the digits are unchanged.
     private val currency = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*(?:[ \t\u00a0]*[백천만억조]{1,4})?)[ \t\u00a0]*(달러|유로|엔|원)$unitTail""")
+    // The upstream humanize fixture protects "세 시간". Treat explicit time
+    // quantities as facts too; a digit-only guard misses spoken durations.
+    // Spoken single-syllable units require a space to avoid compounds such
+    // as 십분 (fully), 세분 (subdivision), and 한일 (Korea/Japan or work done).
+    private val spokenTime = Regex("""(?<![가-힣0-9])($nativeNumber)[ \t\u00a0]*(시간|개월|(?<=[ \t\u00a0])(?:분|초|달|시|해))$unitTail""")
+    private val digitTime = Regex("""(?<![A-Za-z\p{Nd}])([+\-−]?\p{Nd}+(?:[.,]\p{Nd}+)*)[ \t\u00a0]*(시간|개월|년|월|일|분|초|달|시)$unitTail""")
     private fun tokens(pattern: Regex, text: String) = pattern.findAll(text).map {
         it.groupValues[1].filterNot { ch -> ch.isWhitespace() || ch == '\u00a0' } to it.groupValues[2]
     }.toList()
@@ -53,5 +59,7 @@ internal object KoreanRewriteQuantity {
             tokens(unit, source) == tokens(unit, edited) &&
             tokens(spoken, source) == tokens(spoken, edited) &&
             tokens(digitShort, source) == tokens(digitShort, edited) &&
-            tokens(currency, source) == tokens(currency, edited)
+            tokens(currency, source) == tokens(currency, edited) &&
+            tokens(spokenTime, source) == tokens(spokenTime, edited) &&
+            tokens(digitTime, source) == tokens(digitTime, edited)
 }

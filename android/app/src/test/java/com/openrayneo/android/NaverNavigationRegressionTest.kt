@@ -45,12 +45,13 @@ class NaverNavigationRegressionTest {
         assertFalse(close.state.canSelectPhoneCaption(false))
         val unrelated = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(6L, PageSignal.Closed()))
         assertEquals(close.state, unrelated.state)
-        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        val confirmed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed(peerConfirmed = true)))
         assertTrue(confirmed.state.canSelectPhoneCaption(false))
         assertFalse(confirmed.state.canSelectPhoneCaption(true))
         val failed = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed("write failed")))
         val timedOut = GlassesCoordinator.reduce(close.state, GlassesEvent.CloseTimedOut(7L))
-        for (result in listOf(failed, timedOut)) {
+        val writeOnly = GlassesCoordinator.reduce(close.state, GlassesEvent.SessionSignal(7L, PageSignal.Closed()))
+        for (result in listOf(failed, timedOut, writeOnly)) {
             assertEquals(DisplayOwnership.YIELDED, result.state.ownership)
             assertFalse(result.state.canSelectPhoneCaption(false))
             assertFalse(result.effects.any { it is GlassesEffect.StartPage })
@@ -76,10 +77,149 @@ class NaverNavigationRegressionTest {
         assertEquals(PagePhase.CLOSING, closing.state.session?.phase)
         assertTrue(closing.state.session?.captionCloseRequiresPeer == true)
         assertFalse(closing.state.canSelectPhoneCaption(false))
-        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        val closed = GlassesCoordinator.reduce(closing.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
         assertTrue(closed.state.canSelectPhoneCaption(false))
         // The separate BridgeService capture gate still blocks until record drain.
         assertFalse(closed.effects.any { it is GlassesEffect.StartPage })
+
+        // The failed-display path must not turn a socket write into a confirmed
+        // terminal, nor leave the old error after a matching peer terminal.
+        val fault = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(9L, PageSignal.Failed("display failed")))
+        assertEquals(DisplayIntent.Idle, fault.state.intent)
+        assertEquals(PagePhase.CLOSING, fault.state.session?.phase)
+        assertTrue(fault.state.session?.failureCloseRequiresPeer == true)
+        assertNotNull(fault.state.error)
+        val cleanup = GlassesCoordinator.reduce(fault.state, GlassesEvent.PauseDisplay)
+        assertNotNull(cleanup.state.error)
+        val stale = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(8L, PageSignal.Closed(peerConfirmed = true)))
+        assertEquals(cleanup.state, stale.state)
+        val recovered = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
+        assertNull(recovered.state.error)
+        assertNull(recovered.state.session)
+        assertEquals(DisplayIntent.Idle, recovered.state.intent)
+        assertEquals(DisplayOwnership.APP, recovered.state.ownership)
+        assertFalse(recovered.effects.any { it is GlassesEffect.StartPage })
+        val reserve = GlassesCoordinator.reduce(recovered.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, reserve.state.intent)
+        val uncertain = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed()))
+        assertEquals(DisplayOwnership.YIELDED, uncertain.state.ownership)
+        assertNotNull(uncertain.state.error)
+        assertTrue(uncertain.effects.contains(GlassesEffect.ResetPage))
+        assertFalse(uncertain.effects.any { it is GlassesEffect.StartPage })
+        val external = GlassesCoordinator.reduce(cleanup.state, GlassesEvent.ExternalPage("external"))
+        val late = GlassesCoordinator.reduce(external.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
+        assertEquals(external.state, late.state)
+    }
+
+    @Test fun failedYieldedDisplayBlocksNativeReservationUntilFreshConnection() {
+        // A stock 0x20 lease whose close reply never arrived keeps the display
+        // yielded with an error. No new reservation may take the HUD meanwhile.
+        val idle = GlassesState(link = LinkState(LinkPhase.FULL))
+        val reserved = GlassesCoordinator.reduce(idle, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(DisplayIntent.NativeNavigation, reserved.state.intent)
+        val unconfirmed = GlassesCoordinator.reduce(reserved.state, GlassesEvent.NativeNavigationCloseUnconfirmed)
+        assertEquals(DisplayOwnership.YIELDED, unconfirmed.state.ownership)
+        assertTrue(unconfirmed.state.nativeNavigationClosePending)
+        assertNotNull(unconfirmed.state.error)
+        assertEquals(DisplayIntent.Idle, unconfirmed.state.intent)
+        assertNull(unconfirmed.state.session)
+        val blocked = GlassesCoordinator.reduce(unconfirmed.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(unconfirmed.state, blocked.state)
+        assertEquals(DisplayOwnership.YIELDED, blocked.state.ownership)
+        assertEquals(DisplayIntent.Idle, blocked.state.intent)
+        assertTrue(blocked.effects.isEmpty())
+        // The yielded ownership alone keeps the HUD closed even without the text.
+        val textless = unconfirmed.state.copy(error = null)
+        val stillBlocked = GlassesCoordinator.reduce(textless, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(textless, stillBlocked.state)
+        assertEquals(DisplayIntent.Idle, stillBlocked.state.intent)
+        assertTrue(stillBlocked.effects.isEmpty())
+        // A page that ended with an attributed failure leaves the same lease.
+        val page = PageSession(9L, PageMode.PROMPT, PagePhase.READY, PageContent("standby", "", ""))
+        val active = GlassesState(link = LinkState(LinkPhase.FULL), session = page, intent = DisplayIntent.PromptStandby)
+        val ended = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(9L,
+            PageSignal.Ended("안경 화면 응답 없음")))
+        assertEquals(DisplayOwnership.YIELDED, ended.state.ownership)
+        assertNull(ended.state.session)
+        assertNotNull(ended.state.error)
+        val endedBlocked = GlassesCoordinator.reduce(ended.state, GlassesEvent.ReserveNativeNavigation)
+        assertEquals(ended.state, endedBlocked.state)
+        assertTrue(endedBlocked.effects.isEmpty())
+        // A fresh connection retires the old lease: no session, no error text,
+        // ownership back to APP. Only the full link, not the CONNECTING step,
+        // admits the next reservation, and it starts no legacy page.
+        for (failed in listOf(unconfirmed.state, ended.state)) {
+            val reconnect = GlassesCoordinator.reduce(failed, GlassesEvent.BeginConnection)
+            assertNull(reconnect.state.session)
+            assertNull(reconnect.state.error)
+            assertFalse(reconnect.state.nativeNavigationClosePending)
+            assertNull(reconnect.state.blockedRevision)
+            assertEquals(DisplayOwnership.APP, reconnect.state.ownership)
+            assertEquals(DisplayIntent.Idle, reconnect.state.intent)
+            assertEquals(LinkPhase.CONNECTING, reconnect.state.link.phase)
+            assertTrue(reconnect.effects.contains(GlassesEffect.ResetPage))
+            val connecting = GlassesCoordinator.reduce(reconnect.state, GlassesEvent.ReserveNativeNavigation)
+            assertEquals(reconnect.state, connecting.state)
+            assertEquals(DisplayIntent.Idle, connecting.state.intent)
+            val full = GlassesCoordinator.reduce(reconnect.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+            val allowed = GlassesCoordinator.reduce(full.state, GlassesEvent.ReserveNativeNavigation)
+            assertEquals(DisplayIntent.NativeNavigation, allowed.state.intent)
+            assertEquals(DisplayOwnership.APP, allowed.state.ownership)
+            assertNull(allowed.state.error)
+            assertNull(allowed.state.session)
+            assertFalse(allowed.effects.any { it is GlassesEffect.StartPage })
+        }
+    }
+
+    @Test fun duplicateTerminalFramesAfterRetirementAreIgnored() {
+        val page = PageSession(9L, PageMode.PROMPT, PagePhase.READY, PageContent("standby", "", ""))
+        val active = GlassesState(link = LinkState(LinkPhase.FULL), session = page, intent = DisplayIntent.PromptStandby)
+        // A terminal frame for another session never touches the live page.
+        for (signal in listOf(PageSignal.Ended(null, nativeHintClosed = true), PageSignal.Closed(peerConfirmed = true),
+                PageSignal.Closed(), PageSignal.PeerSubtitleClosed)) {
+            val stale = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(8L, signal))
+            assertEquals(active, stale.state)
+            assertEquals(DisplayOwnership.APP, stale.state.ownership)
+            assertEquals(9L, stale.state.session?.id)
+            assertTrue(stale.effects.isEmpty())
+        }
+        // The matching terminal retires the page once and yields the display.
+        val ended = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(9L, PageSignal.Ended(null)))
+        assertNull(ended.state.session)
+        assertEquals(DisplayOwnership.YIELDED, ended.state.ownership)
+        assertNull(ended.state.error)
+        assertEquals(DisplayIntent.Idle, ended.state.intent)
+        // Retried terminals and close callbacks for the retired id, and for the
+        // next unused id, change neither state nor ownership nor the error text.
+        for (signal in listOf(PageSignal.Ended(null), PageSignal.Ended("retry"), PageSignal.Closed(peerConfirmed = true),
+                PageSignal.Closed("write failed"), PageSignal.PeerSubtitleClosed)) {
+            for (id in listOf(9L, 10L)) {
+                val duplicate = GlassesCoordinator.reduce(ended.state, GlassesEvent.SessionSignal(id, signal))
+                assertEquals(ended.state, duplicate.state)
+                assertEquals(DisplayOwnership.YIELDED, duplicate.state.ownership)
+                assertNull(duplicate.state.error)
+                assertNull(duplicate.state.session)
+                assertTrue(duplicate.effects.isEmpty())
+            }
+        }
+        // The failed-close path behaves the same: one correlated peer close
+        // retires the lease, and a repeated close cannot re-yield or re-open it.
+        val fault = GlassesCoordinator.reduce(active, GlassesEvent.SessionSignal(9L, PageSignal.Failed("display failed")))
+        assertNotNull(fault.state.error)
+        assertEquals(PagePhase.CLOSING, fault.state.session?.phase)
+        val recovered = GlassesCoordinator.reduce(fault.state, GlassesEvent.SessionSignal(9L, PageSignal.Closed(peerConfirmed = true)))
+        assertNull(recovered.state.session)
+        assertNull(recovered.state.error)
+        assertEquals(DisplayOwnership.APP, recovered.state.ownership)
+        for (signal in listOf(PageSignal.Closed(peerConfirmed = true), PageSignal.Ended(null))) {
+            val duplicate = GlassesCoordinator.reduce(recovered.state, GlassesEvent.SessionSignal(9L, signal))
+            assertEquals(recovered.state, duplicate.state)
+            assertEquals(DisplayOwnership.APP, duplicate.state.ownership)
+            assertNull(duplicate.state.error)
+            assertTrue(duplicate.effects.isEmpty())
+            val reserve = GlassesCoordinator.reduce(duplicate.state, GlassesEvent.ReserveNativeNavigation)
+            assertEquals(DisplayIntent.NativeNavigation, reserve.state.intent)
+        }
     }
 
     @Test fun captionMayConsumeOnlyConfirmedEndedHintEvidence() {
