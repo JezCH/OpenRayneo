@@ -32,7 +32,12 @@ internal data class PageSession(
     val nativePaused: Boolean = false,
     // Explicit caption handoff requires matching peer terminal, not socket write.
     val captionCloseRequiresPeer: Boolean = false,
-)
+    // A failed page must relinquish its exact peer session before another
+    // function can take the display. Socket write completion is not release.
+    val failureCloseRequiresPeer: Boolean = false,
+) {
+    val requiresPeerClose get() = nativeSubtitle != null || captionCloseRequiresPeer || failureCloseRequiresPeer
+}
 internal data class TranslationView(val source: String = "", val target: String = "", val final: Boolean = true)
 internal data class NavigationState(val enabled: Boolean = false, val key: String? = null, val frame: String? = null)
 internal enum class AudioPhase { STOPPED, WAITING_PACKET, WAITING_PCM, RECEIVING, STALLED, FAILED }
@@ -123,7 +128,7 @@ internal sealed interface PageSignal {
      * Ownership is still yielded; only explicit existing admission may recover it. */
     data class Ended(val message: String?, val nativeHintClosed: Boolean = false,
                      val mediaPeerEndReason: Int? = null) : PageSignal
-    data class Closed(val error: String? = null) : PageSignal
+    data class Closed(val error: String? = null, val peerConfirmed: Boolean = false) : PageSignal
 }
 internal sealed interface GlassesEvent {
     data object BeginConnection : GlassesEvent

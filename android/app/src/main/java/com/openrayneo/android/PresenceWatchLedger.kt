@@ -150,27 +150,43 @@ internal class PresenceWatchLedger {
 /** A silent filtered scan does not establish absence. Give the Android stack one
  * bounded passive connection opportunity after two unobserved windows. A short
  * reconnect cannot replenish this budget; only a stable link or explicit reset can.
- * Identity/non-connectable rejections are not scan silence. */
+ * Identity/non-connectable rejections are not scan silence. A long run of
+ * completed silent registrations may admit a slower bounded direct probe,
+ * without replenishing the passive budget or adding another timer. */
 internal class RecoveryScanFallback {
     private var silent = 0
     private var used = false
+    private var completeSilent = 0
     private var lastWatch = -1
     private var lastWindow = -1
     val eligible: Boolean get() = !used && silent >= 2
-    fun observe(window: PresenceWatchLedger.Window?) {
+    val blindDirectEligible: Boolean get() = used && completeSilent >= BLIND_DIRECT_WINDOWS
+    fun observe(window: PresenceWatchLedger.Window?, completeWindow: Boolean = false) {
         // A later connection failure can report the same cumulative window again.
         // Do not count it as a second independent missed scan registration.
         if (window == null || window.watch < lastWatch || (window.watch == lastWatch && window.windows <= lastWindow)) return
         lastWatch = window.watch
         lastWindow = window.windows
         silent = if (window.recoveryOutcome in setOf("no-advertisement", "scan-failed", "registration-failed")) (silent + 1).coerceAtMost(2) else 0
+        // Only completed registered windows count toward the slow probe.
+        // A positive callback or OS scan failure breaks that premise.
+        if (window.recoveryOutcome != "no-advertisement") completeSilent = 0
+        else if (completeWindow) completeSilent = (completeSilent + 1).coerceAtMost(BLIND_DIRECT_WINDOWS)
     }
     fun claim(): Boolean {
         if (!eligible) return false
         used = true
         silent = 0
+        completeSilent = 0
         return true
     }
+    fun claimBlindDirect(): Boolean {
+        if (!blindDirectEligible) return false
+        completeSilent = 0
+        silent = 0
+        return true
+    }
+    fun connectionAttempt() { completeSilent = 0 }
     /** A real foreground return is a new recovery opportunity, not a scan
      * callback. Reopen only an exhausted budget backed by new silent windows. */
     fun rearmOnForeground(): Boolean {
@@ -180,8 +196,13 @@ internal class RecoveryScanFallback {
     }
     /** Positive evidence in an open scan is not a completed recovery window.
      * Clear the silence premise without consuming its watch/window identity. */
-    fun observedDuringWatch() { silent = 0 }
-    fun connected() { silent = 0 }
+    fun observedDuringWatch() { silent = 0; completeSilent = 0 }
+    fun connected() { silent = 0; completeSilent = 0 }
     fun lost(stableMs: Long) { if (stableMs >= 120_000L) reset() else connected() }
-    fun reset() { silent = 0; used = false }
+    fun reset() { silent = 0; used = false; completeSilent = 0 }
+    companion object {
+        // Existing registration duration is 60s: at most one extra direct
+        // attempt per ten completed silent minutes, not a tight retry loop.
+        const val BLIND_DIRECT_WINDOWS = 10
+    }
 }

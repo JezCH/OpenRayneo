@@ -343,7 +343,8 @@ internal class CapabilityRegistry private constructor(private val doc: Document)
       "supplyChain": "verified",
       "freeModelRule": "suffix:free",
       "quotaScope": "provider",
-      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전)를 모든 :free 모델이 함께 사용 · :free 비중국계 모델만 허용",
+      "reset": "calendar-day:UTC",
+      "note": "OpenRouter 무료 모델 20 RPM·50 RPD(무충전)를 모든 :free 모델이 함께 사용 · UTC 자정(한국 09시) 리셋 · 실제 계정 한도 별도 확인",
       "limits": {"rpm": 20, "tpm": 0, "rpd": 50, "tpd": 0},
       "models": []
     }

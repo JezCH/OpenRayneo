@@ -263,4 +263,88 @@ class PresenceWatchLedgerTest {
         stable.lost(120_000L)
         assertFalse("a stable link clears the exhausted budget", stable.rearmOnForeground())
     }
+
+    // The blind direct probe is the slow escape from a callback-blind filtered
+    // scan: only after the passive budget is spent and ten further complete
+    // silent registrations elapsed, and again only after ten more.
+    @Test fun blindDirectNeedsTenCompleteSilentWindowsAfterPassiveBudgetSpent() {
+        val fallback = exhausted()
+        for (watch in 3..11) fallback.observe(silent(watch), completeWindow = true)
+        assertFalse("nine complete silent windows are not enough", fallback.blindDirectEligible)
+        assertFalse(fallback.claimBlindDirect())
+        fallback.observe(silent(12), completeWindow = true)
+        assertTrue("ten complete silent windows admit one direct probe", fallback.blindDirectEligible)
+        assertTrue(fallback.claimBlindDirect())
+        assertFalse("the probe is single use per silent run", fallback.claimBlindDirect())
+        for (watch in 13..21) fallback.observe(silent(watch), completeWindow = true)
+        assertFalse("the next probe needs its own ten windows", fallback.blindDirectEligible)
+        fallback.observe(silent(22), completeWindow = true)
+        assertTrue("a further silent run admits the slow cadence again", fallback.blindDirectEligible)
+
+        // An unspent passive budget is spent first; silence alone never
+        // promotes it to a direct probe.
+        val unused = RecoveryScanFallback()
+        for (watch in 1..10) unused.observe(silent(watch), completeWindow = true)
+        assertTrue(unused.eligible)
+        assertFalse("blind direct requires the passive budget spent", unused.blindDirectEligible)
+        assertFalse(unused.claimBlindDirect())
+    }
+
+    @Test fun incompleteDuplicateAndNonSilentWindowsDoNotCountTowardBlindDirect() {
+        val partial = exhausted()
+        for (watch in 3..12) partial.observe(silent(watch))
+        assertFalse("incomplete windows are not completed registrations", partial.blindDirectEligible)
+
+        val duplicate = exhausted()
+        for (watch in 3..11) duplicate.observe(silent(watch), completeWindow = true)
+        repeat(5) { duplicate.observe(silent(11), completeWindow = true) }
+        assertFalse("a repeated cumulative window is not new silence", duplicate.blindDirectEligible)
+        duplicate.observe(silent(12), completeWindow = true)
+        assertTrue(duplicate.blindDirectEligible)
+
+        // Positive evidence and OS scan/registration failure break the
+        // callback-blind premise; the count restarts from zero.
+        for (outcome in listOf("observed", "scan-failed", "registration-failed")) {
+            val fallback = exhausted()
+            for (watch in 3..11) fallback.observe(silent(watch), completeWindow = true)
+            fallback.observe(PresenceWatchLedger.Window(outcome, 1, "", 12, outcome), completeWindow = true)
+            for (watch in 13..21) fallback.observe(silent(watch), completeWindow = true)
+            assertFalse(outcome, fallback.blindDirectEligible)
+            fallback.observe(silent(22), completeWindow = true)
+            assertTrue(outcome, fallback.blindDirectEligible)
+        }
+    }
+
+    @Test fun attemptObservationConnectAndForegroundClaimClearBlindDirectCount() {
+        val attempted = exhausted()
+        for (watch in 3..11) attempted.observe(silent(watch), completeWindow = true)
+        attempted.connectionAttempt()
+        for (watch in 12..20) attempted.observe(silent(watch), completeWindow = true)
+        assertFalse("a connection attempt restarts the silent run", attempted.blindDirectEligible)
+
+        val observed = exhausted()
+        for (watch in 3..11) observed.observe(silent(watch), completeWindow = true)
+        observed.observedDuringWatch()
+        for (watch in 12..20) observed.observe(silent(watch), completeWindow = true)
+        assertFalse("an observation restarts the silent run", observed.blindDirectEligible)
+
+        val connected = exhausted()
+        for (watch in 3..12) connected.observe(silent(watch), completeWindow = true)
+        assertTrue(connected.blindDirectEligible)
+        connected.connected()
+        assertFalse("a live link retires the probe", connected.blindDirectEligible)
+        connected.reset()
+        assertFalse("reset retires the probe", connected.blindDirectEligible)
+
+        // A foreground re-arm and its claim carry no complete-window count
+        // over into the next silent run.
+        val rearmed = exhausted()
+        for (watch in 3..11) rearmed.observe(silent(watch), completeWindow = true)
+        assertTrue(rearmed.rearmOnForeground())
+        assertTrue(rearmed.claim())
+        for (watch in 12..20) rearmed.observe(silent(watch), completeWindow = true)
+        assertFalse("the re-armed claim restarts the count", rearmed.blindDirectEligible)
+        rearmed.observe(silent(21), completeWindow = true)
+        assertTrue(rearmed.blindDirectEligible)
+    }
 }

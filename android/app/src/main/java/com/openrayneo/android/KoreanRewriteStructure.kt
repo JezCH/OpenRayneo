@@ -102,6 +102,31 @@ internal object KoreanRewriteStructure {
     private fun quoteCounts(text: String) = quotes.findAll(withoutCode(text))
         .map { it.value }.groupingBy { it }.eachCount()
     private fun body(text: String) = mask(quotes, withoutCode(text))
+    // Adapt the upstream humanize_asserts.register_of contract for short drafts.
+    // Unknown endings and mixed registers are not forced into a speech level.
+    private enum class Register { FORMAL, POLITE, PLAIN }
+    private val registerSplit = Regex("""[.!?…\n]+""")
+    private val plainEnding = Regex("""(?:[했았었였겠한된있없인난온간렸왔친낸본둔준쓴든른는]다|[가-힣](?:한다|된다|이다|하다|되다))$""")
+    private fun register(text: String): Register? {
+        val observed = mutableSetOf<Register>()
+        for (part in registerSplit.split(text)) {
+            val s = part.trim().trimEnd('"', '\'', '”', '’', '》', '」', '』', ')', ']').trimEnd()
+            val stem = s.getOrNull(s.length - 3)
+            val formal = (s.endsWith("니다") || s.endsWith("니까")) &&
+                stem != null && stem in '가'..'힣' && (stem.code - 0xAC00) % 28 == 17
+            val previous = s.getOrNull(s.length - 2)
+            val polite = previous != null && previous in '가'..'힣' &&
+                (s.endsWith("죠") || (s.endsWith("요") && previous !in "필중개수주소강동풍"))
+            when {
+                formal -> observed.add(Register.FORMAL)
+                polite -> observed.add(Register.POLITE)
+                plainEnding.containsMatchIn(s) -> observed.add(Register.PLAIN)
+            }
+            if (observed.size > 1) return null
+        }
+        return observed.singleOrNull()
+    }
+
     private fun headingKey(line: String) = norm(headingCliche.replace(norm(headingDecoration.replace(line, ""))) { it.groupValues[1] })
     private fun headings(text: String): List<String> = text.lineSequence().map { it.trim() }.filter { line ->
         headingPrefix.containsMatchIn(line) &&
@@ -126,6 +151,10 @@ internal object KoreanRewriteStructure {
         if (a != b) return Verdict.REVIEW
         val before = body(source)
         val after = body(edited)
+        val originalRegister = register(before)
+        val editedRegister = register(after)
+        if (originalRegister != null && editedRegister != null && originalRegister != editedRegister)
+            return Verdict.REVIEW
         val oldH = hayeot.count(before)
         val newH = hayeot.count(after)
         val newSentences = sentenceEnd.count(after) - sentenceEnd.count(before)
