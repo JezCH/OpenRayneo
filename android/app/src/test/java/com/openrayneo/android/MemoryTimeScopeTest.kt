@@ -32,6 +32,17 @@ class MemoryTimeScopeTest {
             "내년 회의",
             "작년 회의",
             "재작년 회의",
+            "지난해 회의",
+            "지난 해 회의",
+            "다음 해 회의",
+            "다음해 회의",
+            "내일, 회의",
+            "작년，회의",
+            "오늘, 회의",
+            "어제，회의",
+            "지난주, 회의",
+            "2026년 12월 13일, 회의",
+            "2026-12-13. 회의",
             "내일부터모레까지 회의",
             "내일부터 모레까지 회의",
             "내일~모레 회의",
@@ -39,6 +50,11 @@ class MemoryTimeScopeTest {
             "2027-01-01 회의",
             "오늘부터 내일까지 회의",
             "어제~내일 회의",
+            "오늘에는,회의",
+            "내일은,회의",
+            "어제는 ，회의",
+            "지난해에. 회의",
+            "2026-12-13에는,회의",
         )
         for (query in blocked) {
             assertTrue("expected hasLeadingDate=true for: $query", MemoryTimeScope.hasLeadingDate(query))
@@ -51,6 +67,8 @@ class MemoryTimeScopeTest {
         val single = MemoryTimeScope.resolve("오늘 회의", now, zone)
         assertNotNull(single)
         assertEquals("회의", single!!.query)
+
+        assertEquals("회의", MemoryTimeScope.resolve("오늘에는 회의", now, zone)?.query)
 
         val tilde = MemoryTimeScope.resolve("어제~오늘 회의", now, zone)
         assertNotNull(tilde)
@@ -66,6 +84,8 @@ class MemoryTimeScopeTest {
         val allowed = listOf(
             "전주 비빔밥",
             "내일신문 기사",
+            "작년신문 기사",
+            "다음해설 안내",
             "회의 안건",
             "프로젝트 일정",
         )
