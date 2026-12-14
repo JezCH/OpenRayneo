@@ -2,6 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
@@ -21,6 +25,7 @@ import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -288,10 +293,11 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
             }
             2 -> {
+                PhoneCalendarPanel(model, device, editable)
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
                 if (!scheduleEditor || draft.unresolved) {
-                    SectionLabel("일정 목록 · ${state.schedules.size}개")
+                    SectionLabel("안경 일정 · ${state.schedules.size}개")
                     ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 일정 작성") }
                     if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
                         Text("편집 중인 일정으로 이동")
@@ -308,8 +314,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                                     val from = java.time.Instant.ofEpochSecond(row.getLong("startTime")).atZone(ZoneId.systemDefault()).format(formatter)
                                     val to = java.time.Instant.ofEpochSecond(row.getLong("endTime")).atZone(ZoneId.systemDefault()).format(formatter)
                                     chooseDraft(ContentEditDraft(name, from, to, row.getLong("eventID"), device, name, from, to))
-                                }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집") }
-                                TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null, modifier = Modifier.heightIn(min = 48.dp)) { Text("삭제") }
+                                }, enabled = editable && device != null && row.getLong("eventID") !in state.phoneCalendarManaged, modifier = Modifier.heightIn(min = 48.dp)) { Text("편집") }
+                                TextButton(onClick = { reviewDelete(row) }, enabled = editable && device != null && row.getLong("eventID") !in state.phoneCalendarManaged, modifier = Modifier.heightIn(min = 48.dp)) { Text("삭제") }
+                                if (row.getLong("eventID") in state.phoneCalendarManaged) Note("휴대폰 캘린더에서 수정")
                             }
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -501,4 +508,53 @@ private fun DashboardLayoutEditor(model: AppModel) {
             if (addedWeather && result.getOrNull()?.optBoolean("readBack") == true) content.syncWeather(home = false)
         }
     } }, enabled = enabled, modifier = Modifier.fillMaxWidth()) { Text("홈 레이아웃 적용") }
+}
+
+/** Existing schedule workspace: explicit calendar permission and selected-source consent. */
+@Composable
+private fun PhoneCalendarPanel(model: AppModel, device: String?, editable: Boolean) {
+    val state = model.state.content
+    val context = LocalContext.current
+    var selected by remember(device, state.phoneCalendarSelected) { mutableStateOf(state.phoneCalendarSelected) }
+    var permissionNotice by remember { mutableStateOf("") }
+    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) {
+            permissionNotice = ""
+            model.attempt { model.service().content.readPhoneCalendars() }
+        } else permissionNotice = "일정 읽기 권한이 필요합니다. 휴대폰 설정에서도 허용할 수 있습니다."
+    }
+    OpticalPanel {
+        SectionLabel("휴대폰 일정 동기화")
+        Note(state.phoneCalendarStatus)
+        Note("선택한 캘린더의 오늘부터 7일간 일정을 안경으로 동기화합니다. 휴대폰 원본은 변경하지 않습니다.")
+        ToolOutlinedButton(onClick = {
+            if (context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+                permissionNotice = ""
+                model.attempt { model.service().content.readPhoneCalendars() }
+            } else permission.launch(Manifest.permission.READ_CALENDAR)
+        }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("휴대폰 캘린더 선택") }
+        if (permissionNotice.isNotBlank()) Note(permissionNotice)
+        state.phoneCalendars.forEach { source ->
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(checked = source.id in selected, enabled = editable, onCheckedChange = {
+                    selected = if (it) selected + source.id else selected - source.id
+                })
+                Column(Modifier.weight(1f)) {
+                    Text(source.label)
+                    if (source.account.isNotBlank()) Note(source.account)
+                }
+            }
+        }
+        if (state.phoneCalendars.isNotEmpty()) {
+            ToolButton(onClick = { model.attempt { model.service().content.configurePhoneCalendar(selected, true) } },
+                enabled = editable && selected.isNotEmpty() && state.phoneCalendars.map { it.id }.containsAll(selected),
+                modifier = Modifier.fillMaxWidth()) { Text("선택 일정 동기화 및 자동 갱신") }
+        }
+        if (state.phoneCalendarEnabled) {
+            ToolOutlinedButton(onClick = { model.attempt { model.service().content.retryPhoneCalendar() } },
+                enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("지금 동기화") }
+            TextButton(onClick = { model.attempt { model.service().content.configurePhoneCalendar(state.phoneCalendarSelected, false) } },
+                enabled = editable, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 동기화 중지") }
+        }
+    }
 }

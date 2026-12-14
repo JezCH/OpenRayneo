@@ -14,7 +14,10 @@ import java.util.concurrent.TimeUnit
 internal data class CompanionContentState(val dashboard: JSONObject? = null, val todos: List<JSONObject> = emptyList(),
     val schedules: List<JSONObject> = emptyList(), val busy: Boolean = false, val notice: String = "연결 후 안경 콘텐츠 읽기",
     val weather: WeatherCard? = null, val homeWeather: HomeWeather? = null, val automaticWeather: Boolean = false,
-    val weatherStatus: String = "날씨 동기화 대기", val todoCursor: TodoHudPages.Cursor? = null)
+    val weatherStatus: String = "날씨 동기화 대기", val todoCursor: TodoHudPages.Cursor? = null,
+    val phoneCalendars: List<PhoneCalendarSync.Source> = emptyList(),
+    val phoneCalendarSelected: Set<Long> = emptySet(), val phoneCalendarEnabled: Boolean = false,
+    val phoneCalendarStatus: String = "휴대폰 캘린더 미연동", val phoneCalendarManaged: Set<Long> = emptySet())
 
 /** Local-only callback from the admitted receipt, never a model or HTTP argument. */
 internal typealias ContentMutationPrepared = (ContentReceiptIdentity.Target, JSONObject) -> Unit
@@ -25,6 +28,8 @@ internal class CompanionContent(private val context: Context, private val reques
     private val weatherIdle: () -> Boolean = { true }) {
     @Volatile var state = CompanionContentState(); private set
     private val phoneLocation = PhoneLocation(context)
+    private val phoneCalendar = PhoneCalendarSync(context)
+    private var calendarAttempt: Triple<Long, LocalDate, ZoneId>? = null
     private val local = context.getSharedPreferences("device-content", Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .connectTimeout(20, TimeUnit.SECONDS).readTimeout(30, TimeUnit.SECONDS).build()
@@ -93,6 +98,7 @@ internal class CompanionContent(private val context: Context, private val reques
      * Fetch fresh data when permitted; do not discard a request merely because
      * initialization or an interactive session lasts longer than 30 seconds. */
     fun pollPeerWeather() {
+        pollPhoneCalendar()
         val now = android.os.SystemClock.elapsedRealtime()
         if (!peerHomePending && !peerDetailPending) return
         if (address() == null || !state.automaticWeather) {
@@ -113,6 +119,12 @@ internal class CompanionContent(private val context: Context, private val reques
     fun connected() {
         initialDeviceSyncFinished = false
         val id = device()
+        calendarAttempt = null
+        val calendarEnabled = phoneCalendar.enabled(id)
+        state = state.copy(phoneCalendarEnabled = calendarEnabled, phoneCalendarSelected = phoneCalendar.selected(id),
+            phoneCalendarManaged = phoneCalendar.managedIds(id),
+            phoneCalendarStatus = if (calendarEnabled) "휴대폰 일정 동기화 대기" else "휴대폰 캘린더 미연동")
+        phoneCalendar.observe(calendarEnabled)
         state = state.copy(automaticWeather = local.getBoolean("weatherAutomatic:$id", true),
             weather = cachedWeather("weatherCard:$id") { WeatherCard.fromCache(it) },
             homeWeather = cachedWeather("homeWeather:$id") { HomeWeather.fromCache(it) })
@@ -148,6 +160,75 @@ internal class CompanionContent(private val context: Context, private val reques
     }
     fun refresh() = run { dashboard(); events(1); events(0); JSONObject().put("readBack", true) }
 
+    fun readPhoneCalendars() {
+        val target = requireContentTarget()
+        runWithResult({
+            val sources = phoneCalendar.sources()
+            requireContentTarget(target)
+            state = state.copy(phoneCalendars = sources)
+            JSONObject().put("message", "동기화할 휴대폰 캘린더를 선택하세요")
+        }) {}
+    }
+    fun configurePhoneCalendar(selection: Set<Long>, enabled: Boolean) {
+        val target = requireContentTarget()
+        check(!state.busy)
+        if (enabled) {
+            check(phoneCalendar.allowed() && selection.isNotEmpty())
+            check(state.phoneCalendars.map { it.id }.containsAll(selection)) { "캘린더 목록을 먼저 읽으세요" }
+        }
+        phoneCalendar.configure(target.device, selection, enabled)
+        calendarAttempt = null
+        state = state.copy(phoneCalendarSelected = selection, phoneCalendarEnabled = enabled,
+            phoneCalendarStatus = if (enabled) "휴대폰 일정 동기화 대기" else "자동 동기화 중지 · 기존 안경 일정 유지")
+        changed()
+        if (enabled) pollPhoneCalendar()
+    }
+    fun retryPhoneCalendar() {
+        check(state.phoneCalendarEnabled && !state.busy)
+        calendarAttempt = null
+        pollPhoneCalendar()
+    }
+    private fun pollPhoneCalendar() {
+        val target = receiptTarget() ?: return
+        if (!state.phoneCalendarEnabled) return
+        if (!phoneCalendar.allowed()) {
+            phoneCalendar.observe(false)
+            calendarAttempt = null
+            if (state.phoneCalendarStatus != "휴대폰 일정 읽기 권한 필요") {
+                state = state.copy(phoneCalendarStatus = "휴대폰 일정 읽기 권한 필요"); changed()
+            }
+            return
+        }
+        phoneCalendar.observe(true)
+        if (!initialDeviceSyncFinished || state.busy || !weatherIdle()) return
+        val selection = state.phoneCalendarSelected
+        if (selection.isEmpty()) return
+        val zone = ZoneId.systemDefault()
+        val key = Triple(phoneCalendar.revision.get(), LocalDate.now(zone), zone)
+        if (calendarAttempt == key) return
+        calendarAttempt = key
+        val allowed = {
+            receiptTarget() == target && phoneCalendar.allowed() && phoneCalendar.enabled(target.device) &&
+                phoneCalendar.selected(target.device) == selection
+        }
+        state = state.copy(phoneCalendarStatus = "휴대폰 일정 동기화 중")
+        requests.withPermission(allowed) {
+            runWithResult({
+                phoneCalendar.synchronize(target.device, selection, key.second, zone,
+                    read = { events(0, target) },
+                    send = { body -> requireContentTarget(target); requests.request(22, 5, body, wait = false) },
+                    stillAllowed = allowed)
+            }) { result ->
+                if (receiptTarget() == target) {
+                    state = state.copy(phoneCalendarStatus = result.fold(
+                        { it.optString("message") }, { it.message ?: "일정 동기화 실패 · 다시 시도하세요" }),
+                        phoneCalendarManaged = phoneCalendar.managedIds(target.device))
+                    changed()
+                }
+            }
+        }
+    }
+
     fun receiptTarget(): ContentReceiptIdentity.Target? =
         address()?.let { ContentReceiptIdentity.Target(it, linkRevision) }
 
@@ -181,6 +262,8 @@ internal class CompanionContent(private val context: Context, private val reques
         }
     }
     fun disconnected() {
+        phoneCalendar.observe(false)
+        calendarAttempt = null
         synchronized(todoStateLock) {
             linkRevision++; state = CompanionContentState()
         }
@@ -468,6 +551,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val id = if (action == "add") generateSequence(System.currentTimeMillis()) { it + 1 }.first { id -> items.none { it.getLong("eventID") == id } }
             else args.getLong("event_id")
         val existing = items.firstOrNull { it.getLong("eventID") == id }
+        check(action == "add" || id !in phoneCalendar.managedIds(link.device)) { "휴대폰에서 연동한 일정은 원본 캘린더에서 수정하세요" }
         val target = if (action == "add") JSONObject().put("eventType", 0).put("eventID", id).put("status", 0).put("eventSource", 0).put("createTime", System.currentTimeMillis())
             else JSONObject(checkNotNull(existing) { "일정이 없습니다" }.toString())
         if (action == "delete") items.remove(existing) else {
@@ -812,7 +896,7 @@ internal class CompanionContent(private val context: Context, private val reques
             if (receiptTarget() == target && result.getOrNull() == true) changed()
         }
     }
-    fun close() { weatherWorker.shutdownNow(); http.dispatcher.cancelAll(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
+    fun close() { phoneCalendar.observe(false); weatherWorker.shutdownNow(); http.dispatcher.cancelAll(); http.dispatcher.executorService.shutdown(); http.connectionPool.evictAll() }
     private fun get(url: String): JSONObject = http.newCall(Request.Builder().url(url).build()).execute().use { response ->
         check(response.isSuccessful) { "날씨 요청 실패: HTTP ${response.code}" }; JSONObject(checkNotNull(response.body).string())
     }
