@@ -2759,13 +2759,13 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
     }
 }
 @OptIn(ExperimentalComposeUiApi::class)
-@Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit) {
+@Composable internal fun SystemStatusScreen(model: AppModel, phoneInput: String?, navigate: (Int)->Unit, open: (String)->Unit, connect: ()->Unit, directNexus: Boolean = false) {
     var filter by rememberSaveable { mutableStateOf("전체") }
     val listState = rememberLazyListState()
     var nexusExpanded by rememberSaveable { mutableStateOf(false) }
     val nexusScroll = rememberScrollState()
     val nexusScope = rememberCoroutineScope()
-    BackHandler(enabled = nexusExpanded) { nexusExpanded = false }
+    BackHandler(enabled = nexusExpanded && !directNexus) { nexusExpanded = false }
     fun selectFilter(value: String) {
         if (filter != value) {
             filter = value
@@ -2795,13 +2795,13 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
     // The expanded monitor is a separate scroll surface, not a multi-screen
     // lazy item nested among unrelated status rows. Preserve the status list
     // position on exit; keep the graph's own pan/zoom independent.
-    if (nexusExpanded) {
+    if (directNexus || nexusExpanded) {
         Column(Modifier.fillMaxSize()
             .semantics { testTagsAsResourceId = true }.testTag("nexus-status-scroll")
             .verticalScroll(nexusScroll).padding(16.dp)) {
             NexusMonitor(nexus, ::go,
                 returnToMonitor = { nexusScope.launch { nexusScroll.scrollTo(0) } },
-                expanded = true, changeExpanded = { nexusExpanded = it },
+                expanded = true, changeExpanded = { if (directNexus) open("system-status") else nexusExpanded = it },
                 readTimeline = { runCatching { NexusTimeline.read(model.diagnosticReport(false, false)) }.getOrNull() }) {
                 runCatching { DiagnosticIncidentJournal.readReport(model.diagnosticReport(false, false)) }.getOrNull()
             }

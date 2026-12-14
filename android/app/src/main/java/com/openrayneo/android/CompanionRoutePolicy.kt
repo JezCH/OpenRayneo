@@ -7,6 +7,7 @@ internal object CompanionRoutePolicy {
         "settings" to "설정",
         "feature-controls" to "자동 기능 관리",
         "system-status" to "시스템 현황",
+        "nexus" to "EDITH 넥서스",
         "app-update" to "앱 업데이트",
         "local-clock" to "타이머 및 스톱워치",
         "about-you" to "개인화 정보",

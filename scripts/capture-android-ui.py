@@ -886,12 +886,21 @@ def nexus_tap(root, token, size, direction=1):
     return tree()[1]
 
 def check_nexus(root, size, out, case):
-    entry = matching_nodes(root,"시스템 현황 열기")
-    assert entry, "global status entry missing"
-    tap_node(entry[0])
+    enter_tab("홈")
     try:
         _,root = tree()
-        root = nexus_tap(root,"nexus-expand",size)
+        entry,root = seek_exact_action(root,"넥서스",size)
+        tap_node(entry)
+        _,root = tree()
+        # One explicit home action must open the expanded monitor, not the status list.
+        _,root = nexus_seek(root,["nexus-tab-issues"],size)
+        adb("shell","input","keyevent","4")
+        time.sleep(.8)
+        _,root = tree()
+        assert find_tab(root,"홈") is not None, "Nexus system Back did not return to home"
+        entry,root = seek_exact_action(root,"넥서스",size)
+        tap_node(entry)
+        _,root = tree()
         root = nexus_tap(root,"nexus-tab-catalog",size)
         root = nexus_tap(root,"nexus-catalog-toggle",size)
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)

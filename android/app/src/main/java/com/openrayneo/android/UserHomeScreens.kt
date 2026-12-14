@@ -296,8 +296,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
         item(key = "core-launch-heading") {
-            Text("바로 사용", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("바로 사용", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).semantics { heading() })
+                ToolOutlinedButton(onClick = { open("nexus") }) { Text("넥서스") }
+            }
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->

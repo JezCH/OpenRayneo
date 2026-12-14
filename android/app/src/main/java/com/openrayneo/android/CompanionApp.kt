@@ -128,11 +128,11 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         ?: listOf("홈", "AI", "기억", "도구", "기기")[tab.coerceIn(0, 4)],
                     isDetail = route.isNotEmpty(), compact = compactFrame,
                     back = { backRoute() }, settings = { openRoute("settings") },
-                    status = if (route == "system-status") null else ({
+                    status = if (route == "system-status" || route == "nexus") null else ({
                         SystemStatusIndicator(model, phoneInput, compact = compactFrame) { openRoute("system-status") }
                     })
                 )
-                if (route != "system-status") SystemStatusStrip(model, phoneInput)
+                if (route != "system-status" && route != "nexus") SystemStatusStrip(model, phoneInput)
                 }
         },
         bottomBar = {
@@ -161,8 +161,9 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         },
                     )
                 "memory-library" -> ConversationScreen(model, actions, { openRoute(it) })
-                "system-status" -> SystemStatusScreen(model, phoneInput,
-                    { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true })
+                "system-status", "nexus" -> SystemStatusScreen(model, phoneInput,
+                    { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true },
+                    directNexus = route == "nexus")
                 "feature-controls" -> LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (model.recommendedPending) item { RecommendedSettingsCard(model) }
                     item { HomeFeatureDashboard(model, { tab = it; closeRoutes() }, { openRoute(it) }, { devices = true }) }
