@@ -22,11 +22,11 @@ internal object MemoryTimeScope {
     private val tildeRange = Regex("^($dateCue)[ \\t]*[~～〜∼][ \\t]*($dateCue)[ \\t]+(.+)$")
     private val fromToRange = Regex("^($dateCue)[ \\t]*부터[ \\t]*($dateCue)[ \\t]*까지[ \\t]+(.+)$")
     // A compact range must not silently become an unscoped lexical search.
-    private val leadingRange = Regex("^(?:$dateCue)[ \\t]*(?:[~～〜∼–—−-]|부터|까지|이후|이전|말고|(?:하고|와|과|랑)[ \\t]*(?:$dateCue))")
+    private val leadingRange = Regex("^(?:$dateCue)[ \\t]*(?:[,，.~～〜∼–—−-]|부터|까지|이후|이전|말고|(?:하고|와|과|랑)[ \\t]*(?:$dateCue))")
     // Unsupported relative date cues in leading position must fail closed instead of falling back to unscoped search.
     private val unsupportedLeadingCue = Regex(
-        "^(?:내일모레|내일|모레|글피|명일|익일|다음[ \\t]*(?:주말|주|달)|(?:이번|지난)[ \\t]*주말|내년|작년|재작년)" +
-            "(?:[ \\t]*(?:[~～〜∼–—−-]|부터|까지|이후|이전|말고)|(?:에는|에도|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+|$))"
+        "^(?:내일모레|내일|모레|글피|명일|익일|다음[ \\t]*(?:주말|주|달|해)|(?:이번|지난)[ \\t]*주말|지난[ \\t]*해|지난해|내년|작년|재작년)" +
+            "(?:[ \\t]*(?:[,，.~～〜∼–—−-]|부터|까지|이후|이전|말고)|(?:에는|에도|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+|$))"
     )
     // A second date cue, range, contrast, or quotation can change what the leading date means.
     private val ambiguous = Regex("오늘|어제|그제|그저께|내일|모레|지난[ \\t]*(주|달)|이번[ \\t]*(주|달)|다음[ \\t]*(주|달)|[0-9]+[ \\t]*(일|월|년|주)|"
