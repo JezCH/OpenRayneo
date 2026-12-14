@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Native macOS CI architecture (not a distribution build)"
+        type: choice
+        options: [macos-15-intel, macos-15]
+        default: macos-15-intel
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -36,11 +42,16 @@ jobs:
     # A failed classifier/checkout is not evidence of an irrelevant change.
     # Preserve the existing build check name and run on every uncertain scope.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.skip-mac != 'true') }}
-    runs-on: macos-15
+    # Standard public-repo runners; Intel is an independent queue alternative.
+    # Arm64 validation still requires the explicit Arm64 run; do not publish
+    # or infer Arm64 binary compatibility from an Intel compile.
+    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - name: Show Swift version
-        run: swift --version
+        run: |
+          uname -m
+          swift --version
       - name: Build app bundle
         run: |
           brew install opus
