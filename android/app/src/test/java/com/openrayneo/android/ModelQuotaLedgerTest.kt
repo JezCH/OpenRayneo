@@ -131,6 +131,31 @@ class ModelQuotaLedgerTest {
         admitted(a, "alpha-1")
     }
 
+    @Test fun aDailyRetryAfterExtendingPastMidnightSurvivesRestart() {
+        val reset = "calendar-day:America/Los_Angeles"
+        val sheet = sheet(model("alpha-1", 20, reset = reset) + ", " + model("beta-1", 500, reset = reset),
+            reset = reset)
+        val store = MemoryStore()
+        now = Instant.parse("2026-12-05T07:59:30Z").toEpochMilli()
+        val first = admission(sheet, store)
+        assertEquals("cooling-down", first.noteFailure(route(first, "alpha-1"), 429, 120, "requests per day"))
+        assertEquals(120_000L, first.quota("examplefree", "alpha-1")!!.coolingRemainingMillis)
+        now += 30_000
+        val restarted = admission(sheet, store)
+        assertEquals(90_000L, restarted.quota("examplefree", "alpha-1")!!.coolingRemainingMillis)
+        assertEquals("cooling-down", refusal(restarted, "alpha-1"))
+        admitted(restarted, "beta-1")
+        now += 90_000
+        admitted(restarted, "alpha-1")
+    }
+
+    @Test fun aCalendarRetryAfterIsBoundedByTheExistingSafetyCap() {
+        val a = twoModels(reset = "calendar-day:America/Los_Angeles")
+        now = Instant.parse("2026-12-05T07:59:30Z").toEpochMilli()
+        assertEquals("cooling-down", a.noteFailure(route(a, "alpha-1"), 429, 604_800, "requests per day"))
+        assertEquals(93_600_000L, a.quota("examplefree", "alpha-1")!!.coolingRemainingMillis)
+    }
+
     @Test fun aMinuteWindowIsReadFromTheProvidersOwnWords() {
         val a = twoModels()
         val body = """{"error":{"message":"Rate limit reached for model `openai/gpt-oss-120b` in organization
