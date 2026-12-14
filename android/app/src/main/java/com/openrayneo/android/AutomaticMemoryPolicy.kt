@@ -17,6 +17,11 @@ internal object AutomaticMemoryPolicy {
     private val particles = listOf("에서는", "에게서", "으로는", "에서", "에게", "으로", "까지", "부터", "은", "는", "이", "가", "을", "를", "의", "에", "도", "와", "과", "로")
     private val tokenPattern = Regex("[가-힣A-Za-z0-9]{2,32}")
     private val whitespace = Regex("\\s+")
+    // A context-dependent command is not a topic to look up in recorded speech.
+    // Match the entire utterance; named topics and explicit manual searches keep their behavior.
+    private val continuationOnly = Regex(
+        """^(?:(?:그래|좋아|응|네)[, \t]+)?(?:(?:더|이어서|계속|다음[ \t]+단계)[ \t]+)?(?:(?:조사|개발|작업|진행|저장|적용)(?:하고|해서)[, \t]+)*(?:해(?:[ \t]*(?:줘|주세요))?|(?:조사|개발|작업|진행|저장|적용|계속)[ \t]*해(?:[ \t]*(?:줘|주세요))?)[ \t.!?]*$"""
+    )
     private fun normalize(text: String) = KoreanLanguage.normalize(text).trim().lowercase(Locale.ROOT)
     private fun stem(term: String): String {
         if (!term.all { it in '가'..'힣' }) return term
@@ -125,6 +130,7 @@ internal object AutomaticMemoryPolicy {
     fun related(query: String, limit: Int, records: Sequence<MemoryReferencePolicy.Source>,
                 automatic: Boolean = false, linkedRecords: Boolean = false): MemoryReferencePolicy.Result {
         require(limit in 1..MemoryReferencePolicy.MAX_RESULTS && !(automatic && linkedRecords))
+        if (automatic && continuationOnly.matches(query.trim())) return MemoryReferencePolicy.Result(emptyList(), false)
         val latest = MemoryRecencyPolicy.topic(query)
         val searchQuery = latest ?: query
         val phrase = normalize(searchQuery).replace(whitespace, " ")
