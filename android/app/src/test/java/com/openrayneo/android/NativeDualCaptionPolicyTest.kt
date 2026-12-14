@@ -314,4 +314,53 @@ class NativeDualCaptionPolicyTest {
         val explicit = NativeSubtitleStart("sid", "bilingual", "en-US", "ko-KR", "ahead")
         assertEquals(explicit, explicit.withPhoneLanguage(config(true), available))
     }
+
+    @Test fun nativeSyncGuardRejectsCallbackAfterPauseResumeOnSameSidAndGeneration() {
+        assertTrue(shouldCommitNativeSync(
+            ownerGeneration = 3, currentGeneration = 3,
+            requestSid = "same-sid", currentSid = "same-sid",
+            nativePaused = false,
+            requestPauseEpoch = 0, currentPauseEpoch = 0,
+            closingNativePage = false
+        ))
+        // Pause increments pauseEpoch; resume clears nativePaused on the same SID and generation,
+        // yet the pre-pause sync callback must still be rejected.
+        assertFalse(shouldCommitNativeSync(
+            ownerGeneration = 3, currentGeneration = 3,
+            requestSid = "same-sid", currentSid = "same-sid",
+            nativePaused = false,
+            requestPauseEpoch = 0, currentPauseEpoch = 1,
+            closingNativePage = false
+        ))
+        assertFalse(shouldCommitNativeSync(
+            ownerGeneration = 3, currentGeneration = 3,
+            requestSid = "same-sid", currentSid = "same-sid",
+            nativePaused = true,
+            requestPauseEpoch = 0, currentPauseEpoch = 0,
+            closingNativePage = false
+        ))
+        assertFalse(shouldCommitNativeSync(
+            ownerGeneration = 3, currentGeneration = 4,
+            requestSid = "same-sid", currentSid = "same-sid",
+            nativePaused = false,
+            requestPauseEpoch = 0, currentPauseEpoch = 0,
+            closingNativePage = false
+        ))
+    }
+
+    @Test fun channelModeWatchdogsDetectStallIndependently() {
+        val primary = LocalAsrProgressWatchdog(openedAt = 0L)
+        val secondary = LocalAsrProgressWatchdog(openedAt = 0L)
+        primary.admit(160, 100L)
+        secondary.admit(160, 100L)
+        assertNull(primary.check(1_000L, AsrWorkTiming(initialized = true, processedSamples = 160L)))
+        assertNull(secondary.check(1_000L, AsrWorkTiming(initialized = true, processedSamples = 0L)))
+        primary.admit(160, 15_000L)
+        secondary.admit(160, 15_000L)
+        assertNull(primary.check(22_000L, AsrWorkTiming(initialized = true, processedSamples = 320L)))
+        assertEquals(
+            LocalAsrProgressWatchdog.Fault.PROCESSING,
+            secondary.check(22_000L, AsrWorkTiming(initialized = true, processedSamples = 0L))
+        )
+    }
 }

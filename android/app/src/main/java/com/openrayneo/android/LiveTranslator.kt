@@ -191,6 +191,7 @@ internal class LiveTranslator(
     private var inputGapRound: SpeechRound? = null
     // Guarded by the same monitor as PCM admission and round retirement.
     private var captionProgress: LocalAsrProgressWatchdog? = null
+    private var secondaryCaptionProgress: LocalAsrProgressWatchdog? = null
     private var resampler = ConversationAudio()
     @Volatile private var nativeChannelInput: NativeCaptionInput? = null
     private var secondaryASR: SpeechRound? = null
@@ -202,6 +203,7 @@ internal class LiveTranslator(
     private var nativeDisplaySegment: NativeCaptionSegment? = null
     private fun retireNativeLanes() {
         secondaryASR?.cancel(); secondaryASR = null
+        secondaryCaptionProgress = null
         nativeChannelInput?.reset()
         nativeSegments.retireRound()
         nativeSpeakerLabels.clear()
@@ -475,8 +477,11 @@ internal class LiveTranslator(
             val round = asr ?: return
             if (inputGapRound === round) return // an admitted input-gap error already owns recovery
             val progress = captionProgress ?: return
-            val timing = round.timing() ?: return
-            progress.check(now, timing)
+            val primaryFault = round.timing()?.let { progress.check(now, it) }
+            val secondaryFault = if (primaryFault == null)
+                secondaryASR?.timing()?.let { secondaryCaptionProgress?.check(now, it) }
+            else null
+            primaryFault ?: secondaryFault
         } ?: return
         // A blocked JNI owner cannot be interrupted safely. Do not queue
         // repeated new rounds behind it; end this explicit capture visibly.
@@ -598,14 +603,21 @@ internal class LiveTranslator(
                         { main.post { asrEnded(token, epoch, null) } },
                         { text -> main.post { if (epoch == roundEpoch) interim(token, text, lane = 2) } })
                     secondaryASR = second
+                    secondaryCaptionProgress = if (captionProgress != null)
+                        LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null
                     second.start()
                 }
                 val second = secondaryASR
                 check(primary.canAcceptAudio() && (second == null || second.canAcceptAudio())) {
                     "채널별 인식 대기열이 가득 찼습니다"
                 }
+                val now = android.os.SystemClock.elapsedRealtime()
                 primary.append(lanes[0])
-                if (lanes.size == 2) checkNotNull(second).append(lanes[1])
+                captionProgress?.admit(lanes[0].size, now)
+                if (lanes.size == 2) {
+                    checkNotNull(second).append(lanes[1])
+                    secondaryCaptionProgress?.admit(lanes[1].size, now)
+                }
             } catch (error: Exception) {
                 nativeChannelFaultPosted = true
                 main.post { asrEnded(token, epoch, error.message ?: "채널별 음성 입력 실패") }
