@@ -183,4 +183,31 @@ class ExternalHudTextTest {
     }
     @Test(expected = IllegalArgumentException::class)
     fun oversizedInputRejected() { ExternalHudText.pages("가".repeat(4001)) }
+
+    @org.junit.Test fun readerPagesSupportLongManuscriptsWithoutDiscardingCharacters() {
+        val body = "가".repeat(9001) + "끝"
+        val pages = ExternalHudText.readerPages(body)
+        org.junit.Assert.assertEquals(body, pages.joinToString(""))
+        org.junit.Assert.assertTrue(pages.all(ExternalHudText::validPage))
+        org.junit.Assert.assertEquals(ExternalHudText.pages("한 문장입니다."), ExternalHudText.readerPages("한 문장입니다."))
+        org.junit.Assert.assertTrue(runCatching { ExternalHudText.readerPages("가".repeat(33334)) }.isFailure)
+        org.junit.Assert.assertTrue(runCatching { ExternalHudText.readerPages("\uD800") }.isFailure)
+    }
+
+    @org.junit.Test fun readerPageChunkBoundariesPreserveInternalSeparators() {
+        val cases = listOf(
+            "가".repeat(3999) + " " + "나",
+            "가".repeat(4000) + " " + "나",
+            "가".repeat(3999) + "\n" + "나",
+            "  " + "가".repeat(4000) + "\r\n" + "나  ",
+            "가".repeat(3999) + "🙂 나"
+        )
+        for (body in cases) {
+            val expected = body.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+            val pages = ExternalHudText.readerPages(body)
+            org.junit.Assert.assertEquals(expected, pages.joinToString(""))
+            org.junit.Assert.assertTrue(pages.all(ExternalHudText::validPage))
+        }
+        org.junit.Assert.assertEquals(2, ExternalHudText.READER_VERSION)
+    }
 }

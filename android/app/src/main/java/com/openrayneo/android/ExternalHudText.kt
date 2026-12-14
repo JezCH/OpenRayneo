@@ -7,9 +7,14 @@ internal object ExternalHudText {
     const val PAGE_LENGTH = 100
     private val graphemes = Regex("\\X")
 
+    private fun normalize(input: String) = input.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+
     fun pages(input: String): List<String> {
         require(input.length <= MAX_INPUT)
-        val clean = input.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
+        return paginate(normalize(input))
+    }
+
+    private fun paginate(clean: String): List<String> {
         if (clean.isBlank()) return emptyList()
         // Preserve extended grapheme clusters, including decomposed Hangul and emoji.
         val boundaries = graphemes.findAll(clean).map { it.range.last + 1 }.toList()
@@ -46,6 +51,33 @@ internal object ExternalHudText {
         }
         return result
     }
+    // Saved manuscripts use the same HUD page policy in bounded, grapheme-safe chunks.
+    // Version 2 normalizes the entire manuscript once; prior page indices must not be reused.
+    const val READER_VERSION = 2
+    const val READER_MAX_BYTES = 100_000
+    fun readerPages(input: String): List<String> {
+        require(input.indices.none { i ->
+            input[i].isHighSurrogate() && (i == input.lastIndex || !input[i + 1].isLowSurrogate()) ||
+                input[i].isLowSurrogate() && (i == 0 || !input[i - 1].isHighSurrogate())
+        }) { "잘못된 유니코드 문자가 있습니다." }
+        require(input.length <= READER_MAX_BYTES && input.toByteArray(Charsets.UTF_8).size <= READER_MAX_BYTES) { "읽기 원고는 UTF-8 100,000바이트 이하만 지원합니다." }
+        val clean = normalize(input)
+        val result = mutableListOf<String>()
+        var start = 0
+        var end = 0
+        for (match in graphemes.findAll(clean)) {
+            val next = match.range.last + 1
+            require(next - match.range.first <= MAX_INPUT) { "지원하지 않는 긴 문자 조합입니다." }
+            if (next - start > MAX_INPUT) {
+                result.addAll(paginate(clean.substring(start, end)))
+                start = end
+            }
+            end = next
+        }
+        if (end > start) result.addAll(paginate(clean.substring(start, end)))
+        return result
+    }
+
     fun validPage(text: String): Boolean = text.isNotBlank() && text.length <= PAGE_LENGTH && text.none { it.isISOControl() }
 }
 
