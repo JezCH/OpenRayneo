@@ -211,16 +211,17 @@ internal class RemoteMcpWorkspace(private val main: Handler, private val changed
     fun proposal(toolName: String, arguments: JSONObject): JSONObject = active().proposal(toolName, arguments)
     fun refreshCatalog(expectedId: String) = active().refreshCatalog(expectedId)
     fun rememberTask(id: String) { taskId = id }
-    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit) {
+    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit,
+                watchCheckpoint: ((JSONObject) -> Boolean)? = null) {
         val id = args.getString("connection_id")
         val candidates = if (args.has("grant_id")) grantedOwners(args) else listOfNotNull(selectedOwner)
         val owner = candidates.singleOrNull { it.owns(id) } ?: error("승인된 MCP 연결이 종료되었거나 변경되었습니다.")
-        owner.execute(args, allowed) { result ->
+        owner.execute(args, allowed, { result ->
             finish(result.map { value ->
                 if (args.has("server_number")) value.put("server_number", args.getInt("server_number"))
                 else value
             })
-        }
+        }, watchCheckpoint)
     }
     fun cancel(requestId: String) { slots.toList().forEach { it.connection.cancel(requestId) } }
     fun disconnect(expectedId: String) {
@@ -377,7 +378,8 @@ private class RemoteMcpConnection(private val main: Handler, private val changed
             .apply { if (state.webhook) put("transport", "webhook-post") }
             .put("request_id", "remote-mcp:" + UUID.randomUUID())
     }
-    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit) {
+    fun execute(args: JSONObject, allowed: () -> Boolean, finish: (Result<JSONObject>) -> Unit,
+                watchCheckpoint: ((JSONObject) -> Boolean)? = null) {
         val owner = checkNotNull(client) { "MCP 연결 종료 · 실행하지 않음" }
         val id = args.getString("connection_id")
         check(allowed() && owns(id) && args.getString("endpoint") == state.endpoint && !state.busy) { "MCP 연결 또는 승인 변경 · 실행하지 않음" }
@@ -395,12 +397,27 @@ private class RemoteMcpConnection(private val main: Handler, private val changed
             val result = runCatching {
                 check(allowed() && owns(id) && client === owner &&
                     (!args.has("grant_id") || ownsGrantedTool(args)))
-                val response = owner.call(tool, arguments)
-                require(response.optJSONArray("content") != null || response.optJSONObject("structuredContent") != null) { "MCP 결과 형식 미확인" }
-                require(!response.has("isError") || response.opt("isError") is Boolean) { "MCP 오류 상태 형식 미확인" }
-                // Remote claims are data, never trusted verification flags at the receipt root.
-                JSONObject().put("remoteResponse", response).put("remoteToolError", response.optBoolean("isError"))
-                    .put("readBack", false)
+                fun wrap(response: JSONObject): JSONObject {
+                    require(response.optJSONArray("content") != null || response.optJSONObject("structuredContent") != null) { "MCP 결과 형식 미확인" }
+                    require(!response.has("isError") || response.opt("isError") is Boolean) { "MCP 오류 상태 형식 미확인" }
+                    // Remote claims are data, never trusted verification flags at the receipt root.
+                    return JSONObject().put("remoteResponse", response).put("remoteToolError", response.optBoolean("isError"))
+                        .put("readBack", false)
+                }
+                val current = { allowed() && owns(id) && client === owner && (!args.has("grant_id") || ownsGrantedTool(args)) }
+                var savedCount = 0
+                val response = owner.call(tool, arguments, watchAllowed = current, watchCheckpoint = { observed ->
+                    check(current()) { "피클 추적이 종료되었습니다." }
+                    check(watchCheckpoint?.invoke(wrap(observed)) == true) { "피클 관측 저장 실패 · 추적 중단" }
+                    val count = ++savedCount
+                    main.post {
+                        if (client === owner && runningTask == requestId && current()) {
+                            state = state.copy(status = "피클 추적 중 · 관측 $count/${PickleBridgeProtocol.WATCH_LIMIT}회 저장")
+                            changed()
+                        }
+                    }
+                })
+                wrap(response)
             }
             main.post {
                 if (client !== owner || runningTask != requestId) return@post

@@ -122,6 +122,12 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         require(language in setOf("en", "ja", "zh"))
         return enqueue(id, language, MediaTranslationRoute.steps(language), text, callback, mediaBurst = true)
     }
+    /** Segmented HUD owns each accepted final. Reject overload explicitly
+     * rather than silently evicting an already admitted utterance. */
+    fun submitSegmentBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
+        enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback,
+            retainAccepted = true)
+
     fun submitBilingual(id: String, fromKorean: Boolean, text: String, callback: (Result<String>) -> Unit): Boolean =
         enqueue(id, MediaTranslationRoute.BILINGUAL, listOf(if (fromKorean) "ko-en" else "en-ko"), text, callback)
     /** The current session survives a native microphone pause/restart.
@@ -155,7 +161,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
 
     private fun enqueue(id: String, language: String, steps: List<String>, text: String, callback: (Result<String>) -> Unit,
-                        mediaBurst: Boolean = false): Boolean {
+                        mediaBurst: Boolean = false, retainAccepted: Boolean = false): Boolean {
         if (closed || activeSession != id || !state.readyFor(language) || !validInput(text)) return false
         val job = Job(id, steps, text, callback, mediaBurst = mediaBurst)
         var skipped = 0
@@ -163,7 +169,8 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         synchronized(lock) {
             // A not-yet-started draft is disposable. No artificial waiting or batching delay.
             if (pending.peekFirst()?.draft == true) pending.removeFirst()
-            val limit = if (mediaBurst) 2 else 1
+            val limit = if (retainAccepted) 4 else if (mediaBurst) 2 else 1
+            if (retainAccepted && pending.size >= limit) return false
             while (pending.size >= limit) {
                 if (!pending.removeFirst().draft) skipped++
             }

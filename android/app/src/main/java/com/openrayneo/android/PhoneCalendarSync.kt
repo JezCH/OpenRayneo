@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import android.Manifest
+import android.content.ContentUris
+import android.content.Context
+import android.content.pm.PackageManager
+import android.database.ContentObserver
+import android.os.Handler
+import android.os.Looper
+import android.provider.CalendarContract
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
+import java.util.concurrent.atomic.AtomicLong
+
+/** Explicitly selected system calendars; phone data never leaves the local glasses link. */
+internal class PhoneCalendarSync(private val context: Context) {
+    data class Source(val id: Long, val label: String, val account: String)
+    private data class Occurrence(val key: String, val title: String, val start: Long, val end: Long)
+    private data class Owned(val key: String, val id: Long, val signatures: Set<String>)
+
+    private val prefs = context.getSharedPreferences("phone-calendar-sync", Context.MODE_PRIVATE)
+    val revision = AtomicLong()
+    private var observing = false
+    private val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        override fun onChange(selfChange: Boolean) { revision.incrementAndGet() }
+    }
+    fun allowed() = context.checkSelfPermission(Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED
+    fun selected(device: String): Set<Long> =
+        prefs.getStringSet("selected:$device", emptySet()).orEmpty().map { it.toLong() }.toSet()
+    fun enabled(device: String) = prefs.getBoolean("enabled:$device", false)
+    fun configure(device: String, selected: Set<Long>, enabled: Boolean) {
+        require(!enabled || allowed() && selected.isNotEmpty())
+        check(prefs.edit().putStringSet("selected:$device", selected.map { it.toString() }.toSet())
+            .putBoolean("enabled:$device", enabled).commit()) { "일정 동기화 설정 저장 실패" }
+        revision.incrementAndGet()
+        observe(enabled)
+    }
+    fun observe(enable: Boolean) {
+        val wanted = enable && allowed()
+        if (wanted == observing) return
+        if (wanted) {
+            context.contentResolver.registerContentObserver(CalendarContract.CONTENT_URI, true, observer)
+            observing = true
+            revision.incrementAndGet()
+        } else {
+            context.contentResolver.unregisterContentObserver(observer)
+            observing = false
+        }
+    }
+    fun sources(): List<Source> {
+        check(allowed()) { "휴대폰 일정 읽기 권한이 필요합니다" }
+        // Use the platform provider, not an account-specific API or cloud token.
+        val projection = arrayOf("_id", CalendarContract.Calendars.CALENDAR_DISPLAY_NAME, CalendarContract.Calendars.ACCOUNT_NAME)
+        return checkNotNull(context.contentResolver.query(CalendarContract.Calendars.CONTENT_URI,
+            projection, null, null, null)) { "휴대폰 캘린더 목록을 읽지 못했습니다" }.use { rows ->
+            buildList {
+                while (rows.moveToNext()) add(Source(rows.getLong(0), rows.getString(1).orEmpty().ifBlank { "캘린더" },
+                    rows.getString(2).orEmpty()))
+            }
+        }
+    }
+
+    private fun occurrences(selection: Set<Long>, day: LocalDate, zone: ZoneId): List<Occurrence> {
+        check(allowed() && selection.isNotEmpty()) { "읽기 권한과 동기화할 캘린더가 필요합니다" }
+        check(sources().map { it.id }.containsAll(selection)) { "선택한 캘린더를 다시 확인하세요 · 기존 안경 일정 유지" }
+        val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = day.plusDays(7).atStartOfDay(zone).toInstant().toEpochMilli()
+        // All-day provider instances are UTC dates, not instants at local midnight.
+        // Widen the query, convert their dates, then clip the local seven-day window.
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().apply {
+            ContentUris.appendId(this, start - 86_400_000L)
+            ContentUris.appendId(this, end + 86_400_000L)
+        }.build()
+        val projection = arrayOf(CalendarContract.Instances.EVENT_ID, CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END, CalendarContract.Events.TITLE, CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.CALENDAR_ID, CalendarContract.Events.STATUS)
+        val ids = selection.sorted()
+        val where = CalendarContract.Events.CALENDAR_ID + " IN (" + ids.joinToString(",") { "?" } + ")"
+        val rows = checkNotNull(context.contentResolver.query(uri, projection, where,
+            ids.map { it.toString() }.toTypedArray(), CalendarContract.Instances.BEGIN + " ASC")) {
+            "휴대폰 일정 조회 실패 · 기존 안경 일정 유지"
+        }
+        return rows.use {
+            buildList {
+                while (it.moveToNext()) {
+                    if (it.getInt(6) == CalendarContract.Events.STATUS_CANCELED) continue
+                    val originalStart = it.getLong(1)
+                    val originalEnd = it.getLong(2)
+                    val allDay = it.getInt(4) != 0
+                    fun local(millis: Long): Long = if (allDay)
+                        Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                            .atStartOfDay(zone).toInstant().toEpochMilli() else millis
+                    val from = local(originalStart)
+                    val to = local(originalEnd)
+                    if (to <= from || from >= end || to <= start) continue
+                    add(Occurrence("${it.getLong(5)}:${it.getLong(0)}:$originalStart",
+                        it.getString(3).orEmpty().ifBlank { "제목 없는 일정" }, from / 1000, to / 1000))
+                }
+            }.distinctBy { it.key }.sortedWith(compareBy({ it.start }, { it.key }))
+        }
+    }
+    private fun ledger(device: String): List<Owned> =
+        JSONArray(prefs.getString("ledger:$device", "[]")).objects().map { row ->
+            val hashes = row.getJSONArray("signatures")
+            Owned(row.getString("key"), row.getLong("id"), (0 until hashes.length()).map { hashes.getString(it) }.toSet())
+        }
+    fun managedIds(device: String): Set<Long> = ledger(device).map { it.id }.toSet()
+    private fun save(device: String, rows: List<Owned>) {
+        val value = JSONArray(rows.map { JSONObject().put("key", it.key).put("id", it.id)
+            .put("signatures", JSONArray(it.signatures.toList())) })
+        check(prefs.edit().putString("ledger:$device", value.toString()).commit()) { "일정 동기화 장부 저장 실패" }
+    }
+    private fun values(row: JSONObject): List<Any> =
+        listOf(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+    private fun signature(row: JSONObject): String? {
+        val created = row.optLong("createTime", -1).takeIf { it > 0 } ?: return null
+        val normalized = if (created > 100_000_000_000L) created / 1000 else created
+        val data = JSONArray(listOf(row.getLong("eventID"), normalized) + values(row)).toString()
+        return MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    }
+    private fun owns(entry: Owned, row: JSONObject): Boolean =
+        row.optLong("eventID", -1) == entry.id && signature(row) in entry.signatures
+
+    /** Read first. Reconcile only demonstrably owned rows; never claim pre-existing matching rows.
+     * Before sending, retain both old/new fingerprints so an uncertain write is reconciled by
+     * the next explicit sync or provider change/reconnection, not blindly replayed. */
+    fun synchronize(device: String, selection: Set<Long>, day: LocalDate, zone: ZoneId,
+                    read: () -> List<JSONObject>, send: (JSONObject) -> Unit,
+                    stillAllowed: () -> Boolean): JSONObject {
+        check(stillAllowed())
+        val wanted = occurrences(selection, day, zone)
+        check(stillAllowed())
+        val actual = read()
+        val old = ledger(device)
+        val recognized = old.mapNotNull { e -> actual.firstOrNull { owns(e, it) }?.let { e to it } }
+        val ownIds = recognized.map { it.first.id }.toSet()
+        val foreign = actual.filter { it.getLong("eventID") !in ownIds }
+        val outgoing = foreign.toMutableList()
+        val used = actual.map { it.getLong("eventID") }.toMutableSet()
+        val next = mutableListOf<Owned>()
+        var id = System.currentTimeMillis()
+        val now = id
+        for (item in wanted) {
+            val fields = listOf(item.title, item.start, item.end)
+            if (outgoing.any { values(it) == fields }) continue
+            val prior = recognized.firstOrNull { it.first.key == item.key }
+            val row = if (prior != null && values(prior.second) == fields &&
+                prior.second.optInt("localTimeOffset") == zone.rules.getOffset(Instant.ofEpochSecond(item.start)).totalSeconds &&
+                prior.second.optBoolean("isTomorrowSchedule") == (Instant.ofEpochSecond(item.start).atZone(zone).toLocalDate() == day.plusDays(1)))
+                prior.second
+            else {
+                val nextId = prior?.first?.id ?: run {
+                    while (id in used) id++
+                    id.also { used.add(it); id++ }
+                }
+                JSONObject().put("eventType", 0).put("eventID", nextId).put("status", 0).put("eventSource", 0)
+                    .put("createTime", prior?.second?.getLong("createTime") ?: now)
+                    .put("title", item.title).put("startTime", item.start).put("endTime", item.end)
+                    .put("localTimeOffset", zone.rules.getOffset(Instant.ofEpochSecond(item.start)).totalSeconds)
+                    .put("isTomorrowSchedule", Instant.ofEpochSecond(item.start).atZone(zone).toLocalDate() == day.plusDays(1))
+                    .put("lastModifiedTime", now)
+            }
+            outgoing.add(row)
+            next.add(Owned(item.key, row.getLong("eventID"), setOf(checkNotNull(signature(row)))))
+        }
+        val body = JSONObject().put("scheduleTotal", outgoing.size).put("isLastBatch", true)
+            .put("eventList", JSONArray(outgoing))
+        check(body.toString().toByteArray(Charsets.UTF_8).size <= 65_000) {
+            "안경 일정 전송 한도 초과 · 동기화할 캘린더를 줄이세요"
+        }
+        check(stillAllowed())
+        if (actual.map { it.toString() }.toSet() == outgoing.map { it.toString() }.toSet()) {
+            save(device, next)
+            return JSONObject().put("readBack", true).put("message", "휴대폰 일정 ${wanted.size}건 확인 · 기존 안경 일정 유지")
+        }
+        val pending = (recognized.map { it.first } + next).groupBy { it.id }.values.map { entries ->
+            entries.last().copy(signatures = entries.flatMap { it.signatures }.toSet())
+        }
+        save(device, pending)
+        check(stillAllowed())
+        send(body)
+        val observed = read()
+        check(stillAllowed())
+        val confirmed = observed.size == outgoing.size && outgoing.all { expected ->
+            observed.any { actualRow -> actualRow.getLong("eventID") == expected.getLong("eventID") &&
+                values(actualRow) == values(expected) &&
+                (next.none { it.id == expected.getLong("eventID") } ||
+                    signature(actualRow) == signature(expected)) }
+        }
+        if (confirmed) save(device, next)
+        return JSONObject().put("readBack", confirmed).put("message", if (confirmed)
+            "휴대폰 일정 ${wanted.size}건 동기화 · 안경 목록 재조회 확인" else
+            "일정 전송 결과 미확인 · 다시 동기화하기 전 안경 목록을 확인하세요")
+    }
+}

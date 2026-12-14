@@ -349,7 +349,41 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private var externalHudTransferSequence = 0L
     var todoHudTransfer by mutableStateOf(ExternalHudTransfer())
         private set
-    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy
+    var readerHudTransfer by mutableStateOf(ExternalHudTransfer())
+        private set
+    private var readerHudDocument by mutableStateOf<String?>(null)
+    private var readerHudBody by mutableStateOf<String?>(null)
+    fun readerHudMatches(id: String?, body: String, page: Int) =
+        readerHudDocument == id && readerHudBody == body && readerHudTransfer.page == page
+    val reviewedHudBusy: Boolean get() = externalHudTransfer.busy || todoHudTransfer.busy || readerHudTransfer.busy
+
+    fun sendReaderHudPage(id: String, expectedText: String, page: Int) = attempt {
+        check(!reviewedHudBusy) { "현재 HUD 전송 결과를 먼저 기다리세요." }
+        val current = service()
+        val device = checkNotNull(current.authenticatedNavigationDevice) { "안경 연결을 확인하세요." }
+        val library = current.teleprompter
+        val document = checkNotNull(library.state.documents.firstOrNull { it.optString("did") == id })
+        check(document.getString("text") == expectedText) { "원고가 변경되었습니다. 다시 선택하세요." }
+        val pages = ExternalHudText.readerPages(expectedText)
+        check(TeleprompterLibrary.readerPage(document, pages.size) == page) { "현재 읽기 페이지를 다시 확인하세요." }
+        val body = checkNotNull(pages.getOrNull(page))
+        current.checkExternalHudReady()
+        readerHudDocument = id
+        readerHudBody = expectedText
+        readerHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
+        try {
+            current.sendExternalHudText(body) { result ->
+                val same = runCatching {
+                    service() === current && current.authenticatedNavigationDevice == device &&
+                        library.state.documents.any { it.optString("did") == id && it.optString("text") == expectedText }
+                }.getOrDefault(false)
+                readerHudTransfer = readerHudTransfer.complete(result.isSuccess && same)
+            }
+        } catch (failure: Exception) {
+            readerHudTransfer = readerHudTransfer.complete(false)
+            throw failure
+        }
+    }
 
     var todoHudDisplay by mutableStateOf(TodoHudPages.Display(
         mode = runCatching { TodoHudPages.Mode.valueOf(preferences.getString("todoHudMode", "PAGED").orEmpty()) }
@@ -1110,13 +1144,14 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         check(expectedAiSettings == null || AiModelSelection.settingsSnapshot(old) == expectedAiSettings) { "AI 설정이 변경되었습니다. 다시 확인하세요." }
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)
+        listOf("nativeSeparateChannels", "nativeMultiClassic").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         if (values.keys.any { it in setOf("wakePhrases", "wakeSeconds", "wakeFollowSeconds") }) {
             KoreanWakeOptions.parse(updated.optString("wakePhrases", KoreanWakeOptions.DEFAULT_PHRASES),
                 updated.optString("wakeSeconds", "120").toIntOrNull() ?: 0,
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions", NativeLiveRewind.CONSENT_KEY).forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values[ReplyCoachPolicy.SCENE_KEY]?.let { require(ReplyCoachPolicy.Scene.entries.any { scene -> scene.id == it }) { "대화 상황을 선택하세요." } }
         values[ReplyCoachPolicy.COUNT_KEY]?.let { require(it in setOf("2", "3")) { "응답 초안 수를 선택하세요." } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
@@ -1173,6 +1208,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
+        if (listOf(NativeLiveRewind.CONSENT_KEY, "asrEngine", "asrLanguage")
+                .any { old.optString(it) != committed.optString(it) }) bridge?.cancelNativeLiveRewind()
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
         if (mobileChanged) {
@@ -1222,7 +1259,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     companion object {
         val configurationKeys = listOf("modelUrl", "modelName", "modelKey", "mobileAgentBackend", "localAgentPort", "codexUrl", "codexCwd", "codexToken",
-            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel",
+            "asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, "asrKey", "asrUrl", "asrModel", "asrLanguage", "geminiKey", "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "wakePhrases", "wakeSeconds", "wakeFollowSeconds", "ambientWakeEnabled", "ambientWakeContext", "offlineTranslationUrl", "offlineTranslationModel", "offlineTranslationKey", "decisionKey", "decisionUrl", "decisionModel", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel",
             "speakerThreshold", "voiceRoutingPrompt", "memoryPrompt", "memoryAutoSummary", "answerClearSeconds", "answerMaxChars", "saveMeetingAudio", "audioRetention", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
     }
 
