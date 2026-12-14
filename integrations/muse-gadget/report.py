@@ -36,12 +36,16 @@ async def read_report(session, session_id, header_type):
             header_type('Accept-Encoding', 'identity')], max_buffer_bytes=65536) as stream:
         if stream.status == 404:
             return 200, dict(result, state='report_not_found')
-        if stream.status not in (200, 206):
+        if stream.status not in (200, 206, 416):
             return 502, dict(result, state='report_unavailable')
         headers = {}
         for header in stream.headers:
             headers.setdefault(header.key.lower(), []).append(header.value)
         if headers.get('content-encoding', ['identity']) != ['identity']:
+            return 502, dict(result, state='report_unavailable')
+        if stream.status == 416:
+            if headers.get('content-range') == ['bytes */0']:
+                return 200, dict(result, state='report_empty')
             return 502, dict(result, state='report_unavailable')
         total = None
         if stream.status == 206:
@@ -68,6 +72,10 @@ async def read_report(session, session_id, header_type):
             return 502, dict(result, state='report_unavailable')
         if any(c not in '\n\r\t' and (ord(c) < 32 or 127 <= ord(c) <= 159) for c in text):
             return 502, dict(result, state='report_unavailable')
+        # A file may exist before Muse has written the report. Only classify a
+        # fully observed blank file as empty; a bounded blank prefix is not proof.
+        if len(raw) == total and not text.strip():
+            return 200, dict(result, state='report_empty')
         return 200, dict(result, state='report_preview_observed', preview=text[:MAX_CHARS],
                          preview_truncated=len(raw) < total or len(text) > MAX_CHARS,
                          bytes_read=len(raw), reported_total_bytes=total)

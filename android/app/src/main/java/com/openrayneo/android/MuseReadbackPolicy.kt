@@ -41,11 +41,11 @@ internal object MuseReadbackPolicy {
     fun acceptsRepeat(route: Route, status: Int?, state: String, session: String, effectVerified: Any?,
                       approvedTicket: String, originalConnection: String, currentConnection: String): Boolean {
         val expectedState = when (route.tool) {
-            "muse_history" -> "history_unconfirmed"
-            "muse_report" -> "report_not_found"
+            "muse_history" -> state == "history_unconfirmed"
+            "muse_report" -> state == "report_not_found" || state == "report_empty"
             else -> return false
         }
-        return status == 200 && state == expectedState && effectVerified == false &&
+        return status == 200 && expectedState && effectVerified == false &&
             approvedTicket.length in 3..1200 && ticketShape.matches(approvedTicket) &&
             originalConnection.isNotEmpty() && originalConnection == currentConnection &&
             runCatching { UUID.fromString(session).toString() }.getOrNull() == session
