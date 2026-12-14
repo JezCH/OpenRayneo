@@ -40,17 +40,6 @@ internal object SelectedModelToolTransport {
         "도구 제안 형식이 올바르지 않습니다. 도구는 {\"tool\":\"이름\",\"arguments\":{...}}, 일반 답변은 {\"answer\":\"답변\"} " +
             "중 하나만 반환하세요. 값을 추측해서 채우지 마세요."
 
-    private fun validType(value: Any?, schema: JSONObject): Boolean = when (schema.optString("type")) {
-        "string" -> value is String && value.length <= 16_384
-        "integer" -> value is Number && value.toDouble().isFinite() && value.toDouble() % 1.0 == 0.0 &&
-            value.toDouble() in -9_007_199_254_740_991.0..9_007_199_254_740_991.0
-        "boolean" -> value is Boolean
-        "object" -> value is JSONObject && value.toString().length <= 16_384
-        "array" -> value is JSONArray && value.length() <= 100 && (0 until value.length()).all {
-            validType(value.opt(it), schema.getJSONObject("items"))
-        }
-        else -> false
-    }
     private fun validate(id: String, name: String, raw: String, admitted: Set<String>): ToolCall {
         if (!id.matches(Regex("[A-Za-z0-9_-]{1,128}"))) throw ProposalRejected("call_id", ENVELOPE_GUIDANCE)
         if (name !in ToolSchemaScope.ALL) throw ProposalRejected("unknown_tool",
@@ -70,9 +59,9 @@ internal object SelectedModelToolTransport {
         if (!(0 until required.length()).all { args.has(required.getString(it)) }) throw ProposalRejected("missing_argument",
             "필수 도구 인자가 빠졌습니다. 사용자가 이 발화에서 실제로 말한 값만 채워 같은 도구를 다시 제안하고, " +
                 "값이 불명확하면 추측하지 말고 사용자에게 한 번 확인하세요.")
-        if (!args.keys().asSequence().all { key -> props.has(key) && validType(args.opt(key), props.getJSONObject(key)) })
+        if (!args.keys().asSequence().all { key -> props.has(key) && ToolArgumentSchema.localValue(args.opt(key), props.getJSONObject(key)) })
             throw ProposalRejected("argument_type",
-                "도구 인자 형식이 제공된 스키마와 맞지 않습니다. 각 인자를 스키마의 형식(문자열·정수·참/거짓·객체·배열)으로 " +
+                "도구 인자 형식이나 허용 값이 제공된 스키마와 맞지 않습니다. 각 인자를 스키마의 형식과 허용 값에 맞춰 " +
                     "다시 제안하고, 확실하지 않은 값은 사용자에게 되물으세요.")
         return ToolCall(id, name, args)
     }

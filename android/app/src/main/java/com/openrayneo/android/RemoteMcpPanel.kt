@@ -164,6 +164,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 if (trackedPickle.isEmpty()) {
                     Note("현재 연결 대상에 보관된 업무가 없습니다. 알고 있는 ID 또는 복구 도구를 사용하세요.")
                 } else {
+                    val watch = selected?.name == PickleBridgeProtocol.WATCH
+                    if (watch) Note("승인 후 선택한 업무만 최대 3회, 응답 간 10초 간격으로 조회합니다. 관측 저장 실패·연결 종료·취소 시 중지합니다.")
                     Box {
                         ToolOutlinedButton(onClick = { savedMenu = true },
                             enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
@@ -173,10 +175,12 @@ internal fun RemoteMcpPanel(model: AppModel) {
                             trackedPickle.forEach { item ->
                                 DropdownMenuItem(text = {
                                     val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT,
-                                        java.text.DateFormat.SHORT).format(java.util.Date(item.createdAt))
+                                        java.text.DateFormat.SHORT).format(java.util.Date(item.reportedAt ?: item.createdAt))
                                     Column {
                                         Text("${item.reference.id} · $time")
-                                        Text("상태 조회 승인 요청", style = MaterialTheme.typography.bodySmall)
+                                        Text(item.lastReported?.label ?: "상태 미조회")
+                                        if (item.observationUnsettled) Text("추적 중간 기록")
+                                        Text(if (watch) "최대 3회 추적 승인 요청" else "상태 조회 승인 요청", style = MaterialTheme.typography.bodySmall)
                                     }
                                 }, enabled = !state.busy && !taskRunning, onClick = {
                                     savedMenu = false
@@ -186,7 +190,8 @@ internal fun RemoteMcpPanel(model: AppModel) {
                                             agent.trackedPickleTasks().any { it.reference == item.reference }) {
                                             "연결 또는 저장된 업무가 변경되었습니다. 다시 선택하세요."
                                         }
-                                        agent.submitRemoteMcp(state.id, "pickle_status", item.reference.statusArguments())
+                                        if (watch) agent.submitRemoteMcp(state.id, PickleBridgeProtocol.WATCH, item.reference.watchArguments())
+                                        else agent.submitRemoteMcp(state.id, "pickle_status", item.reference.statusArguments())
                                     }
                                 })
                             }
@@ -227,7 +232,9 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 Note("외부 도구는 데이터를 보내거나 변경·결제할 수 있습니다. 전송 대상과 인자를 확인하고 승인해야 실행합니다.")
                 ToolButton(onClick = {
                     model.attempt { agent.submitRemoteMcp(state.id, tool.name, RemoteMcpClient.objectJson(arguments)) }
-                }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("업무 승인 요청") }
+                }, enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                    Text(if (pickle && tool.name == PickleBridgeProtocol.WATCH) "최대 3회 추적 승인 요청" else "업무 승인 요청")
+                }
             }
             if (!state.webhook) {
             ToolOutlinedButton(onClick = { model.attempt { agent.refreshRemoteMcp(state.id) } },

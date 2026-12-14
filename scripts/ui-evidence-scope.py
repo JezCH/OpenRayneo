@@ -17,7 +17,7 @@ import sys
 
 # Every evidence suite, in the order the capture script runs them.
 ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
-       "caption-ux", "optical-controls", "lyrics-ux")
+       "caption-ux", "optical-controls", "lyrics-ux", "nexus-ux")
 
 PREFIX = "android/app/src/main/java/com/openrayneo/android/"
 PIPELINE = {".github/workflows/android-ui-evidence.yml",
@@ -44,6 +44,8 @@ GROUPS = {
     "optical-controls": {"GlassesSettingsScreen", "SystemStatusScreen", "SystemStatusPolicy",
                          "ExternalHudScreen", "ScopedHudKeyControls", "ExistingFeatureAccessScreens", "GlassesPreview"},
     "lyrics-ux": {"PhoneMediaScreen", "TimedLyrics", "TeleprompterLibrary", "KoreanToolsScreens"},
+    "nexus-ux": {"SystemStatusScreen", "SystemStatusPolicy", "NexusBoundaries", "NexusCurrentIssues",
+                 "NexusFeatureCatalog", "NexusResources", "NexusSelfStatus", "NexusTimeline", "DiagnosticTrace", "DiagnosticClipboard"},
 }
 
 SUFFIXES = ("Screen", "Screens", "Dialog", "Panel", "Section", "Theme", "Preview",

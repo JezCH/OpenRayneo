@@ -78,12 +78,23 @@ export async function apply(ctx, config) {
       if (error.transient) throw new Error('제출 결과가 확인되지 않았습니다. 먼저 상태를 조회하고 같은 작업을 다시 보내지 마세요')
       throw error
     }
+    // Pin the accepted receipt ID; a mismatched response cannot become a new poll or cancel target.
+    const taskId = task?.id
+    if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > 128 ||
+        (typeof args.request_id === 'string' && args.request_id.trim() && taskId !== args.request_id))
+      throw new Error('제출된 업무 ID가 확인되지 않았습니다. 상태를 조회하고 같은 작업을 다시 보내지 마세요')
+    let identityUncertain = false
     try {
       let failures = 0
       while (task.state === 'running') {
         await delay(300, undefined, {signal})
         try {
-          task = await api(`/v1/tasks/${encodeURIComponent(task.id)}`, {signal})
+          const observed = await api(`/v1/tasks/${encodeURIComponent(taskId)}`, {signal})
+          if (observed?.id !== taskId) {
+            identityUncertain = true
+            throw new Error('조회한 업무 ID가 일치하지 않습니다. 다른 업무를 취소하거나 재실행하지 마세요')
+          }
+          task = observed
           failures = 0
         } catch (error) {
           if (!error.transient || ++failures > 2) throw error
@@ -91,11 +102,21 @@ export async function apply(ctx, config) {
         }
       }
       if (task.state !== 'completed') throw new Error(task.error || `OpenRayneo task ${task.state} (${task.phase ?? 'unknown'})`)
-      return task.result
+      // A durable receipt may prove completion even after the original result expired.
+      // Preserve its evidence for the model instead of returning a bare null or replaying work.
+      if (task.result != null) return task.result
+      if (task.result === null && task.durable === true && task.duplicate === true &&
+          typeof task.id === 'string' && task.id.length > 0) {
+        return {receiptOnly: true, taskId: task.id, state: task.state, screen: task.screen,
+          durable: true, duplicate: true, resultAvailable: false,
+          ...(typeof task.error === 'string' && task.error ? {detail: task.error} : {}),
+          hint: '기존 완료 영수증입니다. 원본 결과는 남아 있지 않습니다. 실제 상태는 읽기 도구로 조회하고 변경을 반복하지 마세요'}
+      }
+      throw new Error('완료 보고에 결과 본문이 없습니다. 기존 업무 상태를 조회하고 다시 실행하지 마세요')
     } catch (error) {
-      if (task.id && task.state === 'running') {
+      if (!identityUncertain && task.state === 'running') {
         // Cancels remaining writes, never replays the original tool call.
-        await api(`/v1/tasks/${encodeURIComponent(task.id)}/cancel`, {body: {}, timeoutMs: 2_000, cleanup: true}).catch(() => {})
+        await api(`/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {body: {}, timeoutMs: 2_000, cleanup: true}).catch(() => {})
       }
       throw error
     }
@@ -173,8 +194,15 @@ export async function apply(ctx, config) {
     scoped.dshGo.on('send-glasses', action('안경으로 보내기', async (scope, signal) => {
       const text = typeof scope.message === 'string' ? scope.message : ''
       if (!text.trim()) return toast('보낼 답변 본문이 없습니다')
-      await callTool('show_notification', {title: 'DSH Go', body: clip(text, 500)}, signal)
-      return toast('안경 알림을 보냈습니다. 안경을 확인하세요')
+      const chars = Array.from(text)
+      const truncated = chars.length > 500
+      const suffix = '… (원문: DSH Go)'
+      const body = truncated ? chars.slice(0, 500 - Array.from(suffix).length).join('') + suffix : text
+      const result = await callTool('show_notification', {title: 'DSH Go', body}, signal)
+      if (result?.queued === false || result?.visible === 'not_sent')
+        return toast('안경 미전송 · 연결/출력 상태 확인')
+      if (result?.queued !== true) return toast('전송 상태 미확인 · 안경과 DSH 확인')
+      return toast(truncated ? '일부 전송 등록 · 원문 DSH · 표시 미확인' : '전송 대기열 등록 · 안경 표시 미확인')
     }))
     scoped.dshGo.on('clear-glasses', action('안경 화면 지우기', async (_scope, signal) => {
       await callTool('display_clear', {}, signal)

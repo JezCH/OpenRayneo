@@ -40,7 +40,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     const result = results.get(agent.id)
     if (!result) return
     if (message.source?.rpcId === result.requestId) result.ownedTurn = turn
-    else if (message.source?.kind === 'user') result.sharedTurns.add(turn)
+    else if (message.source?.kind === 'user' || message.source?.kind === 'retry') result.sharedTurns.add(turn)
   })
   ctx.on('session/event', (session, event) => {
     const result = results.get(session.id)
@@ -51,6 +51,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     if (event.type === 'turn/end' && event.data.turn === result.ownedTurn) {
       result.reason = event.data.reason.kind
       result.activeTurn = null
+      // A different queued turn may keep the driver busy after our own result is ready.
+      if (result.reason === 'completed' && !result.sharedTurns.has(result.ownedTurn)) result.completedTurn.resolve()
     }
   })
 
@@ -85,6 +87,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
     const monitorController = new AbortController()
     const monitorSignal = AbortSignal.any([signal, monitorController.signal])
     let sessionId, watching, agent, result, reservation, modelRoute, cancellationSent = false, cancelWork = Promise.resolve()
+    let grantedSessionId
     const cancel = () => {
       if (!sessionId || cancellationSent || !result) return
       cancellationSent = true
@@ -115,7 +118,13 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       while (!monitorSignal.aborted) {
         try {
           await delay(2_000, undefined, {signal: monitorSignal})
+          const expectedSessionId = grantedSessionId
           const state = await api(`/v1/harness/requests/${request.id}`, {signal: monitorSignal, timeoutMs: 4_000})
+          if (monitorSignal.aborted) return
+          if (state.id !== request.id || (expectedSessionId && state.sessionId !== expectedSessionId)) {
+            controller.abort(new Error('작업 상태의 요청 또는 실행 세션이 일치하지 않습니다. DSH에서 확인하세요'))
+            return
+          }
           failures = 0; unavailableSince = 0
           if (state.state !== 'running') {
             controller.abort(new Error('OpenRayneo가 작업을 취소하거나 종료함'))
@@ -186,7 +195,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       agent = ctx.agents.get(sessionId)
       if (agent) await abortable(agent.whenIdle(), signal)
-      result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set()}
+      result = {requestId: request.id, answer: '', reason: '', ownedTurn: null, activeTurn: null, sharedTurns: new Set(), completedTurn: Promise.withResolvers()}
       results.set(sessionId, result)
       // A lost progress ACK is not a revoked grant. Reconcile the existing
       // binding once by reading the phone; never replay the task or grant write.
@@ -203,6 +212,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       signal.throwIfAborted()
       if (grant.id !== request.id || grant.state !== 'running' || grant.sessionId !== sessionId)
         throw new Error('OpenRayneo가 이번 업무의 실행 상태를 확인하지 못했습니다. 업무를 전달하지 않았습니다.')
+      // A monitor read started before this ACK may legitimately contain an empty session.
+      grantedSessionId = sessionId
       const deliveryNow = Date.now()
       const queueDelaySeconds = request.createdAt > 0 ? Math.max(0, Math.floor((deliveryNow - request.createdAt) / 1000)) : null
       // Only mention queueing when it is long enough to change the meaning of "now" in the context.
@@ -217,7 +228,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       }, signal)
       agent = ctx.agents.get(sessionId)
       if (!agent) throw new Error('DSH agent was not created')
-      await agent.whenIdle()
+      await Promise.race([agent.whenIdle(), result.completedTurn.promise])
       signal.throwIfAborted()
       monitorController.abort(); await watching
       if (result.reason !== 'completed') throw new Error(`DSH 작업 종료: ${result.reason || '결과 미확인'}. DSH에서 확인하세요`)
@@ -227,9 +238,21 @@ export function startHarness(ctx, config, api, lifetime, opening) {
         throw new Error('DSH 수동 입력과 같은 응답에 섞여 원래 요청의 결과를 확인할 수 없습니다. DSH에서 확인하세요. 이미 실행된 작업은 유지됩니다.')
       await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
     } catch (error) {
-      cancel()
-      agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
-      if (result) await agent?.whenIdle().catch(() => {})
+      // An interruption after the owned turn ended does not undo its result.
+      // Reconcile only a confirmed, unshared completion; never replay the prompt.
+      const ownsCompletion = () => sessionId && grantedSessionId === sessionId &&
+        result?.ownedTurn != null && result.reason === 'completed' &&
+        !result.sharedTurns.has(result.ownedTurn)
+      if (!ownsCompletion()) {
+        cancel()
+        agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
+        if (result) await agent?.whenIdle().catch(() => {})
+      }
+      if (ownsCompletion()) {
+        monitorController.abort(); await watching
+        await settle(request.id, {state: 'completed', sessionId, answer: result.answer}, true)
+        return
+      }
       await settle(request.id, {state: 'failed', ...(sessionId ? {sessionId} : {}), ...(modelRoute ? {modelRoute} : {}),
         error: (signal.aborted ? signal.reason?.message : error.message) || 'DSH 작업이 완료되지 않았습니다. DSH를 열어 확인하세요'})
     } finally {

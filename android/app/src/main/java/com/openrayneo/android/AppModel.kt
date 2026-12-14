@@ -115,6 +115,7 @@ internal data class CompanionState(
     val notificationReadStatus: String = "알림 리스너 서비스 대기 중",
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
+    val speechEngineStarted: Boolean = false,
 ) {
     // Derived UI facts: no new persisted or independently mutable state.
     val hasFullLink get() = available && glasses.link.phase == LinkPhase.FULL && !glasses.disconnecting
@@ -125,6 +126,9 @@ internal data class CompanionState(
     val aiActiveToolCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ACTIVE }
     val aiAttentionCount get() = agentReceipts.count { it.kind == AiWorkQueuePolicy.Kind.ATTENTION }
     val aiHasWorkAttention get() = available && (aiApprovalCount > 0 || aiActiveToolCount > 0 || aiAttentionCount > 0)
+    val aiQuestionStatus get() = SystemStatusPolicy.aiQuestion(available, assistantQuestion?.fromVoice, phoneRunning, voiceAiPending)
+    val aiLiveStatuses get() = SystemStatusPolicy.aiActivities(available, aiQuestionStatus, aiApprovalCount,
+        aiActiveToolCount, aiAttentionCount, computerRunning)
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
     val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
@@ -195,11 +199,18 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
     // Android onPause does not imply invisibility (e.g. multi-window or a
     // permission dialog). Keep the protocol's resumed flag independent.
-    private var uiVisible = false
+    var opticalArtworkVisible by mutableStateOf(false)
+        private set
+    // Keep the main-branch observer contract on the same visibility state.
+    private val uiVisible: Boolean get() = opticalArtworkVisible
     fun setUiVisible(visible: Boolean) {
-        uiVisible = visible
+        opticalArtworkVisible = visible
         if (visible) refresh()
     }
+
+    /** Renew a short presentation-analysis lease on the existing decoder only. */
+    internal fun precisionAudioSnapshot(session: Long): PromptAudio.State? =
+        if (opticalArtworkVisible) bridge?.precisionAudioLevels(session) else null
     var state by mutableStateOf(CompanionState())
         private set
     var replyCoachChoice by mutableStateOf<ReplyCoachPolicy.ChoiceView?>(null)
@@ -452,6 +463,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     val teleprompterDraft = TeleprompterDraft()
     val contentEditorDrafts = ContentEditorDrafts()
     private val formBaseline = mutableMapOf<String, String>()
+    private var seenReplyCoachPreferenceRevision = -1L
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
     val recommendedEditable get() = state.available && state.recordingConflictRoute == null
     fun applyRecommendedSettings() = attempt {
@@ -896,7 +908,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     // Service state remains authoritative while playback captions run. Avoid
     // rebuilding the entire phone UI snapshot for every hidden subtitle update.
     private val observer: () -> Unit = {
-        if (uiVisible || bridge?.mediaCaptionState?.busy != true) refresh()
+        if (opticalArtworkVisible || bridge?.mediaCaptionState?.busy != true) refresh()
     }
     // READY subtitle content changes only: keep other UI fields on the normal
     // publication path, and do not rebuild an invisible phone screen.
@@ -911,6 +923,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
+                seenReplyCoachPreferenceRevision = -1L
                 bridge!!.observers.add(observer)
                 bridge!!.captionContentObservers[observer] = captionContentObserver
                 bridge!!.setHostVisible(hostVisible)
@@ -988,6 +1001,20 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
         val s = bridge ?: return
+        if (seenReplyCoachPreferenceRevision != s.replyCoachPreferenceRevision) {
+            // Refresh only voice-controlled keys, preserving unrelated drafts
+            // and any deliberately unsaved edit to the same setting.
+            val saved = settings.read()
+            val updated = JSONObject(config.toString())
+            for (key in listOf(ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY)) {
+                val value = saved.optString(key)
+                updated.put(key, value)
+                if (formDrafts[key] == formBaseline[key]) formDrafts[key] = value
+                formBaseline[key] = value
+            }
+            config = updated
+            seenReplyCoachPreferenceRevision = s.replyCoachPreferenceRevision
+        }
         replyCoachChoice = s.replyCoachChoiceView()
         state =
             CompanionState(
@@ -1066,6 +1093,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 offlinePreparing = s.translator.offline.preparing,
                 offlineStatus = s.translator.offline.status,
                 speechPlaying = s.speechOutput.speaking,
+                speechEngineStarted = s.speechOutput.enginePlaybackStarted,
                 speechStatus = s.speechOutput.status,
                 mediaCaption = s.mediaCaptionState,
                 mediaAsrStatus = listOf(s.translator.status, s.translator.mediaTimingSummary()).filter { it.isNotBlank() }.joinToString("\n"),
@@ -1142,7 +1170,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 updated.optString("wakeFollowSeconds", "12").toIntOrNull() ?: 0)
             check(!state.wakeActive && !state.wakePending) { "호출을 중지한 후 설정을 변경하세요" }
         }
-        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions").forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
+        listOf("nativeAutoAnswer", "ambientWakeEnabled", "ambientWakeContext", "fastRealtimeHints", ReplyCoachPolicy.KEY, "nativeDualCaptions", NativeLiveRewind.CONSENT_KEY).forEach { key -> values[key]?.let { require(it in setOf("true", "false")) } }
         values[ReplyCoachPolicy.SCENE_KEY]?.let { require(ReplyCoachPolicy.Scene.entries.any { scene -> scene.id == it }) { "대화 상황을 선택하세요." } }
         values[ReplyCoachPolicy.COUNT_KEY]?.let { require(it in setOf("2", "3")) { "응답 초안 수를 선택하세요." } }
         values[SpeechEnginePolicy.NATIVE_ENGINE_KEY]?.let {
@@ -1199,6 +1227,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
             current.remove("amapKey"); current.remove("amapConsent")
         })
         config = committed
+        if (listOf(NativeLiveRewind.CONSENT_KEY, "asrEngine", "asrLanguage")
+                .any { old.optString(it) != committed.optString(it) }) bridge?.cancelNativeLiveRewind()
         // Persistent context was already confirmed empty, and old tickets
         // retired before the commit. Reset only transient session state here.
         if (mobileChanged) {
