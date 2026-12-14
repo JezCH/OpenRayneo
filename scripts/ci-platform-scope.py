@@ -40,6 +40,23 @@ def independent(platform, path):
     return path in DOCS or path in MAC_ONLY or path.startswith(MAC_PREFIXES)
 
 
+def prove_main_ancestor(before, actual):
+    try:
+        git("merge-base", "--is-ancestor", before, actual)
+        return
+    except subprocess.CalledProcessError:
+        if git("rev-parse", "--is-shallow-repository").strip() != b"true":
+            raise
+    # The existing checkout fetches two commits. A multi-commit main push
+    # can hide its real baseline and waste an unrelated platform build.
+    # Deepen only the pinned checkout, once, with a bounded time and depth.
+    # A missing/unreachable baseline or any fetch failure still runs the build.
+    subprocess.run(["git", "fetch", "--no-tags", "--deepen=32", "origin", actual],
+                   check=True, timeout=30, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+    git("merge-base", "--is-ancestor", before, actual)
+
+
 def changed_paths():
     event = os.environ.get("GITHUB_EVENT_NAME")
     actual = git("rev-parse", "HEAD").decode().strip()
@@ -54,7 +71,7 @@ def changed_paths():
         before = os.environ.get("PUSH_BEFORE", "")
         if not re.fullmatch(r"[0-9a-f]{40}", before) or before == "0" * 40:
             raise ValueError("missing push baseline")
-        git("merge-base", "--is-ancestor", before, actual)
+        prove_main_ancestor(before, actual)
     else:
         raise ValueError("manual, promotion or unknown event")
     # Include both sides of renames; NUL-safe paths, exact tested tree.
