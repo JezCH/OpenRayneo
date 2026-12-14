@@ -94,7 +94,10 @@ internal class RelayOutboxArchive(
 
     private fun promoteThenRead(): ReadOutcome {
         val saved = backup()
-        if (!saved.exists() || !saved.renameTo(file())) return ReadOutcome.Absent
+        if (!saved.exists()) return ReadOutcome.Absent
+        // A surviving backup that could not be promoted is not an empty outbox.
+        // Keep writes blocked so the only readable copy can be retried on the next start.
+        if (!saved.renameTo(file())) return ReadOutcome.Retry
         val second = readOutcome()
         // A previous save that is damaged as well is set aside too, so neither copy is overwritten.
         if (second is ReadOutcome.Damaged) setAside()
