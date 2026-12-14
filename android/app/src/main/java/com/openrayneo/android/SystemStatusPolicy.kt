@@ -43,6 +43,33 @@ internal object SystemStatusPolicy {
         recentAnswer -> Status(Phase.READY, "최근 AI 응답 수신")
         else -> Status(Phase.READY, "설정됨 · 응답 미확인")
     }
+    /** Live request/receipt facts are independent of configuration and prior replies.
+     * A voice capture or an arbitrary speech playback is not an AI response. */
+    fun aiQuestion(available: Boolean, interactiveFromVoice: Boolean?,
+                   phoneRunning: Boolean, voicePending: Boolean): Status {
+        if (!available) return Status(Phase.UNKNOWN, "AI 요청 미확인")
+        val phone = phoneRunning || interactiveFromVoice == false
+        val voice = voicePending || interactiveFromVoice == true
+        return when {
+            phone && voice -> Status(Phase.BUSY, "휴대폰·안경 AI 처리 중")
+            voice -> Status(Phase.BUSY, "안경 AI 응답 처리 중")
+            phone -> Status(Phase.BUSY, "휴대폰 AI 요청 처리 중")
+            else -> Status(Phase.OFF, "AI 요청 대기")
+        }
+    }
+
+    /** Keep approval and actual live execution independently visible; the
+     * attention count may contain approval rows, so do not add them together. */
+    fun aiActivities(available: Boolean, question: Status, approvals: Int,
+                     activeTools: Int, attention: Int, computerRunning: Boolean): List<Status> =
+        if (!available) emptyList() else buildList {
+            if (approvals > 0) add(Status(Phase.WAITING, "승인 대기 ${approvals}건"))
+            if (activeTools > 0) add(Status(Phase.ACTIVE, "AI 도구 실행 ${activeTools}건"))
+            if (question.phase == Phase.BUSY) add(question)
+            if (computerRunning) add(Status(Phase.BUSY, "PC 작업 처리 중"))
+            if (attention > 0 && approvals == 0) add(Status(Phase.WAITING, "AI 업무 대기·재확인 ${attention}건"))
+        }
+
     /** Playback evidence is cumulative within the current capture, not a live VU
      * meter or evidence that ASR/HUD has produced output. Keep the session visible
      * in working filters even while it is silent. */

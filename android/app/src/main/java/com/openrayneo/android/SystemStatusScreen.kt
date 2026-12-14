@@ -160,14 +160,8 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         if (c.recovery.needsAttention) addRow("record-archive","음성·기록", "기록 보관", SystemStatusPolicy.archive(c.recovery), c.recovery.notice(), "records")
         addRow("tts","음성·기록", "음성 출력", active(s.speechPlaying), "휴대폰 오디오 경로", "voice-settings")
         addRow("ai-provider","AI·기억", "AI 연결", selectedAiStatus(model), model.aiStatus, "model", model.aiConfigured, !ai)
-        addRow("ai-task","AI·기억", "AI 질문·업무", active(s.phoneRunning || s.voiceAiPending || s.assistantQuestion != null),
-            when {
-                s.assistantQuestion?.fromVoice == true -> "EDITH · 안경 음성 질문 응답 중"
-                s.assistantQuestion != null -> "EDITH · 휴대폰 질문 응답 중"
-                s.phoneRunning -> "EDITH · 업무 처리 중"
-                s.voiceAiPending -> "EDITH · 음성 응답 정리 중"
-                else -> "EDITH · 대기"
-            }, "ai")
+        addRow("ai-task","AI·기억", "AI 질문·업무", s.aiQuestionStatus,
+            "휴대폰에서 관측한 요청 상태 · 실제 안경 출력과 별도", "ai")
         addRow("firmware-ai","AI·기억", "안경 AI 자체 활성화", when (firmwareAI) {
             true -> status(Phase.READY,"기기 설정 켜짐"); false -> off; null -> unknown
         }, "펌웨어 보고값 · 실제 호출과 별도", "korean-wake", firmwareAI, firmwareAI == false)
@@ -2671,9 +2665,10 @@ internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact
     }
     val link = deviceConnectionStatus(s)
     val ai = selectedAiStatus(model)
-    val pending = s.aiApprovalCount
-    val description = "안경 · ${link.label}; 기록·입력 · ${capture.label}; AI · ${ai.label}" +
-        if (pending > 0) "; 승인 대기 ${pending}건" else ""
+    val live = s.aiLiveStatuses
+    val aiDisplayPhase = if (ai.phase == Phase.ERROR) Phase.ERROR else live.firstOrNull()?.phase ?: ai.phase
+    val description = "안경 · ${link.label}; 기록·입력 · ${capture.label}; AI 연결 · ${ai.label}" +
+        live.joinToString("") { "; " + it.label }
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -2692,8 +2687,9 @@ internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact
             if (compact) {
                 val tone = when {
                     link.phase == Phase.ERROR || capture.phase == Phase.ERROR || ai.phase == Phase.ERROR -> Phase.ERROR
-                    pending > 0 -> Phase.WAITING
+                    aiDisplayPhase == Phase.WAITING -> Phase.WAITING
                     capture.phase == Phase.ACTIVE -> Phase.ACTIVE
+                    live.isNotEmpty() -> aiDisplayPhase
                     else -> Phase.UNKNOWN
                 }
                 OpticalHeaderStatus(tone, glyphSize = 24) { ink ->
@@ -2706,7 +2702,7 @@ internal fun SystemStatusIndicator(model: AppModel, phoneInput: String?, compact
                 OpticalHeaderStatus(capture.phase) { ink ->
                     Icon(Icons.Outlined.MicNone, null, Modifier.size(20.dp), tint = ink)
                 }
-                OpticalHeaderStatus(ai.phase) { ink ->
+                OpticalHeaderStatus(aiDisplayPhase) { ink ->
                     OpticalFrameGlyph(1, ink, Modifier.size(20.dp))
                 }
             }
@@ -2735,7 +2731,6 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
     val caption = s.realtimeCaptionStatus
     val link = deviceConnectionStatus(s)
     val ai = selectedAiStatus(model)
-    val pending = s.aiApprovalCount
     val attention = buildList<Pair<String, Phase>> {
         if (phoneInput != null) add(phoneInput to if (phoneInput == "마이크 입력 중") Phase.ACTIVE else Phase.BUSY)
         if (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending || s.conversation.reprocessing)
@@ -2746,7 +2741,7 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
         if (s.audioLevels.active && none { it.second == Phase.ACTIVE }) add("음성 수신 세션" to Phase.ACTIVE)
         if (link.phase in setOf(Phase.ERROR, Phase.BLOCKED)) add("안경 · ${link.label}" to link.phase)
         if (ai.phase == Phase.ERROR) add("AI · ${ai.label}" to ai.phase)
-        if (pending > 0) add("승인 대기 ${pending}건" to Phase.WAITING)
+        s.aiLiveStatuses.forEach { add(it.label to it.phase) }
     }.distinctBy { it.first }
     if (attention.isNotEmpty()) {
         FlowRow(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
