@@ -4,6 +4,7 @@ package com.openrayneo.android
 /** Missing-key defaults only. Never silently enable capture or external inference. */
 internal object FeatureDefaults {
     val safe = mapOf(
+        "nativeSeparateChannels" to "false", "nativeMultiClassic" to "false",
         "answerLanguage" to "ko-KR", "phoneSpeechLanguage" to "ko-KR",
         "ttsOutput" to "headphones", "asrKeepLoaded" to "true", "nativeDualCaptions" to "false",
         ReplyCoachPolicy.KEY to "false", ReplyCoachPolicy.SCENE_KEY to "auto", ReplyCoachPolicy.COUNT_KEY to "2",
