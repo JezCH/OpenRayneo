@@ -78,12 +78,23 @@ export async function apply(ctx, config) {
       if (error.transient) throw new Error('제출 결과가 확인되지 않았습니다. 먼저 상태를 조회하고 같은 작업을 다시 보내지 마세요')
       throw error
     }
+    // Pin the accepted receipt ID; a mismatched response cannot become a new poll or cancel target.
+    const taskId = task?.id
+    if (typeof taskId !== 'string' || !taskId.trim() || taskId.length > 128 ||
+        (typeof args.request_id === 'string' && args.request_id.trim() && taskId !== args.request_id))
+      throw new Error('제출된 업무 ID가 확인되지 않았습니다. 상태를 조회하고 같은 작업을 다시 보내지 마세요')
+    let identityUncertain = false
     try {
       let failures = 0
       while (task.state === 'running') {
         await delay(300, undefined, {signal})
         try {
-          task = await api(`/v1/tasks/${encodeURIComponent(task.id)}`, {signal})
+          const observed = await api(`/v1/tasks/${encodeURIComponent(taskId)}`, {signal})
+          if (observed?.id !== taskId) {
+            identityUncertain = true
+            throw new Error('조회한 업무 ID가 일치하지 않습니다. 다른 업무를 취소하거나 재실행하지 마세요')
+          }
+          task = observed
           failures = 0
         } catch (error) {
           if (!error.transient || ++failures > 2) throw error
@@ -103,9 +114,9 @@ export async function apply(ctx, config) {
       }
       throw new Error('완료 보고에 결과 본문이 없습니다. 기존 업무 상태를 조회하고 다시 실행하지 마세요')
     } catch (error) {
-      if (task.id && task.state === 'running') {
+      if (!identityUncertain && task.state === 'running') {
         // Cancels remaining writes, never replays the original tool call.
-        await api(`/v1/tasks/${encodeURIComponent(task.id)}/cancel`, {body: {}, timeoutMs: 2_000, cleanup: true}).catch(() => {})
+        await api(`/v1/tasks/${encodeURIComponent(taskId)}/cancel`, {body: {}, timeoutMs: 2_000, cleanup: true}).catch(() => {})
       }
       throw error
     }
