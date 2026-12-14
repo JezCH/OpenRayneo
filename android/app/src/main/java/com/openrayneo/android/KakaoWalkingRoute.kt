@@ -65,7 +65,14 @@ internal object KakaoWalkingRoute {
             }.getOrNull()
         }.distinctBy { it.id }
         // Invalid/duplicate rows never turn ambiguous results into automatic selection.
-        val complete = root.getJSONObject("meta").opt("is_end") == true && places.size == docs.length()
+        val meta = root.getJSONObject("meta")
+        // is_end only marks the last page, not completeness of the search result.
+        // A truncated, capped or malformed result must not auto-select or trigger
+        // a second lookup as though the first returned a verified empty result.
+        val complete = meta.opt("is_end") == true &&
+            (meta.opt("total_count") as? Number)?.toDouble() == docs.length().toDouble() &&
+            (meta.opt("pageable_count") as? Number)?.toDouble() == docs.length().toDouble() &&
+            places.size == docs.length()
         // A sole fuzzy search hit is not proof of the spoken destination. Normalize only
         // whitespace and canonical Unicode (not syllables, punctuation or branch names).
         fun canonical(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)

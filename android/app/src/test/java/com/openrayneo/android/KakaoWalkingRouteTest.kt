@@ -21,7 +21,7 @@ class KakaoWalkingRouteTest {
     private val end = NaverWalkingCourse.Point(37.4005,127.1005)
     private val sample = """{"status":"OK","route":{"properties":{"totalDistance":100,"totalTime":90},"legs":[{"steps":[{"properties":{"distance":55,"time":50,"guidance":"55m 직진"},"path":{"points":[[127.1,37.4],[127.1,37.4005]]}},{"properties":{"distance":45,"time":40,"guidance":"우회전"},"path":{"points":[[127.1,37.4005],[127.1005,37.4005]]}}]}]}}"""
     @Test fun ambiguousKeywordRetainsActualCandidatesWithoutChoosing() {
-        val raw = """{"meta":{"is_end":true},"documents":[
+        val raw = """{"meta":{"is_end":true,"total_count":2,"pageable_count":2},"documents":[
           {"id":"1","place_name":"버거킹 A점","road_address_name":"주소 A","x":"127.1","y":"37.4","distance":"100"},
           {"id":"2","place_name":"버거킹 B점","road_address_name":"주소 B","x":"127.1005","y":"37.4005","distance":"230"}]}"""
         val error = assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
@@ -53,7 +53,7 @@ class KakaoWalkingRouteTest {
         assertNull(NaverVoiceCommand.control("네비 연결 확인하지 마"))
     }
     @Test fun aSingleFuzzyResultStillNeedsConfirmationButSpacingDoesNot() {
-        val raw = """{"meta":{"is_end":true},"documents":[
+        val raw = """{"meta":{"is_end":true,"total_count":1,"pageable_count":1},"documents":[
           {"id":"1","place_name":"버거킹 청라점","road_address_name":"청라로 10","x":"127.1","y":"37.4"}]}"""
         val correction = assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
             KakaoWalkingRoute.selectKeywordDestination(raw, "어거킹총아점")
@@ -92,7 +92,7 @@ class KakaoWalkingRouteTest {
         assertNull(KakaoCandidateVoicePolicy.parse("2번"))
     }
     @Test fun onlyCompleteEmptySearchHasCorrectionFailureType() {
-        val empty = """{"meta":{"is_end":true},"documents":[]}"""
+        val empty = """{"meta":{"is_end":true,"total_count":0,"pageable_count":0},"documents":[]}"""
         assertThrows(KakaoWalkingRoute.NoKeywordResults::class.java) {
             KakaoWalkingRoute.selectKeywordDestination(empty, "어거킹총아점")
         }
@@ -101,16 +101,45 @@ class KakaoWalkingRouteTest {
         }
         assertFalse(partial is KakaoWalkingRoute.NoKeywordResults)
     }
+    @Test fun keywordCompletenessRequiresBothProviderCounts() {
+        val valid = """{"meta":{"is_end":true,"total_count":1,"pageable_count":1},"documents":[{"id":"1","place_name":"버거킹 청라점","x":"127.1","y":"37.4"}]}"""
+        assertEquals("1", KakaoWalkingRoute.selectKeywordDestination(valid, "버거킹 청라점").id)
+        for (incomplete in listOf(
+            valid.replace("\"total_count\":1", "\"total_count\":2"),
+            valid.replace("\"pageable_count\":1", "\"pageable_count\":2"),
+            valid.replace(",\"total_count\":1", ""),
+            valid.replace("\"total_count\":1", "\"total_count\":\"1\"")
+        )) {
+            val choice = assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+                KakaoWalkingRoute.selectKeywordDestination(incomplete, "버거킹 청라점")
+            }
+            assertEquals("1", choice.candidates.single().id)
+        }
+        val empty = """{"meta":{"is_end":true,"total_count":0,"pageable_count":0},"documents":[]}"""
+        assertThrows(KakaoWalkingRoute.NoKeywordResults::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(empty, "버거킹 청라점")
+        }
+        for (incomplete in listOf(
+            empty.replace("\"total_count\":0", "\"total_count\":2"),
+            empty.replace("\"pageable_count\":0", "\"pageable_count\":2"),
+            empty.replace(",\"pageable_count\":0", "")
+        )) {
+            val error = assertThrows(KakaoWalkingRoute.Failure::class.java) {
+                KakaoWalkingRoute.selectKeywordDestination(incomplete, "버거킹 청라점")
+            }
+            assertFalse(error is KakaoWalkingRoute.NoKeywordResults)
+        }
+    }
     @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
         assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
         assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
         assertNull(KakaoWalkingRoute.fallbackKeyword("버거킹"))
         assertNull(KakaoWalkingRoute.fallbackKeyword("청라점"))
-        val one = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점","x":"127.1","y":"37.4"}]}"""
+        val one = """{"meta":{"is_end":true,"total_count":1,"pageable_count":1},"documents":[{"id":"1","place_name":"버거킹 청라점","x":"127.1","y":"37.4"}]}"""
         assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
             KakaoWalkingRoute.selectKeywordDestination(one, "버거킹 청라점", requireChoice = true)
         }
-        val malformed = """{"meta":{"is_end":true},"documents":[{"id":"1","place_name":"버거킹 청라점"}]}"""
+        val malformed = """{"meta":{"is_end":true,"total_count":1,"pageable_count":1},"documents":[{"id":"1","place_name":"버거킹 청라점"}]}"""
         val error = assertThrows(KakaoWalkingRoute.Failure::class.java) {
             KakaoWalkingRoute.selectKeywordDestination(malformed, "버거킹 청라점")
         }
