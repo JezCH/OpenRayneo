@@ -911,6 +911,32 @@ class StandaloneDeviceProtocolTest {
         ids.clear()
         assertFalse("later-31" in ids)
     }
+    @Test fun queuedPrivateResultRequiresFreshOwnerPermissionAndUnexpiredTicket() {
+        val check = NativeLiveRewind.Companion::confirmWrite
+        var live = true
+        val immediate: (() -> Unit) -> Boolean = { action -> action(); true }
+        assertTrue(check({ live }, immediate, { true }, 250))
+        assertFalse(check({ live }, immediate, { false }, 250))
+        assertFalse(check({ live }, immediate, { error("owner unavailable") }, 250))
+        assertFalse(check({ live }, { false }, { true }, 250))
+        assertFalse(check({ live }, { true }, { true }, 0))
+        assertFalse(check({ live }, { action -> action(); live = false; true }, { true }, 250))
+        assertFalse(check({ live }, immediate, { true }, 250))
+    }
+    @Test fun calendarLockRequiresMatchingCreationAndCurrentFieldsNotOnlyId() {
+        fun row(id: Long, created: Long, title: String = "회의") = org.json.JSONObject()
+            .put("eventID", id).put("createTime", created).put("title", title)
+            .put("startTime", 1796601600L).put("endTime", 1796605200L)
+        val original = row(7L, 1796600000000L)
+        val claims = mapOf(7L to setOf(checkNotNull(PhoneCalendarSync.signature(original))))
+        assertEquals(setOf(7L), PhoneCalendarSync.matchingManagedIds(claims, listOf(original)))
+        assertEquals(setOf(7L), PhoneCalendarSync.matchingManagedIds(claims, listOf(row(7L, 1796600000L))))
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(row(7L, 1796600000000L, "수정됨"))).isEmpty())
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(row(7L, 1796600001000L))).isEmpty())
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(row(8L, 1796600000000L))).isEmpty())
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, emptyList()).isEmpty())
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(org.json.JSONObject().put("eventID", 8L).put("createTime", 1796600000000L))).isEmpty())
+    }
     @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
         val uid = "0123456789abcdef0123456789abcdef"
         val policy = NativeScheduleSuggestion

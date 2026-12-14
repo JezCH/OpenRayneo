@@ -10,6 +10,8 @@ import android.os.SystemClock
 import org.json.JSONObject
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -57,6 +59,21 @@ internal class NativeLiveRewind(
         // even if the main-thread watchdog has not yet observed the deadline.
         fun resultCurrent(cancelled: Boolean, now: Long, deadline: Long): Boolean =
             !cancelled && now < deadline
+        // The transport worker cannot safely inspect main-owned service state itself.
+        // Bound the owner-thread check; a stalled owner or expired ticket fails closed.
+        fun confirmWrite(stillCurrent: () -> Boolean, post: (() -> Unit) -> Boolean,
+                         ownerAllows: () -> Boolean, timeoutMs: Long = 250L): Boolean {
+            if (!stillCurrent()) return false
+            val done = CountDownLatch(1)
+            val permitted = AtomicBoolean(false)
+            if (!post {
+                try { permitted.set(stillCurrent() && runCatching(ownerAllows).getOrDefault(false)) }
+                finally { done.countDown() }
+            }) return false
+            val checked = try { done.await(timeoutMs, TimeUnit.MILLISECONDS) }
+            catch (_: InterruptedException) { Thread.currentThread().interrupt(); false }
+            return checked && permitted.get() && stillCurrent()
+        }
         private fun integer(value: Any?, range: IntRange): Int? {
             val n = (value as? Number)?.toDouble() ?: return null
             return n.toInt().takeIf { n == it.toDouble() && it in range }
@@ -324,7 +341,12 @@ internal class NativeLiveRewind(
         s.replying = true
         val packet = ProtocolCodec.display(BUSINESS, sequence++ and 65535, type, body.toString())
         try {
-            write(packet, { resultCurrent(s.cancelled, SystemClock.elapsedRealtime(), s.deadline) }) { result -> main.post {
+            write(packet, {
+                confirmWrite(
+                    { resultCurrent(s.cancelled, SystemClock.elapsedRealtime(), s.deadline) },
+                    { task -> main.post { task() } },
+                    { current(s) && config()?.toString() == s.config.toString() })
+            }) { result -> main.post {
                 if (session === s) {
                     trace(if (result.isSuccess) "result write submitted; physical HUD unconfirmed" else "result write failed")
                     retire(s)

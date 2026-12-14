@@ -190,7 +190,7 @@ internal class CompanionContent(private val context: Context, private val reques
         calendarAttempt = null
         val calendarEnabled = phoneCalendar.enabled(id)
         state = state.copy(phoneCalendarEnabled = calendarEnabled, phoneCalendarSelected = phoneCalendar.selected(id),
-            phoneCalendarManaged = phoneCalendar.managedIds(id),
+            phoneCalendarManaged = emptySet(),
             phoneCalendarStatus = if (calendarEnabled) "휴대폰 일정 동기화 대기" else "휴대폰 캘린더 미연동")
         phoneCalendar.observe(calendarEnabled)
         state = state.copy(automaticWeather = local.getBoolean("weatherAutomatic:$id", true),
@@ -247,7 +247,7 @@ internal class CompanionContent(private val context: Context, private val reques
         phoneCalendar.configure(target.device, selection, enabled)
         calendarAttempt = null
         state = state.copy(phoneCalendarSelected = selection, phoneCalendarEnabled = enabled,
-            phoneCalendarManaged = phoneCalendar.managedIds(target.device),
+            phoneCalendarManaged = phoneCalendar.managedIds(target.device, state.schedules),
             phoneCalendarStatus = if (enabled) "휴대폰 일정 동기화 대기" else "자동 동기화 중지 · 기존 안경 일정 편집 가능")
         changed()
         if (enabled) pollPhoneCalendar()
@@ -263,8 +263,8 @@ internal class CompanionContent(private val context: Context, private val reques
         if (!phoneCalendar.allowed()) {
             phoneCalendar.observe(false)
             calendarAttempt = null
-            if (state.phoneCalendarStatus != "휴대폰 일정 읽기 권한 필요") {
-                state = state.copy(phoneCalendarStatus = "휴대폰 일정 읽기 권한 필요"); changed()
+            if (state.phoneCalendarStatus != "휴대폰 일정 읽기 권한 필요" || state.phoneCalendarManaged.isNotEmpty()) {
+                state = state.copy(phoneCalendarStatus = "휴대폰 일정 읽기 권한 필요", phoneCalendarManaged = emptySet()); changed()
             }
             return
         }
@@ -291,7 +291,7 @@ internal class CompanionContent(private val context: Context, private val reques
                 if (receiptTarget() == target) {
                     state = state.copy(phoneCalendarStatus = result.fold(
                         { it.optString("message") }, { it.message ?: "일정 동기화 실패 · 다시 시도하세요" }),
-                        phoneCalendarManaged = phoneCalendar.managedIds(target.device))
+                        phoneCalendarManaged = phoneCalendar.managedIds(target.device, state.schedules))
                     changed()
                 }
             }
@@ -448,7 +448,7 @@ internal class CompanionContent(private val context: Context, private val reques
             publishTodos(target, merged + retained)
         } else synchronized(todoStateLock) {
             check(receiptTarget() == target)
-            state = state.copy(schedules = rows)
+            state = state.copy(schedules = rows, phoneCalendarManaged = phoneCalendar.managedIds(target.device, rows))
         }
         return rows
     }
@@ -649,7 +649,7 @@ internal class CompanionContent(private val context: Context, private val reques
         val id = if (action == "add") generateSequence(System.currentTimeMillis()) { it + 1 }.first { id -> items.none { it.getLong("eventID") == id } }
             else args.getLong("event_id")
         val existing = items.firstOrNull { it.getLong("eventID") == id }
-        check(action == "add" || id !in phoneCalendar.managedIds(link.device)) { "휴대폰에서 연동한 일정은 원본 캘린더에서 수정하세요" }
+        check(action == "add" || id !in phoneCalendar.managedIds(link.device, items)) { "휴대폰에서 연동한 일정은 원본 캘린더에서 수정하세요" }
         val target = if (action == "add") JSONObject().put("eventType", 0).put("eventID", id).put("status", 0).put("eventSource", 0).put("createTime", System.currentTimeMillis())
             else JSONObject(checkNotNull(existing) { "일정이 없습니다" }.toString())
         if (action == "delete") items.remove(existing) else {

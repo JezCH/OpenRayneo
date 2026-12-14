@@ -41,7 +41,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         revision.incrementAndGet()
         observe(enabled)
     }
-    fun observe(enable: Boolean) {
+    @Synchronized fun observe(enable: Boolean) {
         val wanted = enable && allowed()
         if (wanted == observing) return
         if (wanted) {
@@ -110,21 +110,36 @@ internal class PhoneCalendarSync(private val context: Context) {
             val hashes = row.getJSONArray("signatures")
             Owned(row.getString("key"), row.getLong("id"), (0 until hashes.length()).map { hashes.getString(it) }.toSet())
         }
-    // Keep ownership evidence for re-enable, but do not lock manual edits after sync is disabled.
-    fun managedIds(device: String): Set<Long> = if (enabled(device)) ledger(device).map { it.id }.toSet() else emptySet()
+    // Only the current, fully matching row may be locked. An ID alone can be
+    // reused by firmware or retained after a manual edit while sync was off.
+    fun managedIds(device: String, rows: List<JSONObject>): Set<Long> {
+        if (!enabled(device) || !allowed()) return emptySet()
+        val claims = ledger(device).groupBy { it.id }.mapValues { (_, entries) ->
+            entries.flatMap { it.signatures }.toSet()
+        }
+        return matchingManagedIds(claims, rows)
+    }
     private fun save(device: String, rows: List<Owned>) {
         val value = JSONArray(rows.map { JSONObject().put("key", it.key).put("id", it.id)
             .put("signatures", JSONArray(it.signatures.toList())) })
         check(prefs.edit().putString("ledger:$device", value.toString()).commit()) { "일정 동기화 장부 저장 실패" }
     }
-    private fun values(row: JSONObject): List<Any> =
-        listOf(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
-    private fun signature(row: JSONObject): String? {
-        val created = row.optLong("createTime", -1).takeIf { it > 0 } ?: return null
-        val normalized = if (created > 100_000_000_000L) created / 1000 else created
-        val data = JSONArray(listOf(row.getLong("eventID"), normalized) + values(row)).toString()
-        return MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(it.toInt() and 255) }
+    companion object {
+        private fun values(row: JSONObject): List<Any> =
+            listOf(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+        fun signature(row: JSONObject): String? {
+            val created = row.optLong("createTime", -1).takeIf { it > 0 } ?: return null
+            val normalized = if (created > 100_000_000_000L) created / 1000 else created
+            val data = JSONArray(listOf(row.getLong("eventID"), normalized) + values(row)).toString()
+            return MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
+                .joinToString("") { "%02x".format(it.toInt() and 255) }
+        }
+        fun matchingManagedIds(claims: Map<Long, Set<String>>, rows: List<JSONObject>): Set<Long> =
+            rows.mapNotNull { row ->
+                val id = row.getLong("eventID")
+                val hashes = claims[id] ?: return@mapNotNull null
+                id.takeIf { signature(row) in hashes }
+            }.toSet()
     }
     private fun owns(entry: Owned, row: JSONObject): Boolean =
         row.optLong("eventID", -1) == entry.id && signature(row) in entry.signatures

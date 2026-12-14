@@ -8132,7 +8132,13 @@ internal class BridgeService : Service() {
         val packet = ProtocolCodec.display(NativeScheduleSuggestion.BUSINESS,
             scheduleSuggestionSequence++ and 65535, NativeScheduleSuggestion.OFFER, body.toString(), byteArrayOf())
         try {
-            connection.sendFrame(packet, { ticket.active }) { result ->
+            connection.sendFrame(packet, {
+                NativeLiveRewind.confirmWrite(
+                    { ticket.active && SystemClock.elapsedRealtime() < ticket.expiresAt },
+                    { task -> main.post { task() } },
+                    { scheduleSuggestion === ticket && scheduleSuggestionLinkCurrent(ticket) &&
+                        scheduleSuggestionReady() && scheduleSuggestionSourceCurrent(ticket) })
+            }) { result ->
                 if (scheduleSuggestion === ticket && result.isFailure)
                     cancelScheduleSuggestion("추천 카드 전송 실패 · 등록하지 않았습니다.")
             }
