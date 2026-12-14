@@ -160,10 +160,10 @@ internal object ProviderFailureSignals {
      * minute-versus-day answer from.
      *
      * For a 429 the body still speaks first (a named metric beats a number). Without a named
-     * metric every number the reply carried decides together, and the **longest** one decides:
-     * all of them a minute or less is a minute window, anything longer is a day window. A long
-     * reset next to a short `Retry-After` is the case that used to stop a model for a day and is
-     * now simply that long a wait, so neither direction is guessed.
+     * metric, use the declared retry delay and exhausted or unknown bucket resets. A positive
+     * request balance does not show exhaustion; a positive token balance is not sufficient
+     * evidence either, but its reset is a fallback when no stronger timing is available.
+     * The longest relevant wait determines the unnamed window and never cuts Retry-After short.
      */
     fun classify(
         status: Int,
@@ -178,14 +178,17 @@ internal object ProviderFailureSignals {
             413 -> Signal(Kind.REQUEST_TOO_LARGE)
             429 -> {
                 val resets = listOfNotNull(
-                    headers?.resetRequestsSeconds?.takeIf { it > 0 },
-                    headers?.resetTokensSeconds?.takeIf { it > 0 })
-                val evidence = declared + resets
+                    headers?.resetRequestsSeconds?.takeIf { it > 0 && (headers.remainingRequests ?: 0) <= 0 },
+                    headers?.resetTokensSeconds?.takeIf { it > 0 && (headers.remainingTokens ?: 0) <= 0 })
+                // Groq, for example, reports a daily request reset alongside a minute token reset.
+                // A nonempty daily bucket must not turn a short token refusal into a day cooldown.
+                val evidence = (declared + resets).ifEmpty {
+                    // A positive token balance may still be too small for this request.
+                    listOfNotNull(headers?.resetTokensSeconds?.takeIf { it > 0 })
+                }
                 val kind = bodyWindow(errorBody) ?: windowOf(evidence)
-                // A minute window is left at the earliest number the provider gave so the request
-                // goes out as soon as its own shortest bucket opens; a day window waits out the
-                // longest one, because retrying before it only earns another 429.
-                val wait = if (kind == Kind.RATE_MINUTE) evidence.minOrNull() else evidence.maxOrNull()
+                // All relevant limits must allow the request. Retry-After is a lower bound.
+                val wait = evidence.maxOrNull()
                 Signal(kind, wait ?: declared.firstOrNull())
             }
             402 -> Signal(Kind.PAYMENT)
