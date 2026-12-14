@@ -1,0 +1,41 @@
+# SPDX-License-Identifier: Apache-2.0
+# Optional Hermes -> existing EDITH Android local Agent MCP connection.
+# Merge ONLY this mcp_servers.edith_local entry into the chosen Hermes profile.
+# Keep disabled until the user explicitly enables the phone's local Agent and
+# verifies a working, authorized Hermes runtime in the SAME device/network namespace.
+# The local Agent binds 127.0.0.1 (default port 8766); use the actual shown port.
+# Set EDITH_MCP_URL=http://127.0.0.1:<actual-port>/v1/mcp and EDITH_MCP_TOKEN
+# in that profile's private environment. Never put the real token in this file.
+# Do not expose the phone listener, change its bind address, or configure a tunnel.
+# No model/provider, spending, cron, gateway startup, or write authority is granted here.
+#
+# References (pinned):
+# https://github.com/NousResearch/hermes-agent/blob/67a05a23d66cb4b65d386626aaf47ebfc3430830/apps/docs/content/en/reference/mcp-config-reference.md
+# https://github.com/JezCH/OpenRayneo/blob/640392bd16c75ce281e3a7edea4c2cf5f98b2667/android/app/src/main/java/com/openrayneo/android/LocalMcpTools.kt
+# Upstream Termux is currently broken at the pinned revision; no live compatibility
+# claim is made. Test on a supported existing runtime, not by adding paid hosting.
+#
+# First acceptance: after explicit enable, legacy initialize, tools/list must
+# succeed. Only system_status_read and edith_task_status may be exposed.
+# Request system_status_read only on explicit user request; check only the
+# receipt id returned by that request with edith_task_status. Pending/unknown
+# is NOT success. Do not poll repeatedly, resubmit work, or fetch unrelated receipts.
+# The allowlist is a client-side filter, not an Android access-control boundary.
+# Do not disable Hermes approvals, use YOLO, or share the bearer with other agents.
+mcp_servers:
+  edith_local:
+    enabled: false
+    url: "${EDITH_MCP_URL}"
+    headers:
+      Authorization: "Bearer ${EDITH_MCP_TOKEN}"
+    protocol: legacy
+    skip_preflight: true
+    trust: untrusted
+    supports_parallel_tool_calls: false
+    events: false
+    tools:
+      include:
+        - system_status_read
+        - edith_task_status
+      resources: false
+      prompts: false
