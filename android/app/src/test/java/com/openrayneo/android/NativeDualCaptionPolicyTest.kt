@@ -353,14 +353,14 @@ class NativeDualCaptionPolicyTest {
         val secondary = LocalAsrProgressWatchdog(openedAt = 0L)
         primary.admit(160, 100L)
         secondary.admit(160, 100L)
-        assertNull(primary.check(1_000L, AsrWorkTiming(initialized = true, processedSamples = 160L)))
-        assertNull(secondary.check(1_000L, AsrWorkTiming(initialized = true, processedSamples = 0L)))
+        assertNull(primary.check(1_000L, AsrWorkTiming(queuedSamples = 0, peakQueuedSamples = 160, processedSamples = 160L, workNanos = 0L, initialized = true)))
+        assertNull(secondary.check(1_000L, AsrWorkTiming(queuedSamples = 160, peakQueuedSamples = 160, processedSamples = 0L, workNanos = 0L, initialized = true)))
         primary.admit(160, 15_000L)
         secondary.admit(160, 15_000L)
-        assertNull(primary.check(22_000L, AsrWorkTiming(initialized = true, processedSamples = 320L)))
+        assertNull(primary.check(22_000L, AsrWorkTiming(queuedSamples = 0, peakQueuedSamples = 160, processedSamples = 320L, workNanos = 0L, initialized = true)))
         assertEquals(
             LocalAsrProgressWatchdog.Fault.PROCESSING,
-            secondary.check(22_000L, AsrWorkTiming(initialized = true, processedSamples = 0L))
+            secondary.check(22_000L, AsrWorkTiming(queuedSamples = 320, peakQueuedSamples = 320, processedSamples = 0L, workNanos = 0L, initialized = true))
         )
     }
 }
