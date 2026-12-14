@@ -80,6 +80,7 @@ internal class GlassesDisplay(
     // a small bounded prefix until the start reply has actually been sent.
     private var awaitingNativeReply = false
     private var nativePaused = false
+    private var nativePauseEpoch = 0
     // Called only on the same owned SID after a real peer resume event.
     var mayResumeNativeAudio: (Long) -> Boolean = { false }
     // Phone-owned prompt metadata follows the actual active speech settings.
@@ -255,6 +256,7 @@ internal class GlassesDisplay(
                     8, 12 -> if (accepted) {
                         if (!nativePaused) {
                             nativePaused = true
+                            nativePauseEpoch++
                             // Invalidate unsent content and its eventual callback, without
                             // ending the accepted peer SID. Resume may send fresh content.
                             writeFence.invalidateContent()
@@ -393,8 +395,10 @@ internal class GlassesDisplay(
             active.nativeSubtitle?.segmentedClassicTranslation == true)
         if (experimental && nativePresentation.needsSync(layout)) {
             val sync = nativePresentation.syncRequest(id, layout)
+            val pauseEpoch = nativePauseEpoch
             send(0x13, 10, sync) { result ->
-                if (generation != ownerGeneration || sid != id || nativePaused || closingNativePage) return@send
+                if (!shouldCommitNativeSync(ownerGeneration, generation, id, sid,
+                        nativePaused, pauseEpoch, nativePauseEpoch, closingNativePage)) return@send
                 if (result.isFailure) {
                     writing = false
                     fail("다화자 표시 모드 전송 실패 · 자막 다시 시작 필요")
@@ -514,7 +518,7 @@ internal class GlassesDisplay(
         navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
         playbackReplacementUsed = false
         nativePresentation = NativeCaptionPresentation()
-        nativePaused = false; closingNativePage = false
+        nativePaused = false; nativePauseEpoch = 0; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false
     }
@@ -576,3 +580,19 @@ internal object NavigationFrame {
         return text(rows)
     }
 }
+
+internal fun shouldCommitNativeSync(
+    ownerGeneration: Int,
+    currentGeneration: Int,
+    requestSid: String,
+    currentSid: String?,
+    nativePaused: Boolean,
+    requestPauseEpoch: Int,
+    currentPauseEpoch: Int,
+    closingNativePage: Boolean
+): Boolean =
+    currentGeneration == ownerGeneration &&
+        currentSid == requestSid &&
+        !nativePaused &&
+        currentPauseEpoch == requestPauseEpoch &&
+        !closingNativePage

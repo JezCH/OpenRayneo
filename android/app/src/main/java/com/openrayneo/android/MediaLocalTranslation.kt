@@ -41,6 +41,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
     private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit,
                            val draft: Boolean = false, val mediaBurst: Boolean = false,
+                           val retainAccepted: Boolean = false,
                            val queuedAt: Long = SystemClock.elapsedRealtime())
     var state = LocalMediaTranslationState(); private set
 
@@ -163,7 +164,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private fun enqueue(id: String, language: String, steps: List<String>, text: String, callback: (Result<String>) -> Unit,
                         mediaBurst: Boolean = false, retainAccepted: Boolean = false): Boolean {
         if (closed || activeSession != id || !state.readyFor(language) || !validInput(text)) return false
-        val job = Job(id, steps, text, callback, mediaBurst = mediaBurst)
+        val job = Job(id, steps, text, callback, mediaBurst = mediaBurst, retainAccepted = retainAccepted)
         var skipped = 0
         var schedule = false
         synchronized(lock) {
@@ -171,9 +172,13 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
             if (pending.peekFirst()?.draft == true) pending.removeFirst()
             val limit = if (retainAccepted) 4 else if (mediaBurst) 2 else 1
             if (retainAccepted && pending.size >= limit) return false
-            while (pending.size >= limit) {
-                if (!pending.removeFirst().draft) skipped++
+            var remaining = pending.size
+            while (pending.size >= limit && remaining-- > 0) {
+                val head = pending.removeFirst()
+                if (head.retainAccepted) pending.addLast(head)
+                else if (!head.draft) skipped++
             }
+            if (!retainAccepted && pending.size >= limit) return false
             pending.addLast(job)
             if (!draining) { draining = true; schedule = true }
         }
