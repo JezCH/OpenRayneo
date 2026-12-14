@@ -115,11 +115,41 @@ class ProviderFailureSignalsTest {
         val mixed = ProviderFailureSignals.classify(429, 2, null, header(resetTokensSeconds = 90))
         assertEquals(ProviderFailureSignals.Kind.RATE_DAY, mixed.kind)
         assertEquals(90L, mixed.retryAfterSeconds)
-        // Two short windows stay a minute, and the request goes out at the earliest one.
+        // Two short windows stay a minute, but an unknown balance must not shorten the wait.
         val short = ProviderFailureSignals.classify(429, null, null,
             header(resetRequestsSeconds = 2, resetTokensSeconds = 55))
         assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, short.kind)
-        assertEquals(2L, short.retryAfterSeconds)
+        assertEquals(55L, short.retryAfterSeconds)
+    }
+
+    @Test fun retryAfterIsNotShortenedByAnotherReset() {
+        val signal = ProviderFailureSignals.classify(429, 30, null, header(resetTokensSeconds = 2))
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, signal.kind)
+        assertEquals(30L, signal.retryAfterSeconds)
+    }
+
+    @Test fun aNonemptyDailyBucketDoesNotTurnTokenRefusalIntoDayCooldown() {
+        val signal = ProviderFailureSignals.classify(429, 8, null, header(
+            remainingRequests = 500, remainingTokens = 0,
+            resetRequestsSeconds = 3_600, resetTokensSeconds = 7))
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, signal.kind)
+        assertEquals(8L, signal.retryAfterSeconds)
+    }
+
+    @Test fun bothExhaustedBucketsMustHaveTimeToRecover() {
+        val signal = ProviderFailureSignals.classify(429, null, null, header(
+            remainingRequests = 0, remainingTokens = 0,
+            resetRequestsSeconds = 2, resetTokensSeconds = 55))
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, signal.kind)
+        assertEquals(55L, signal.retryAfterSeconds)
+    }
+
+    @Test fun positiveTokensMayStillBeInsufficientForTheRequest() {
+        val signal = ProviderFailureSignals.classify(429, null, null, header(
+            remainingRequests = 500, remainingTokens = 1,
+            resetRequestsSeconds = 3_600, resetTokensSeconds = 7))
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, signal.kind)
+        assertEquals(7L, signal.retryAfterSeconds)
     }
 
     @Test fun whatTheBodyNamesBeatsWhatTheHeadersSay() {

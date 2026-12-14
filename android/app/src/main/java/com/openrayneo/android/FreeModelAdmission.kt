@@ -660,13 +660,16 @@ internal class FreeModelAdmission(
     }
 
     /**
-     * The instant a daily refusal may be retried: the provider's own reset when it publishes one
-     * (a calendar-day bucket), otherwise a bounded wait that re-probes rather than assuming a day.
+     * The instant a daily refusal may be retried: a calendar bucket must pass both its reset
+     * and any explicit server wait (within the existing safety cap). Rolling buckets keep the
+     * bounded re-probe policy rather than assuming a full day.
      */
     private fun dayWaitUntil(scope: QuotaScope, now: Long, retryAfterSeconds: Long?): Long {
         val reset = scope.nextReset(now)
-        val target = if (reset > now) reset
-            else now + (retryAfterSeconds ?: DAY_PROBE_SECONDS).coerceIn(60L, DAY / 1_000L) * 1_000L
+        val target = if (reset > now) {
+            val declared = retryAfterSeconds?.coerceIn(0L, MAX_DAY_WAIT / 1_000L)?.let { now + it * 1_000L } ?: now
+            maxOf(reset, declared)
+        } else now + (retryAfterSeconds ?: DAY_PROBE_SECONDS).coerceIn(60L, DAY / 1_000L) * 1_000L
         return minOf(target, now + MAX_DAY_WAIT)
     }
 
