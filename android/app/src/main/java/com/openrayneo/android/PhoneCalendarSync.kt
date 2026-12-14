@@ -110,7 +110,8 @@ internal class PhoneCalendarSync(private val context: Context) {
             val hashes = row.getJSONArray("signatures")
             Owned(row.getString("key"), row.getLong("id"), (0 until hashes.length()).map { hashes.getString(it) }.toSet())
         }
-    fun managedIds(device: String): Set<Long> = ledger(device).map { it.id }.toSet()
+    // Keep ownership evidence for re-enable, but do not lock manual edits after sync is disabled.
+    fun managedIds(device: String): Set<Long> = if (enabled(device)) ledger(device).map { it.id }.toSet() else emptySet()
     private fun save(device: String, rows: List<Owned>) {
         val value = JSONArray(rows.map { JSONObject().put("key", it.key).put("id", it.id)
             .put("signatures", JSONArray(it.signatures.toList())) })

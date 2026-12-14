@@ -247,7 +247,8 @@ internal class CompanionContent(private val context: Context, private val reques
         phoneCalendar.configure(target.device, selection, enabled)
         calendarAttempt = null
         state = state.copy(phoneCalendarSelected = selection, phoneCalendarEnabled = enabled,
-            phoneCalendarStatus = if (enabled) "휴대폰 일정 동기화 대기" else "자동 동기화 중지 · 기존 안경 일정 유지")
+            phoneCalendarManaged = phoneCalendar.managedIds(target.device),
+            phoneCalendarStatus = if (enabled) "휴대폰 일정 동기화 대기" else "자동 동기화 중지 · 기존 안경 일정 편집 가능")
         changed()
         if (enabled) pollPhoneCalendar()
     }
