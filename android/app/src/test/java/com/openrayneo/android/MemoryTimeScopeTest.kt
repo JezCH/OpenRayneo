@@ -63,6 +63,22 @@ class MemoryTimeScopeTest {
     }
 
     @Test
+    fun unicodeDateBoundariesCannotBecomeUnscopedSearch() {
+        val separators = listOf(":", ";", "；", "/", "·", "：", "?", "？", "!", "。", "、", "…",
+            "–", "—", "~", "～", "•", "\u00a0", "\u3000", "\n")
+        val cues = listOf("오늘", "내일", "오늘에는", "지난해에도", "2026-12-13", "지난주에는")
+        for (cue in cues) for (separator in separators) {
+            val query = cue + separator + "회의"
+            assertTrue("expected date boundary for: $query", MemoryTimeScope.hasLeadingDate(query))
+            assertNull("expected refusal for: $query", MemoryTimeScope.resolve(query, now, zone))
+        }
+        for (query in listOf("오늘: 회의", "내일: 회의", "오늘; 회의", "오늘/회의", "오늘·회의", "오늘은 : 회의")) {
+            assertTrue(MemoryTimeScope.hasLeadingDate(query))
+            assertNull(MemoryTimeScope.resolve(query, now, zone))
+        }
+    }
+
+    @Test
     fun supportedDatesAndRangesRemainResolvable() {
         val single = MemoryTimeScope.resolve("오늘 회의", now, zone)
         assertNotNull(single)
@@ -77,6 +93,9 @@ class MemoryTimeScopeTest {
         val fromTo = MemoryTimeScope.resolve("지난주부터 이번주까지 회의", now, zone)
         assertNotNull(fromTo)
         assertEquals("회의", fromTo!!.query)
+        assertNotNull(MemoryTimeScope.resolve("어제 ～ 오늘 회의", now, zone))
+        assertNotNull(MemoryTimeScope.resolve("2026-12-12~2026-12-13 회의", now, zone))
+        assertNotNull(MemoryTimeScope.resolve("오늘 회의: 정리", now, zone))
     }
 
     @Test
@@ -86,6 +105,8 @@ class MemoryTimeScopeTest {
             "내일신문 기사",
             "작년신문 기사",
             "다음해설 안내",
+            "오늘의집 배송",
+            "지난해설 자료",
             "회의 안건",
             "프로젝트 일정",
         )
