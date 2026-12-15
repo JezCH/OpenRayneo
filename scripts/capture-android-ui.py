@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PACKAGE = "com.openrayneo.android"
-TABS = ("홈", "AI", "기억", "도구", "기기")
+TABS = ("비서", "지식", "업무", "도구", "시스템")
 
 # Every suite the workflow can request. `ui-evidence-scope.py` owns the same
 # list; `ui-evidence-plan-test.py` fails when the two drift apart.
@@ -232,7 +232,7 @@ def check_home(root, size, scale, out, case):
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
                        if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
             save_check(out, case + "-home-draft-in-ai", tree()[0])
-            enter_tab("홈")
+            enter_tab("비서")
             _, root = tree()
             _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
@@ -318,7 +318,7 @@ def seek_exact_action(root, token, size, direction=1, steps=20):
 def check_caption_workspace(root, size, scale, out, case):
     # Check the actual home shortcuts and selected mode without starting a
     # session, pairing, requesting Android permission or using the microphone.
-    enter_tab("홈")
+    enter_tab("비서")
     try:
         _, root = tree()
         _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
@@ -672,7 +672,7 @@ def assert_disabled_action(root, token, size):
 def check_optical_device(root, size, out, case):
     # The fresh emulator has no paired glasses or readback. Never tap a
     # device command, forge a reported value, or infer physical HUD success.
-    enter_tab("기기")
+    enter_tab("시스템")
     _, root = tree()
     node, _ = seek_exact_action(root, "안경 설정", size, steps=24)
     tap_node(node)
@@ -886,7 +886,7 @@ def nexus_tap(root, token, size, direction=1):
     return tree()[1]
 
 def check_nexus(root, size, out, case):
-    enter_tab("홈")
+    enter_tab("비서")
     try:
         _,root = tree()
         entry,root = seek_exact_action(root,"넥서스",size)
@@ -897,7 +897,7 @@ def check_nexus(root, size, out, case):
         adb("shell","input","keyevent","4")
         time.sleep(.8)
         _,root = tree()
-        assert find_tab(root,"홈") is not None, "Nexus system Back did not return to home"
+        assert find_tab(root,"비서") is not None, "Nexus system Back did not return to home"
         entry,root = seek_exact_action(root,"넥서스",size)
         tap_node(entry)
         _,root = tree()
@@ -1132,7 +1132,7 @@ def check_settings_tasks(root, size, out, case):
     tap_node(node)
     _, root = tree()
     _, root = seek_label(root, "안경 음성 인식 모델", size)
-    assert selected_label(root, "음성 모델"), "search did not focus ASR category"
+    assert matching_nodes(root, "안경 음성 인식 모델"), "search did not focus ASR page"
     save_check(out, case + "-settings-search-asr", tree()[0])
     adb("shell", "input", "keyevent", "4")
     time.sleep(.8)
@@ -1164,35 +1164,41 @@ def check_settings_tasks(root, size, out, case):
         tap_node(node)
         _, root = tree()
         assert selected_label(root, "일본어"), "answer language draft selection not observed"
-        node, _ = seek_exact_action(root, "음성 모델", size, direction=-1)
-        tap_node(node)
-        raw, root = tree()
-        save_check(out, case + "-voice-category-after-tap", raw)
-        assert selected_label(root, "음성 모델"), "ASR category did not become selected"
-        _, root = seek_label(root, "안경 음성 인식 모델", size)
-        save_check(out, case + "-voice-asr-category", tree()[0])
-        node, _ = seek_exact_action(root, "언어·재생", size, direction=-1)
-        tap_node(node)
-        raw, root = tree()
-        save_check(out, case + "-voice-language-after-tap", raw)
-        assert selected_label(root, "언어·재생"), "language category did not become selected"
-        _, root = seek_label(root, "일본어", size)
-        assert selected_label(root, "일본어"), "voice draft lost on category change"
-        save_check(out, case + "-voice-draft-preserved", tree()[0])
-        # Restore the test draft without invoking persistent save.
-        node, _ = seek_label(root, "기본 한국어로 복원", size)
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+        _, root = tree()
+        _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+        node, _ = seek_label(root, "음성 인식 모델", size)
         tap_node(node)
         _, root = tree()
-        for chip, label, evidence in (
-            ("답변 표시", "안경 답변 최대 글자 수", "voice-answer-output"),
-            ("요약 모델", "롤링·하루 마감·기록 종료 요약 자동 생성", "voice-auto-summary"),
-            ("기본 호출", "음성 깨우기로 깨우면 자동 응답", "voice-native-wake"),
-            ("자동화·알림", "OpenRayneo 안경 알림 전송", "voice-focus"),
+        _, root = seek_label(root, "안경 음성 인식 모델", size)
+        assert matching_nodes(root, "이 설정 영역의 변경값만 저장"), "ASR page must save only its own settings"
+        save_check(out, case + "-voice-asr-category", tree()[0])
+        adb("shell", "input", "keyevent", "4")
+        time.sleep(.8)
+        _, root = tree()
+        _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+        node, _ = seek_label(root, "언어 및 음성 재생", size)
+        tap_node(node)
+        _, root = tree()
+        _, root = seek_label(root, "일본어", size)
+        assert selected_label(root, "일본어"), "voice draft lost across separate setting pages"
+        save_check(out, case + "-voice-draft-preserved", tree()[0])
+        node, _ = seek_label(root, "기본 한국어로 복원", size)
+        tap_node(node)
+        for title, label, evidence in (
+            ("안경 답변 표시", "안경 답변 최대 글자 수", "voice-answer-output"),
+            ("기록 요약 모델", "롤링·하루 마감·기록 종료 요약 자동 생성", "voice-auto-summary"),
+            ("기본 AI 호출", "음성 깨우기로 깨우면 자동 응답", "voice-native-wake"),
+            ("자동화·집중 모드", "OpenRayneo 안경 알림 전송", "voice-focus"),
         ):
-            node, _ = seek_exact_action(root, chip, size, direction=-1)
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.8)
+            _, root = tree()
+            _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+            node, _ = seek_label(root, title, size, steps=30)
             tap_node(node)
             _, root = tree()
-            assert selected_label(root, chip), f"wrong voice category: {chip}"
             _, root = seek_label(root, label, size)
             save_check(out, case + "-" + evidence, tree()[0])
         return {"model_browse_without_change": True, "credential_editor_cancelled": True,
@@ -1319,7 +1325,7 @@ def check_lyrics_input(root, size, out, case):
         back_to_root(out, case, "lyrics-input")
 
 def check_notifications(root, size, out, case):
-    enter_tab("기기")
+    enter_tab("시스템")
     _, root = tree()
     node, _ = seek_label(root, "휴대폰 알림", size)
     tap_node(node)
@@ -1343,7 +1349,11 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    root = open_tool(root, size, "할 일")
+    enter_tab("업무")
+    _, root = tree()
+    node, _ = seek_exact_action(root, "할 일", size)
+    tap_node(node)
+    _, root = tree()
     try:
         _, root = seek_label(root, "할 일 목록", size)
         assert selected_label(root, "할 일"), "direct todo entry did not focus todo"
@@ -1526,26 +1536,38 @@ def main():
                     for title in TABS:
                         find_tab(root, title)
                     visible = labels(root)
-                    required = {0: ("현재 활동", "질문하기"), 1: ("AI에 연결해야", "AI 연결 대기", "무엇을 도와드릴까요?", "질문 입력 가능", "연결 또는 설정 확인", "연결·설정 확인", "서비스 상태 미확인"),
-                                2: ("기억 및 음성 기록", "저장된 기록"), 3: ("전체 도구",),
-                                4: ("RayNeo iO", "통신 및 기기 응답", "안경 사용 및 설정")}[index]
+                    required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
+                                2: ("계획", "작업 및 승인"), 3: ("전체 도구",),
+                                4: ("기기 및 시스템 상태", "설정 찾기")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
                     evidence.append({"case": case, "tab": tab, "file": name + ".png",
                                      "native": True, "check": "actual app, selected tab, destination content"})
-                if index in (0, 1):
-                    check = "home-shortcuts" if index == 0 else "ai-setup-input"
+                if index == 0:
+                    check = "home-shortcuts"
                     with Stage(case, check):
                         try:
-                            result = (check_home(root, size, scale, a.out, case) if index == 0
-                                      else check_ai(root, size, scale, a.out, case))
+                            result = check_home(root, size, scale, a.out, case)
                             checks.append({"case": case, "check": check, "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
                             failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
                             checks.append(failure)
                             failures.append(failure)
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
-                if "ai-edit" in suites and index == 1:
+                if index == 0:
+                    with Stage(case, "ai-setup-input"):
+                        try:
+                            enter_tab("비서")
+                            _, root = tree()
+                            root = action(root, "AI에서 이어서", size, direction=-1)
+                            result = check_ai(root, size, scale, a.out, case)
+                            checks.append({"case": case, "check": "ai-setup-input", "passed": True, **result})
+                        except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
+                            failure = {"case": case, "check": "ai-setup-input", "passed": False, "error": str(exc)}
+                            checks.append(failure)
+                            failures.append(failure)
+                            print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
+                if "ai-edit" in suites and index == 0:
                     with Stage(case, "ai-edit"):
                         try:
                             _, root = tree()
@@ -1573,11 +1595,11 @@ def main():
                         # The existing navigation test starts at its search field.
                         if "task-first" in suites and scale == 1.0:
                             _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
-                if "task-first" in suites and (index == 2 or index == 3 and scale == 1.0):
-                    check = "memory-library" if index == 2 else "navigation-task"
+                if "task-first" in suites and (index == 1 or index == 3 and scale == 1.0):
+                    check = "memory-library" if index == 1 else "navigation-task"
                     with Stage(case, check):
                         try:
-                            result = (check_memory(root, size, scale, a.out, case) if index == 2
+                            result = (check_memory(root, size, scale, a.out, case) if index == 1
                                       else check_navigation_task(root, size, a.out, case))
                             checks.append({"case": case, "check": check, "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:

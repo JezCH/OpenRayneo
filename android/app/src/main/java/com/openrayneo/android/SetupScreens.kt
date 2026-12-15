@@ -301,13 +301,13 @@ internal fun SettingsScreen(
             open(checkNotNull(feature.route))
         }
     }
-    val catalogGroups = CompanionRoutePolicy.settings
+    val catalogGroups = (if (terms.isEmpty()) CompanionRoutePolicy.primarySettings else CompanionRoutePolicy.settings)
         .filter { it.id != "app-update" || AppUpdate.supported }
         .groupBy { checkNotNull(it.setting).group }
-    val groups = catalogGroups.filterKeys { it != "시스템" }.map { (group, entries) ->
+    val groups = catalogGroups.filterKeys { it != "앱 환경" }.map { (group, entries) ->
         group to entries.map(::row)
     } + listOf(
-        "휴대폰 권한" to listOf(
+        "권한 및 동의" to listOf(
             SettingsDestination("근처 기기", if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
                 Icons.Outlined.Bluetooth, "블루투스") { actions.appSettings() },
             SettingsDestination("위치 접근 권한", "현재 위치 · 날씨 · 길 안내",
@@ -319,7 +319,7 @@ internal fun SettingsScreen(
                 if (model.backgroundNotifications) actions.appSettings() else actions.notificationPermission()
             },
         ),
-        "시스템" to (catalogGroups["시스템"].orEmpty().map(::row) +
+        "앱 환경" to (catalogGroups["앱 환경"].orEmpty().map(::row) +
             SettingsDestination("사용 안내 다시 보기", "", Icons.Outlined.Explore, "온보딩 앱 정보", open = replay)),
     )
     val matches = groups.mapNotNull { (group, rows) ->
@@ -352,6 +352,13 @@ internal fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         OpticalSearchField(query, { query = it }, "설정 찾기")
+        if (terms.isEmpty()) {
+            SectionLabel("기기 및 시스템 상태")
+            SettingsGroup {
+                SettingsRow("기기 관리", "안경 연결 · 화면 · 오디오 · 컴퓨터", Icons.Outlined.Bluetooth) { open("device-overview") }
+                SettingsRow("넥서스", "시스템 현황 · 기능 관계 · 진단 및 복구", Icons.Outlined.Hub) { open("nexus") }
+            }
+        }
         if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size } + shortcuts.size + if (showAppearance) 1 else 0}개")
         matches.forEach { (group, rows) ->
             SectionLabel(group)
