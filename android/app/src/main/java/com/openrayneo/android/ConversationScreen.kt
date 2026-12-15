@@ -117,7 +117,13 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     // The memory tab is a library first. Recording setup/live transcript is a separate
     // task, while the current session and emergency stop stay in the compact header.
     var recordingExpanded by rememberSaveable { mutableStateOf(false) }
-    var managementExpanded by rememberSaveable { mutableStateOf(false) }
+    var knowledgeMode by rememberSaveable { mutableStateOf("records") }
+    var memoryQuery by rememberSaveable { mutableStateOf("") }
+    val memoryTerms = CompanionRoutePolicy.searchTerms(memoryQuery)
+    androidx.activity.compose.BackHandler(enabled = knowledgeMode == "memories") {
+        knowledgeMode = "records"
+        recordListState.requestScrollToItem(0)
+    }
     val liveRecording = state.running || state.stopping || s.alwaysOnResumePending
     val linked = s.available && s.glasses.link.phase == LinkPhase.FULL && !s.glasses.disconnecting
     val startReady = linked && state.modelReady && model.recommendedEditable &&
@@ -257,7 +263,17 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "record-search") {
             if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
-            OpticalSearchField(query, { query = it }, "원문, 인물, 기억 검색")
+            if (knowledgeMode == "records") OpticalSearchField(query, { query = it }, "원문, 인물, 기억 검색")
+            else OpticalSearchField(memoryQuery, { memoryQuery = it }, "기억 내용·인물 검색")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("records" to "기록", "memories" to "기억").forEach { (id, label) ->
+                    FilterChip(selected = knowledgeMode == id, onClick = { knowledgeMode = id },
+                        label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
+                }
+                TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
+                TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("개인화") }
+            }
+            if (knowledgeMode == "records") {
             // Filter the recorded mode, not words in a title or the microphone source.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(null to "모든 유형", ConversationMode.DAILY to "일상 기록",
@@ -290,29 +306,35 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 FilterChip(searchAllDates, { searchAllDates = true }, label = { Text("전체 기간") })
                 FilterChip(!searchAllDates, { searchAllDates = false }, label = { Text("선택한 기간") })
             }
+            }
         }
-        item(key = "memory-topics") { TopicPanel(topicState, topicId) { topicId = it } }
-        item(key = "memory-management") {
-            // Management is a secondary task; keep the archive's reading plane close
-            // to search and period selection. The explicit disclosure survives navigation.
-            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = { managementExpanded = !managementExpanded },
-                    modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
-                    Text(if (managementExpanded) "기억 관리 접기" else "기억 관리 펼치기",
-                        modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelLarge)
-                    Icon(if (managementExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        contentDescription = null)
-                }
-                if (managementExpanded) {
-                    if (state.people.isEmpty()) Note("등록된 인물 없음")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
-                        TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("나에 대한 정보") }
-                        TextButton(onClick = { open("voice-memory") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("기억 활용 설정") }
+        if (knowledgeMode == "memories") {
+            val memories = state.records.sortedByDescending { it.createdAt }.flatMap { row ->
+                row.memories.filter { memory ->
+                    CompanionRoutePolicy.matches(memoryTerms, memory.subject, memory.text, KoreanLanguage.memoryKind(memory.kind))
+                }.map { memory -> row to memory }
+            }
+            item(key = "attributed-memory-heading") {
+                SectionLabel("출처가 있는 기억 · ${memories.size}개")
+                ToolOutlinedButton(onClick = { open("voice-memory") }, modifier = Modifier.fillMaxWidth()) { Text("기억 활용 설정") }
+                if (memories.isEmpty()) Note(if (memoryTerms.isEmpty()) "저장된 기록에서 추출된 기억이 없습니다." else "일치하는 기억 없음")
+            }
+            items(memories, key = { (row, memory) -> "memory:${row.id}:${memory.id}" }) { (row, memory) ->
+                val sourceCount = memory.sourceIds.count { id -> row.segments.any { it.id == id } }
+                OpticalArchiveEntry(onClick = { selected = row.id; sourceFocus = null }) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
+                        Text(memory.text, style = opticalReadingStyle())
+                        Note("${row.title} · ${localDate(row.createdAt)} · 연결 원문 $sourceCount/${memory.sourceIds.size}개")
+                        if (sourceCount < memory.sourceIds.size || sourceCount == 0)
+                            OpticalStateLine("원문 확인 필요", OpticalStatusTone.ACTION)
+                        Text("원본 기록·기억 수정 열기", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
+            return@LazyColumn
         }
+        item(key = "memory-topics") { TopicPanel(topicState, topicId) { topicId = it } }
         if (chosenTopic != null) {
             val linkedRecords = matchingRecords.filter { it.id in chosenTopic.recordIds }.sortedByDescending { it.createdAt }
             item {

@@ -1211,11 +1211,10 @@ internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistan
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "work-planning") {
             OpticalPanel {
-                Text("계획", style = MaterialTheme.typography.titleMedium,
+                Text("오늘의 계획", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
-                ToolOutlinedButton(onClick = { open("content-tasks") }, modifier = Modifier.fillMaxWidth()) { Text("할 일") }
-                ToolOutlinedButton(onClick = { open("content-schedule") }, modifier = Modifier.fillMaxWidth()) { Text("일정") }
-                ToolOutlinedButton(onClick = { open("follow-up-inbox") }, modifier = Modifier.fillMaxWidth()) { Text("추천 후보 · 일정과 할 일") }
+                WorkspacePlanSummary(model, open)
+                ToolOutlinedButton(onClick = { open("follow-up-inbox") }, modifier = Modifier.fillMaxWidth()) { Text("추천 일정 및 할 일") }
             }
         }
         item(key = "work-current") {
@@ -1230,7 +1229,7 @@ internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistan
                     if (s.computerRunning || s.phoneRunning) OpticalStateLine("AI 응답 또는 PC 작업 처리 중", OpticalStatusTone.ACTIVE)
                     if (!s.aiHasWorkAttention && !s.computerRunning && !s.phoneRunning) Note("현재 확인할 실행·승인 요청 없음")
                 }
-                ToolButton(onClick = openAssistant, modifier = Modifier.fillMaxWidth()) { Text("비서에게 작업 요청 · 결과 확인") }
+                ToolButton(onClick = openAssistant, modifier = Modifier.fillMaxWidth()) { Text("EDITH에 작업 요청") }
             }
         }
         s.agentReviews.forEach { review ->
@@ -1238,6 +1237,10 @@ internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistan
         }
         s.approvals.forEach { request ->
             item(key = "approval:${request.id}") { ApprovalCard(model, request) }
+        }
+        if (s.agentReceipts.isEmpty()) item(key = "work-results-empty") {
+            SectionLabel("작업 결과")
+            Note(if (s.available) "현재 보존된 작업 기록 없음" else "서비스 연결 후 작업 기록 확인")
         }
         if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
             historyExpanded, { historyExpanded = !historyExpanded },

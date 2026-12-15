@@ -681,7 +681,8 @@ private fun NexusDesignGraph(
         }
     }
     // Independent axes preserve scroll fractions in the compressed overview.
-    // A tap moves the viewport; it never selects or runs a feature.
+    // A node tap selects that feature; empty space pans the detail viewport.
+    // Neither action runs a feature or changes its service state.
     Text("전체 기능도 · ${catalog.features.size}개 대표 기능", style = MaterialTheme.typography.titleSmall,
         modifier = Modifier.semantics { heading() })
     Box(Modifier.fillMaxWidth().height(if (historicalIds == null) 180.dp else 116.dp).clip(OpticalControlShape)
@@ -691,15 +692,28 @@ private fun NexusDesignGraph(
             // position is the real scroll offset, not the last requested tap.
             val x = horizontal.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { horizontal.value * 100L / it } ?: 0L
             val y = vertical.maxValue.takeIf { it in 1 until Int.MAX_VALUE }?.let { vertical.value * 100L / it } ?: 0L
-            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}% · 실제 지도 높이 ${viewport.height}px. 선택 위치 버튼과 기능 검색으로도 이동할 수 있습니다."
+            contentDescription = "전체 기능 지도 위치 X ${x}% Y ${y}% · 실제 지도 높이 ${viewport.height}px. 기능을 탭하여 선택하거나 빈 공간을 탭하여 이동합니다. 기능 검색으로도 선택할 수 있습니다."
         }
         .testTag("nexus-graph-minimap")
-        .pointerInput(canvasWidth, canvasHeight, viewport) {
+        .pointerInput(canvasWidth, canvasHeight, viewport, selectedId) {
             detectTapGestures { point ->
                 if (size.width > 0 && size.height > 0 && viewport.width > 0 && viewport.height > 0 &&
                     horizontal.maxValue != Int.MAX_VALUE && vertical.maxValue != Int.MAX_VALUE) {
-                    val targetX = (point.x / size.width * canvasWidth - viewport.width / 2f).toInt()
-                    val targetY = (point.y / size.height * canvasHeight - viewport.height / 2f).toInt()
+                    val px = point.x / size.width * canvasWidth
+                    val py = point.y / size.height * canvasHeight
+                    val hit = positions.entries.firstOrNull { (_, cell) ->
+                        val (x, y) = cell
+                        val left = with(density) { (inset + stepX * x).toPx() }
+                        val top = with(density) { (inset + stepY * y).toPx() }
+                        px >= left && px <= left + with(density) { nodeWidth.toPx() } &&
+                            py >= top && py <= top + with(density) { nodeHeight.toPx() }
+                    }?.key
+                    if (hit != null && hit != selectedId) {
+                        select(hit)
+                        return@detectTapGestures
+                    }
+                    val targetX = (px - viewport.width / 2f).toInt()
+                    val targetY = (py - viewport.height / 2f).toInt()
                     scope.launch {
                         horizontal.scrollTo(targetX.coerceIn(0,horizontal.maxValue))
                         vertical.scrollTo(targetY.coerceIn(0,vertical.maxValue))
@@ -737,14 +751,22 @@ private fun NexusDesignGraph(
                     f.id == selectedId || inSample || f.id in traceEndpoints -> colors.primary
                     else -> nodeInk(tone)
                 }
-                drawRect(ink.copy(alpha = if (coverageMode || f.id == selectedId || inSample || f.id in traceEndpoints || tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) 0.9f
-                    else if (!isolating && f.id in related) 0.55f else 0.18f),start,extent)
+                val emphasis = coverageMode || f.id == selectedId || inSample || f.id in traceEndpoints ||
+                    tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION
+                // Opaque reading surface keeps text contrast independent of the status color.
+                drawRect(colors.surface,start,extent)
+                drawRect(ink.copy(alpha = if (emphasis) 0.24f else 0.07f),start,extent)
+                drawRect(ink.copy(alpha = if (emphasis) 1f else .58f),start,extent,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = if (emphasis) 1.2.dp.toPx() else .65.dp.toPx()))
                 if (extent.width >= 14.dp.toPx() && extent.height >= 8.dp.toPx()) {
                     idPaint.textSize = minOf(10.dp.toPx(), extent.height * .78f)
-                    if (idPaint.measureText(f.id) + 2.dp.toPx() <= extent.width) {
-                        drawContext.canvas.nativeCanvas.drawText(f.id, start.x + extent.width / 2f,
-                            start.y + extent.height / 2f - (idPaint.ascent() + idPaint.descent()) / 2f, idPaint)
-                    }
+                    val available = extent.width - 2.dp.toPx()
+                    // Prefer the actual feature name, then its first meaningful segment,
+                    // then the stable ID. Never substitute a made-up capability.
+                    val shortName = f.title.substringBefore('·').substringBefore(' ').trim()
+                    val label = listOf(f.title, shortName, f.id).firstOrNull { it.isNotBlank() && idPaint.measureText(it) <= available }
+                    if (label != null) drawContext.canvas.nativeCanvas.drawText(label, start.x + extent.width / 2f,
+                        start.y + extent.height / 2f - (idPaint.ascent() + idPaint.descent()) / 2f, idPaint)
                 }
                 if (f.id == selectedId || f.id in traceEndpoints) drawRect(colors.primary,start,extent,
                     style=androidx.compose.ui.graphics.drawscope.Stroke(width=1.5.dp.toPx()))
@@ -758,7 +780,25 @@ private fun NexusDesignGraph(
                 drawRect(colors.primary,Offset(left,top),rect,style=androidx.compose.ui.graphics.drawscope.Stroke(width=2.dp.toPx()))
             }
         })
-    Note(if (coverageMode) "점선: 설계 관계 · 색: 진단 연결 범위" else "점선: 설계 관계 · 색: 관련 상태 · 전체 지도에서 탭하여 이동")
+    Note(if (coverageMode) "점선: 설계 관계 · 색: 진단 연결 범위" else "점선: 설계 관계 · 기능 탭: 선택 · 빈 공간 탭: 이동")
+    if (!coverageMode && historicalIds == null) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            listOf("오류" to OpticalStatusTone.ERROR, "확인·제한" to OpticalStatusTone.ACTION,
+                "작동" to OpticalStatusTone.ACTIVE, "대기" to OpticalStatusTone.WAITING,
+                "기타·미확인" to OpticalStatusTone.NEUTRAL).forEach { (label, tone) ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Box(Modifier.size(8.dp).background(nodeInk(tone), androidx.compose.foundation.shape.CircleShape))
+                    Text(label, style = MaterialTheme.typography.labelSmall)
+                }
+            }
+        }
+    }
+    selected?.let {
+        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall,
+            modifier = Modifier.testTag("nexus-graph-selection"))
+        val (label, tone) = flag(it)
+        OpticalStateLine(label, tone)
+    }
     navigation()
     Text(if (historicalIds == null) "상세 기능도" else "과거 표본 · 상세 기능도",
         style = MaterialTheme.typography.titleSmall)
@@ -880,7 +920,7 @@ private fun NexusDesignGraph(
                     .background(colors.surface)
                     .border(if (chosen || f.id in traceEndpoints) 2.dp else 1.dp,
                         if (chosen || f.id in traceEndpoints) colors.primary else if (inSample) ink
-                        else if (!isolating && f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
+                        else if (!isolating && edgeMode != "all" && f.id in related) colors.primary else colors.outlineVariant, OpticalControlShape)
                     .selectable(selected = chosen, role = Role.Button, onClick = { select(f.id) })
                     .semantics { contentDescription = "${f.id} ${f.title} · $label" }
                     .testTag(if (historicalIds == null) "nexus-graph-node-${f.id}" else "nexus-past-node-${f.id}")
@@ -899,14 +939,6 @@ private fun NexusDesignGraph(
             }
         }
     }
-    selected?.let {
-        Text("${it.id} ${it.title}", style = MaterialTheme.typography.titleSmall,
-            modifier = Modifier.testTag("nexus-graph-selection"))
-        val (label, tone) = flag(it)
-        OpticalStateLine(label, tone)
-        if (coverageMode) Text(coverageLabel(it.id), modifier = Modifier.testTag("nexus-coverage-selection"),
-            style = MaterialTheme.typography.labelLarge, color = displayInk(it.id))
-    }
     if (snapshot != null && historicalIds == null) {
         ToolOutlinedButton(onClick = { coverageRequested = !coverageRequested },
             modifier = Modifier.fillMaxWidth().semantics {
@@ -915,6 +947,8 @@ private fun NexusDesignGraph(
             Text(if (coverageMode) "관련 상태 지도 보기" else "진단 연결 범위 보기")
         }
         if (coverageMode) {
+            Text(coverageLabel(selectedId), modifier = Modifier.testTag("nexus-coverage-selection"),
+                style = MaterialTheme.typography.labelLarge, color = displayInk(selectedId))
             val unregistered = coverage.values.count { (_, total) -> total == 0 }
             val absent = coverage.values.count { (present, total) -> total > 0 && present == 0 }
             val partial = coverage.values.count { (present, total) -> present in 1 until total }
@@ -1099,8 +1133,58 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     val withIssues = catalog.features.count { f -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP } }
     Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
     Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
-    NexusDesignGraph(current.id, snapshot, ::flag, { id -> catalogOpen = false; select(id) }, openEvidence,
-        navigation = navigation)
+    NexusDesignGraph(current.id, snapshot, ::flag, { id -> query = ""; catalogOpen = false; select(id) }, openEvidence,
+        navigation = {
+        OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
+        ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen },
+            modifier = Modifier.fillMaxWidth().testTag("nexus-catalog-toggle")) {
+            Text(if (catalogOpen) "기능 목록 접기" else "전체 기능 목록 (${catalog.features.size})")
+        }
+        if (catalogOpen || query.isNotBlank()) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
+                    ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
+                }
+            }
+            val matching = catalog.search(query, titles).filter { f ->
+                when (filter) {
+                    "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
+                    "observed" -> present(f).isNotEmpty()
+                    "unmapped" -> present(f).isEmpty()
+                    else -> true
+                }
+            }
+            val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
+            fun bucket(f: NexusFeatureCatalog.Feature): String = when {
+                f.id.startsWith("B") -> "base"
+                f.id.drop(1).toInt() <= 14 -> "core"
+                f.id.drop(1).toInt() <= 24 -> "work"
+                else -> "extra"
+            }
+            val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
+            if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                groups.forEach { (id, label) ->
+                    ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
+                }
+            }
+            Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
+            shown.forEach { f ->
+                val (label, tone) = flag(f)
+                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                    .clickable(role = Role.Button) {
+                        query = ""; catalogOpen = false; select(f.id)
+                        returnToMonitor()
+                    }
+                    .testTag("nexus-catalog-feature-${f.id}")
+                    .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                    OpticalStateLine(label, tone)
+                }
+            }
+            if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
+        }
+            navigation()
+        })
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
     ToolOutlinedButton(onClick = { openEvidence(null) },
         modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
@@ -1117,54 +1201,6 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
             Text("${snapshot.row(id)?.title ?: id} · 공유 상태 지도 (${sharedCount}개 기능)")
         }
-    }
-    ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen },
-        modifier = Modifier.fillMaxWidth().testTag("nexus-catalog-toggle")) {
-        Text(if (catalogOpen) "기능 검색·목록 접기" else "51개 기능 검색·선택")
-    }
-    if (catalogOpen) {
-        OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
-                ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
-            }
-        }
-        val matching = catalog.search(query, titles).filter { f ->
-            when (filter) {
-                "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
-                "observed" -> present(f).isNotEmpty()
-                "unmapped" -> present(f).isEmpty()
-                else -> true
-            }
-        }
-        val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
-        fun bucket(f: NexusFeatureCatalog.Feature): String = when {
-            f.id.startsWith("B") -> "base"
-            f.id.drop(1).toInt() <= 14 -> "core"
-            f.id.drop(1).toInt() <= 24 -> "work"
-            else -> "extra"
-        }
-        val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
-        if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            groups.forEach { (id, label) ->
-                ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
-            }
-        }
-        Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
-        shown.forEach { f ->
-            val (label, tone) = flag(f)
-            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-                .clickable(role = Role.Button) {
-                    catalogOpen = false; select(f.id)
-                    returnToMonitor()
-                }
-                .testTag("nexus-catalog-feature-${f.id}")
-                .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
-                OpticalStateLine(label, tone)
-            }
-        }
-        if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
     }
     val before = catalog.upstream(current.id)
     val after = catalog.downstream(current.id)

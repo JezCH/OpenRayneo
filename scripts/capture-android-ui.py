@@ -656,9 +656,11 @@ def check_memory(root, size, scale, out, case):
         save_check(out, case + "-memory-meeting-scope", tree()[0])
         root = action(root, "모든 유형", size, direction=-1)
         assert selected_label(root, "모든 유형"), "all record types not restored"
-        root = action(root, "기억 관리 펼치기", size)
-        _, root = seek_label(root, "등록된 인물 없음", size)
-        root = action(root, "나에 대한 정보", size)
+        root = action(root, "기억", size, direction=-1)
+        _, root = seek_label(root, "기억 내용·인물 검색", size)
+        _, root = seek_label(root, "출처가 있는 기억", size)
+        save_check(out, case + "-knowledge-attributed-memory", tree()[0])
+        root = action(root, "개인화", size, direction=-1)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
         # Reach existing profile controls without changing consent or saving user data.
@@ -672,9 +674,9 @@ def check_memory(root, size, scale, out, case):
         time.sleep(.7)
         _, root = tree()
         _, root = seek_label(root, "기억 활용 설정", size)
-        root = action(root, "기억 관리 접기", size, direction=-1)
-        _, root = seek_label(root, "기억 관리 펼치기", size)
-        assert not matching_nodes(root, "기억 활용 설정"), "management did not collapse"
+        root = action(root, "기록", size, direction=-1)
+        _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+        assert not matching_nodes(root, "기억 내용·인물 검색"), "memory view did not return to records"
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
             "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
@@ -1034,7 +1036,8 @@ def check_nexus(root, size, out, case):
         enter_tab("Nexus")
         _,root = tree()
         assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
-        root = nexus_tap(root,"nexus-catalog-toggle",size)
+        _,root = seek_label(root,"기능명·ID·상태 검색",size,steps=12)
+        root = type_field(root,size,"기능명·ID·상태 검색","B07")
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
@@ -1686,7 +1689,7 @@ def main():
                         find_tab(root, title)
                     visible = labels(root)
                     required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
-                                2: ("계획", "작업 및 승인"), 3: ("전체 기능",),
+                                2: ("오늘의 계획", "작업 및 승인"), 3: ("전체 기능",),
                                 4: ("Nexus", "현재 문제")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")

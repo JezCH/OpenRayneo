@@ -112,7 +112,7 @@ internal object CompanionRoutePolicy {
         Feature("korean-wake", Owner.SYSTEM, route = "korean-wake", tool = Entry("시스템 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("자동화 및 알림", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
         Feature("display-controls", Owner.SYSTEM, route = "display-controls", tool = Entry("시스템 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
         Feature("model", Owner.SYSTEM, route = "model", setting = Entry("AI 및 서비스", "모델 선택", "GPT ChatGPT API 구독 로컬 모델", "")),
-        Feature("computer", Owner.SYSTEM, route = "computer", setting = Entry("AI 및 서비스", "컴퓨터 Codex", "PC Codex 작업", "")),
+        Feature("computer", Owner.SYSTEM, route = "computer", setting = Entry("AI 및 서비스", "컴퓨터 연결", "컴퓨터 Codex PC Codex 작업", "")),
         Feature("agent-api", Owner.SYSTEM, route = "agent-api", setting = Entry("AI 및 서비스", "AI 연결 · DSH Go", "DSH Go MCP Agent USB 토큰", "")),
         Feature("voice-asr", Owner.SYSTEM, route = "voice-asr", setting = Entry("입력 및 출력", "음성 인식 모델", "ASR STT 한국어 인식 안경 마이크 자막 전문용어", "안경 마이크 · 자막 · 전문용어")),
         Feature("voice-settings", Owner.SYSTEM, route = "voice-settings", setting = Entry("입력 및 출력", "언어 및 음성 재생", "TTS 이어폰 속도 음성 출력 음성·기억 설정 내장 음성 모델 언어 기억 및 요약", "질문·답변 언어 및 출력 경로")),
@@ -121,7 +121,7 @@ internal object CompanionRoutePolicy {
         Feature("voice-focus", Owner.SYSTEM, route = "voice-focus", setting = Entry("자동화 및 알림", "자동화·집중 모드", "집중 모드 방해 금지 선제적 개입 힌트 자동화 알림 전송", "안경 알림 · 자동 힌트 · 기록 시작 허용")),
         Feature("phone-notifications", Owner.SYSTEM, route = "phone-notifications", setting = Entry("자동화 및 알림", "휴대폰 알림", "본문 표시 알림 전달", "앱별 전달")),
         Feature("voice-memory", Owner.SYSTEM, route = "voice-memory", setting = Entry("데이터 및 보안", "기억 추천 및 개인화", "자동 추천 기억 활용 동의", "기억 추천 범위")),
-        Feature("about-you", Owner.KNOWLEDGE, route = "about-you", setting = Entry("데이터 및 보안", "About You · 개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
+        Feature("about-you", Owner.KNOWLEDGE, route = "about-you", setting = Entry("데이터 및 보안", "개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
         Feature("voice-recording", Owner.SYSTEM, route = "voice-recording", setting = Entry("데이터 및 보안", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리", "기록 · 음성 보존")),
         Feature("voice-summary", Owner.SYSTEM, route = "voice-summary", setting = Entry("데이터 및 보안", "기록 요약 모델", "기억 귀속 프롬프트 자동 요약", "요약 모델 · 기억 정리 · 자동 요약")),
         Feature("voice-profiles", Owner.KNOWLEDGE, route = "voice-profiles", setting = Entry("데이터 및 보안", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
@@ -137,6 +137,13 @@ internal object CompanionRoutePolicy {
     )
     val tools = features.filter { it.tool != null }
     val primaryTools = tools.filter { it.owner == Owner.FUNCTION }
+    // These entries share the captions implementation and feature identity.
+    data class ActionVariant(val route: String, val title: String, val detail: String)
+    val captionVariants = listOf(
+        ActionVariant("caption-media-start", "영상 자막", "휴대폰 재생음 · 영상·음악"),
+        ActionVariant("caption-bilingual-start", "한영 통역", "주변 대화 · 양방향 번역"),
+        ActionVariant("caption-ambient-start", "주변 대화 자막", "안경 마이크 · 한국어 자막"),
+    )
     val workTools = tools.filter { it.owner == Owner.WORK }
     // Preserve the previously shipped settings ordering, independent of tools.
     val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "voice-alerts", "korean-wake", "feature-controls", "voice-focus", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "voice-output", "content", "teleprompter", "diagnostics", "korean-glyphs", "system-status", "app-update")
