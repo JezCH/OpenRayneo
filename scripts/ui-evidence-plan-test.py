@@ -53,41 +53,48 @@ def main():
     for suite in scope.ALL:
         check(suite in scope.GROUPS, "suite without an owning group: " + suite)
 
-    # 2. Case shards are the ones the workflow runs.
-    matrix = re.findall(r"^\s+- case: (\S+)\s*$", workflow, re.M)
-    if not matrix:
-        flow = re.search(r"^\s+case: \[([^\]]+)\]\s*$", workflow, re.M)
-        matrix = [c.strip() for c in flow.group(1).split(",")] if flow else []
-    if matrix:
-        check(matrix == list(capture.CASE_NAMES),
-              "workflow matrix %r != capture cases %r" % (matrix, capture.CASE_NAMES))
+    # 2. The selected profiles must use exactly the existing cases.
+    check(scope.CASES == capture.CASE_NAMES, "scope/capture cases differ")
     for name in capture.CASE_NAMES:
         appearance, size, density, scale = capture.CASE_BY_NAME[name][1:]
         check(re.fullmatch(r"\d+x\d+", size) is not None, name + ": bad screen size")
         check(appearance in ("dark", "light"), name + ": unknown appearance")
         check(density > 0 and scale > 0, name + ": bad density or font scale")
+    check(scope.execution_profile("pull_request", True, scope.ALL)
+          == ("smoke", scope.SMOKE, scope.CASES[:1]), "PR must select one smoke case")
+    check(scope.execution_profile("pull_request", False, ())
+          == ("none", (), scope.CASES[:1]), "non-UI PR must skip capture")
+    check(scope.execution_profile("workflow_dispatch", True, scope.ALL)
+          == ("full", scope.ALL, scope.CASES), "manual default must remain full")
+    check(scope.execution_profile("workflow_dispatch", True, scope.ALL, "focused", "nexus-ux")
+          == ("focused", ("nexus-ux",), scope.CASES[:1]), "focused selection incorrect")
+    for profile, suites in (("focused", ""), ("focused", "typo"), ("focused", "nexus-ux nexus-ux"),
+                            ("full", "nexus-ux"), ("unknown", "")):
+        try:
+            scope.execution_profile("workflow_dispatch", True, scope.ALL, profile, suites)
+        except ValueError:
+            pass
+        else:
+            check(False, "invalid manual profile accepted: " + profile + " " + suites)
+    smoke = plan("--case", scope.CASES[0], "--suites", *scope.SMOKE)
+    check(smoke["checks"] == 5 and smoke["screens"] == 5 and len(smoke["cases"]) == 1,
+          "smoke must run 5 checks and capture all 5 tabs in one case")
 
-    # 3. The workflow must drive the capture script through the shard interface.
-    #    Until the shard workflow lands, it still passes one switch per suite;
-    #    both paths are accepted but neither may select nothing.
-    if matrix:
-        for needle in ("--case \"${{ matrix.case }}\"", "--suites $suites", "--deadline-seconds",
-                       "needs.plan.outputs.suites", "ui-evidence-apk", "scripts/ui-evidence-plan-test.py"):
-            check(needle in workflow, "workflow is missing " + needle)
-        check("timeout-minutes: 45" not in workflow,
-              "the single 45-minute capture budget is still present")
-    else:
-        check('args+=("--$suite")' in workflow,
-              "the running workflow must pass one switch per selected suite")
-        for suite in capture.SUITES:
-            check(suite in workflow, "the running workflow cannot select " + suite)
+    # 3. Ensure the workflow uses the dynamic matrix and selected suites.
+    for needle in ('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}',
+                   '--case "${{ matrix.case }}"', '--suites $suites', '--deadline-seconds',
+                   'needs.plan.outputs.suites', 'needs.plan.outputs.profile',
+                   'ui-evidence-apk', 'scripts/ui-evidence-plan-test.py',
+                   'pull_request:smoke', 'workflow_dispatch:full', 'workflow_dispatch:focused',
+                   'test "$SHARD_RESULT" = success'):
+        check(needle in workflow, "workflow is missing " + needle)
 
     # 4. Classification selects what can see the change, and fails open.
     composable = lambda path, before: path.endswith("CustomThing.kt")
     def suites_for(*paths):
         return scope.classify(paths, composable, "BASE")
     check(suites_for(".github/workflows/android-ui-evidence.yml") == scope.ALL,
-          "a pipeline change must run every suite")
+          "a pipeline change must identify every affected suite")
     check(suites_for("android/app/src/main/res/values/strings.xml") == scope.ALL,
           "a resource change must run every suite")
     check(suites_for("android/app/build.gradle.kts") == scope.ALL,
@@ -116,7 +123,7 @@ def main():
         proved, selected, reason = scope.select("pull_request", "head", "false", "sha")
     finally:
         scope.git = original
-    check(proved and tuple(selected) == scope.ALL, "an unproved scope must capture every suite")
+    check(proved and tuple(selected) == scope.ALL, "an unproved scope must identify every affected suite")
     check(reason.startswith("scope not proved"), "an unproved scope must say so: " + reason)
     proved, selected, reason = scope.select("workflow_dispatch", "", "", "")
     check(proved and tuple(selected) == scope.ALL, "a manual run must capture every suite")

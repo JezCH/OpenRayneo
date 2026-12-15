@@ -11,6 +11,7 @@ classifier error must never hide a defect. The pure parts are imported by
 started.
 """
 import argparse
+import json
 import os
 import subprocess
 import sys
@@ -18,6 +19,10 @@ import sys
 # Every evidence suite, in the order the capture script runs them.
 ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
        "caption-ux", "optical-controls", "lyrics-ux", "nexus-ux")
+
+# Normal PRs prove navigation and core interaction, not all appearance variants.
+SMOKE = ("task-first", "ai-edit")
+CASES = ("dark-393dp", "light-393dp", "dark-320dp-large")
 
 PREFIX = "android/app/src/main/java/com/openrayneo/android/"
 PIPELINE = {".github/workflows/android-ui-evidence.yml",
@@ -128,6 +133,25 @@ def select(event, head, draft, sha, suites=ALL):
     return bool(selected), selected, reason
 
 
+def execution_profile(event, capture, affected, requested="", focused=""):
+    """Separate change classification from the amount of UI evidence required."""
+    if event == "pull_request":
+        return ("smoke", SMOKE, CASES[:1]) if capture else ("none", (), CASES[:1])
+    if event != "workflow_dispatch":
+        raise ValueError("unsupported UI evidence event: " + event)
+    profile = requested or "full"
+    if profile == "full":
+        if focused.strip():
+            raise ValueError("suite selection is only valid for focused evidence")
+        return "full", ALL, CASES
+    if profile == "focused":
+        chosen = focused.split()
+        if not chosen or len(set(chosen)) != len(chosen) or set(chosen) - set(ALL):
+            raise ValueError("focused evidence requires unique valid suite names")
+        return "focused", tuple(suite for suite in ALL if suite in chosen), CASES[:1]
+    raise ValueError("invalid UI evidence profile: " + profile)
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--suites", nargs="+", choices=ALL, default=list(ALL))
@@ -141,20 +165,30 @@ def main():
                                            suites)
     except BaseException as exc:  # never let the plan fail silently
         capture, selected, reason = True, suites, "scope not proved: " + type(exc).__name__
-    print("UI evidence:", reason, selected, flush=True)
+    # Scope failures still request smoke on a PR, never a silent skip.
+    # Invalid manual requests are errors, not an expensive implicit full run.
+    profile, actual, cases = execution_profile(
+        os.environ.get("EVENT", ""), capture, selected,
+        os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""))
+    print("UI evidence:", profile, reason, actual, cases, flush=True)
     outputs = os.environ.get("GITHUB_OUTPUT")
     if outputs:
         with open(outputs, "a") as f:
             f.write("capture=" + str(capture).lower() + "\n")
-            # An empty list still means "capture everything" for the fallback
-            # path; never emit a blank value that would skip every suite.
-            f.write("suites=" + " ".join(selected) + "\n")
+            f.write("profile=" + profile + "\n")
+            f.write("suites=" + " ".join(actual) + "\n")
+            f.write("matrix=" + json.dumps({"case": list(cases)}, separators=(",", ":")) + "\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a") as f:
             f.write("UI evidence: " + reason + "\n\n")
-            f.write("Selected suites: " + (", ".join(selected) or "none (not UI acceptance)") + "\n")
-    return 0 if selected or not capture else 1
+            f.write("Profile: " + profile + "\n\n")
+            f.write("Affected suites: " + (", ".join(selected) or "none") + "\n\n")
+            f.write("Executed suites: " + (", ".join(actual) or "none (not UI acceptance)") + "\n")
+            f.write("Cases: " + ", ".join(cases) + "\n" if capture else "")
+            if profile != "full":
+                f.write("\nNot full UI regression. For changed high-risk behavior use focused evidence; major release candidates require full evidence.\n")
+    return 0 if actual or not capture else 1
 
 
 if __name__ == "__main__":

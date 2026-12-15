@@ -11,6 +11,16 @@ on:
       - 'scripts/ui-evidence-plan-test.py'
       - '.github/workflows/android-ui-evidence.yml'
   workflow_dispatch:
+    inputs:
+      profile:
+        description: "Full regression for major releases, or focused diagnostics"
+        type: choice
+        options: [full, focused]
+        default: full
+      suites:
+        description: "Focused only: space-separated suite names (see scope script)"
+        type: string
+        default: ""
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -27,6 +37,8 @@ jobs:
     outputs:
       capture: ${{ steps.scope.outputs.capture }}
       suites: ${{ steps.scope.outputs.suites }}
+      profile: ${{ steps.scope.outputs.profile }}
+      matrix: ${{ steps.scope.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -40,6 +52,8 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
+          REQUESTED_PROFILE: ${{ inputs.profile }}
+          REQUESTED_SUITES: ${{ inputs.suites }}
         run: python3 scripts/ui-evidence-scope.py
 
   build-ui-apk:
@@ -83,8 +97,7 @@ jobs:
     if: needs.plan.outputs.capture == 'true'
     strategy:
       fail-fast: false
-      matrix:
-        case: [dark-393dp, light-393dp, dark-320dp-large]
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 70
     steps:
@@ -184,6 +197,7 @@ jobs:
       - name: Capture real Android screens
         env:
           SELECTED_SUITES: ${{ needs.plan.outputs.suites }}
+          UI_PROFILE: ${{ needs.plan.outputs.profile }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
@@ -191,8 +205,13 @@ jobs:
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
           suites="$SELECTED_SUITES"
           test -n "$suites"
-          # The script validates suite names and exact evidence counts itself.
-          python3 scripts/capture-android-ui.py --apk "$RUNNER_TEMP/ui-evidence-apk/app-debug.apk" --out "$RUNNER_TEMP/optical-ui" --case "${{ matrix.case }}" --suites $suites --deadline-seconds 2700
+          # Profile selection changes breadth, not the assertions in a selected check.
+          case "$UI_PROFILE" in
+            smoke) deadline=600 ;;
+            focused|full) deadline=2700 ;;
+            *) exit 1 ;;
+          esac
+          python3 scripts/capture-android-ui.py --apk "$RUNNER_TEMP/ui-evidence-apk/app-debug.apk" --out "$RUNNER_TEMP/optical-ui" --case "${{ matrix.case }}" --suites $suites --deadline-seconds "$deadline"
       - name: Preserve emulator exit and host resource evidence
         if: always()
         run: |
@@ -252,22 +271,26 @@ jobs:
           PY
 
   capture:
-    # Stable required check name. No skipped or failed shard can count as UI acceptance.
+    # Stable required check name. Report the actual profile, never imply full coverage.
     needs: [plan, build-ui-apk, capture-shard]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require the complete selected evidence matrix
+      - name: Require the selected evidence profile
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           CAPTURE_REQUIRED: ${{ needs.plan.outputs.capture }}
+          UI_PROFILE: ${{ needs.plan.outputs.profile }}
+          UI_EVENT: ${{ github.event_name }}
           BUILD_RESULT: ${{ needs.build-ui-apk.result }}
           SHARD_RESULT: ${{ needs.capture-shard.result }}
         run: |
           set -euo pipefail
           test "$PLAN_RESULT" = success
           if [ "$CAPTURE_REQUIRED" = false ]; then
+            test "$UI_EVENT" = pull_request
+            test "$UI_PROFILE" = none
             test "$BUILD_RESULT" = skipped
             test "$SHARD_RESULT" = skipped
             echo "No UI capture selected by the plan; not UI acceptance."
@@ -275,5 +298,10 @@ jobs:
             test "$CAPTURE_REQUIRED" = true
             test "$BUILD_RESULT" = success
             test "$SHARD_RESULT" = success
-            echo "All three selected UI evidence shards passed."
+            case "$UI_EVENT:$UI_PROFILE" in
+              pull_request:smoke) echo "PR smoke passed; not full UI regression." ;;
+              workflow_dispatch:focused) echo "Focused UI evidence passed; not full UI regression." ;;
+              workflow_dispatch:full) echo "All three full UI evidence shards passed." ;;
+              *) exit 1 ;;
+            esac
           fi
