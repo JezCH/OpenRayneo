@@ -342,20 +342,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
-        item(key = "today-tools") {
-            OpticalPanel {
-                SectionLabel("오늘의 브리핑")
-                WorkspacePlanSummary(model, open, weather = true)
-            }
-        }
-        item(key = "assistant-continuity") {
-            OpticalPanel {
-                SectionLabel("대화 및 제안")
-                FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion() }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FeatureLink("EDITH의 제안", "기록에서 추천된 일정 및 할 일 확인", Icons.Outlined.AutoAwesome) { open("follow-up-inbox") }
-            }
-        }
         item(key = "core-launch-heading") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -379,6 +365,20 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }, fourth = { tileModifier ->
                 OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
+        }
+        item(key = "today-tools") {
+            OpticalPanel {
+                SectionLabel("오늘의 브리핑")
+                WorkspacePlanSummary(model, open, weather = true)
+            }
+        }
+        item(key = "assistant-continuity") {
+            OpticalPanel {
+                SectionLabel("대화 및 제안")
+                FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion() }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FeatureLink("EDITH의 제안", "기록에서 추천된 일정 및 할 일 확인", Icons.Outlined.AutoAwesome) { open("follow-up-inbox") }
+            }
         }
         item(key = "caption-launch-heading") {
             Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
