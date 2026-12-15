@@ -8,16 +8,18 @@ internal object CompanionRoutePolicy {
     const val WORK = 1
     const val KNOWLEDGE = 2
     const val TOOLS = 3
-    const val SYSTEM = 4
-    val workspaces = listOf(ASSISTANT to "비서", KNOWLEDGE to "지식", WORK to "업무",
-        TOOLS to "도구", SYSTEM to "시스템")
-    fun workspaceTitle(id: Int) = workspaces.firstOrNull { it.first == id }?.second ?: "비서"
+    const val SYSTEM = 4 // legacy callback / restored selection; never a bottom tab
+    const val NEXUS = 5
+    val workspaces = listOf(ASSISTANT to "EDITH", KNOWLEDGE to "지식", WORK to "업무",
+        TOOLS to "기능", NEXUS to "Nexus")
+    fun workspaceTitle(id: Int) = workspaces.firstOrNull { it.first == id }?.second
+        ?: if (id == SYSTEM) "시스템 관리" else "EDITH"
 
     val titles: Map<String, String> = linkedMapOf(
-        "settings" to "설정",
+        "settings" to "시스템 관리",
         "feature-controls" to "자동 기능 관리",
         "system-status" to "시스템 현황",
-        "nexus" to "EDITH 넥서스",
+        "nexus" to "Nexus",
         "device-overview" to "기기 관리",
         "follow-up-inbox" to "추천 일정 및 할 일",
         "app-update" to "앱 업데이트",
@@ -87,50 +89,54 @@ internal object CompanionRoutePolicy {
     }
 
     // Metadata only. The UI owns callbacks, and the service owns readiness and permission checks.
-    enum class Owner { TOOLS, MEMORY, WORK, DEVICE, SETTINGS }
+    enum class Owner { ASSISTANT, KNOWLEDGE, WORK, FUNCTION, SYSTEM, NEXUS }
     data class Entry(val group: String, val title: String, val aliases: String, val detail: String)
     data class Feature(val id: String, val owner: Owner, val route: String? = null, val tab: Int? = null,
                        val tool: Entry? = null, val setting: Entry? = null) {
         init { require((route == null) != (tab == null)) }
     }
     val features = listOf(
-        Feature("captions", Owner.TOOLS, route = "captions", tool = Entry("소통·언어", "실시간 자막", "자막 안경 마이크 YouTube 미디어 원문 번역 통역 영상 자막 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역")),
-        Feature("teleprompter", Owner.TOOLS, route = "teleprompter", tool = Entry("소통·언어", "프롬프터", "생활 및 업무 원고 가져오기 안경에서 읽기 대본", "원고 · 음성 따라 읽기"), setting = Entry("연결 기기", "프롬프터 원고함", "원고 읽기", "")),
-        Feature("navigation", Owner.TOOLS, route = "navigation", tool = Entry("이동·위치", "길 안내", "생활 및 업무 네이버지도 카카오 도보 TMAP GPX BRouter 오프라인 경로 내비게이션 지도", "네이버지도 · 카카오 · TMAP · GPX · BRouter")),
-        Feature("content-weather", Owner.TOOLS, route = "content-weather", tool = Entry("정보·학습", "날씨", "생활 및 업무 현재 위치 도시 예보 날씨 관리 기온 동기화", "현재 위치 · 도시 · 날씨")),
-        Feature("local-clock", Owner.TOOLS, route = "local-clock", tool = Entry("시간·계산", "타이머 · 스톱워치", "생활 및 업무 직접 시작 남은 시간 정지 시간 측정", "")),
+        Feature("assistant", Owner.ASSISTANT, tab = ASSISTANT),
+        Feature("work", Owner.WORK, tab = WORK),
+        Feature("system-management", Owner.SYSTEM, route = "settings"),
+        Feature("nexus", Owner.NEXUS, tab = NEXUS),
+        Feature("captions", Owner.FUNCTION, route = "captions", tool = Entry("대화·언어", "실시간 자막", "자막 안경 마이크 YouTube 미디어 원문 번역 통역 영상 자막 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역")),
+        Feature("teleprompter", Owner.FUNCTION, route = "teleprompter", tool = Entry("대화·언어", "프롬프터", "생활 및 업무 원고 가져오기 안경에서 읽기 대본", "원고 · 음성 따라 읽기"), setting = Entry("연결 기기", "프롬프터 원고함", "원고 읽기", "")),
+        Feature("navigation", Owner.FUNCTION, route = "navigation", tool = Entry("이동·위치", "길 안내", "생활 및 업무 네이버지도 카카오 도보 TMAP GPX BRouter 오프라인 경로 내비게이션 지도", "네이버지도 · 카카오 · TMAP · GPX · BRouter")),
+        Feature("content-weather", Owner.FUNCTION, route = "content-weather", tool = Entry("정보·학습", "날씨", "생활 및 업무 현재 위치 도시 예보 날씨 관리 기온 동기화", "현재 위치 · 도시 · 날씨")),
+        Feature("local-clock", Owner.FUNCTION, route = "local-clock", tool = Entry("시간·계산", "타이머 · 스톱워치", "생활 및 업무 직접 시작 남은 시간 정지 시간 측정", "")),
         Feature("content-tasks", Owner.WORK, route = "content-tasks", tool = Entry("업무 바로가기", "할 일", "생활 및 업무 할 일 목록 할 일 관리 TODO 체크리스트", "")),
         Feature("content-schedule", Owner.WORK, route = "content-schedule", tool = Entry("업무 바로가기", "일정", "생활 및 업무 일정 확인 달력 캘린더 약속", "")),
-        Feature("records", Owner.MEMORY, tab = 2, tool = Entry("지식 바로가기", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기 records memory", "기억 바로가기 · 전사 · 요약")),
-        Feature("phone-media", Owner.TOOLS, route = "phone-media", tool = Entry("미디어·여가", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음 가사 LRC", "음악 · 미디어 · 플레이어 · 음성 제어")),
-        Feature("korean-wake", Owner.SETTINGS, route = "korean-wake", tool = Entry("시스템 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("자동화 및 알림", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
-        Feature("display-controls", Owner.DEVICE, route = "display-controls", tool = Entry("시스템 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
-        Feature("model", Owner.SETTINGS, route = "model", setting = Entry("AI 및 서비스", "모델 선택", "GPT ChatGPT API 구독 로컬 모델", "")),
-        Feature("computer", Owner.DEVICE, route = "computer", setting = Entry("AI 및 서비스", "컴퓨터 Codex", "PC Codex 작업", "")),
-        Feature("agent-api", Owner.SETTINGS, route = "agent-api", setting = Entry("AI 및 서비스", "AI 연결 · DSH Go", "DSH Go MCP Agent USB 토큰", "")),
-        Feature("voice-asr", Owner.SETTINGS, route = "voice-asr", setting = Entry("입력 및 출력", "음성 인식 모델", "ASR STT 한국어 인식 안경 마이크 자막 전문용어", "안경 마이크 · 자막 · 전문용어")),
-        Feature("voice-settings", Owner.SETTINGS, route = "voice-settings", setting = Entry("입력 및 출력", "언어 및 음성 재생", "TTS 이어폰 속도 음성 출력 음성·기억 설정 내장 음성 모델 언어 기억 및 요약", "질문·답변 언어 및 출력 경로")),
-        Feature("feature-controls", Owner.SETTINGS, route = "feature-controls", setting = Entry("자동화 및 알림", "자동 기능 관리", "", "호출 · 힌트 · 기억 · 알림")),
-        Feature("voice-alerts", Owner.SETTINGS, route = "voice-alerts", setting = Entry("자동화 및 알림", "기본 AI 호출", "기본 호출 자동 응답 Hey RayNeo", "음성 깨우기 · 자동 응답")),
-        Feature("voice-focus", Owner.SETTINGS, route = "voice-focus", setting = Entry("자동화 및 알림", "자동화·집중 모드", "집중 모드 방해 금지 선제적 개입 힌트 자동화 알림 전송", "안경 알림 · 자동 힌트 · 기록 시작 허용")),
-        Feature("phone-notifications", Owner.SETTINGS, route = "phone-notifications", setting = Entry("자동화 및 알림", "휴대폰 알림", "본문 표시 알림 전달", "앱별 전달")),
-        Feature("voice-memory", Owner.MEMORY, route = "voice-memory", setting = Entry("데이터 및 보안", "기억 추천 및 개인화", "자동 추천 기억 활용 동의", "기억 추천 범위")),
-        Feature("about-you", Owner.MEMORY, route = "about-you", setting = Entry("데이터 및 보안", "About You · 개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
-        Feature("voice-recording", Owner.MEMORY, route = "voice-recording", setting = Entry("데이터 및 보안", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리", "기록 · 음성 보존")),
-        Feature("voice-summary", Owner.SETTINGS, route = "voice-summary", setting = Entry("데이터 및 보안", "기록 요약 모델", "기억 귀속 프롬프트 자동 요약", "요약 모델 · 기억 정리 · 자동 요약")),
-        Feature("voice-profiles", Owner.MEMORY, route = "voice-profiles", setting = Entry("데이터 및 보안", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
-        Feature("record-migration", Owner.SETTINGS, route = "record-migration", setting = Entry("데이터 및 보안", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
-        Feature("connection", Owner.DEVICE, route = "connection", setting = Entry("연결 기기", "안경 연결 관리", "BLE SPP 블루투스 재연결 스캔 공식 앱", "연결 상태 · 연결 해제 · 공식 앱 전환")),
-        Feature("device-settings", Owner.DEVICE, route = "device-settings", setting = Entry("연결 기기", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
-        Feature("voice-output", Owner.DEVICE, route = "voice-output", setting = Entry("입력 및 출력", "안경 답변 표시", "답변 길이 글자 수 화면 지우기 HUD 실시간 힌트", "최대 글자 수 · 화면 지우기 지연")),
-        Feature("content", Owner.DEVICE, route = "content", setting = Entry("연결 기기", "안경 대시보드", "안경 홈 위젯 레이아웃", "위젯 · 할 일 · 일정 · 날씨")),
-        Feature("diagnostics", Owner.DEVICE, route = "diagnostics", setting = Entry("Nexus · 진단 및 복구", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
-        Feature("system-status", Owner.DEVICE, route = "system-status", setting = Entry("Nexus · 진단 및 복구", "시스템 현황", "자기진단 시스템 상태 이디스 상태 통합 상태 통합 복사 self status system status", "연결 · 권한 · 기능 상태")),
-        Feature("korean-glyphs", Owner.DEVICE, route = "korean-glyphs", setting = Entry("Nexus · 진단 및 복구", "한글 표시 검사", "한글 깨짐 글리프 폰트 자모", "내장 폰트 · 글리프 확인")),
-        Feature("app-update", Owner.SETTINGS, route = "app-update", setting = Entry("앱 환경", "앱 업데이트", "버전 설치", "")),
+        Feature("records", Owner.KNOWLEDGE, tab = 2, tool = Entry("지식 바로가기", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기 records memory", "기억 바로가기 · 전사 · 요약")),
+        Feature("phone-media", Owner.FUNCTION, route = "phone-media", tool = Entry("미디어·여가", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음 가사 LRC", "음악 · 미디어 · 플레이어 · 음성 제어")),
+        Feature("korean-wake", Owner.SYSTEM, route = "korean-wake", tool = Entry("시스템 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("자동화 및 알림", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
+        Feature("display-controls", Owner.SYSTEM, route = "display-controls", tool = Entry("시스템 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
+        Feature("model", Owner.SYSTEM, route = "model", setting = Entry("AI 및 서비스", "모델 선택", "GPT ChatGPT API 구독 로컬 모델", "")),
+        Feature("computer", Owner.SYSTEM, route = "computer", setting = Entry("AI 및 서비스", "컴퓨터 Codex", "PC Codex 작업", "")),
+        Feature("agent-api", Owner.SYSTEM, route = "agent-api", setting = Entry("AI 및 서비스", "AI 연결 · DSH Go", "DSH Go MCP Agent USB 토큰", "")),
+        Feature("voice-asr", Owner.SYSTEM, route = "voice-asr", setting = Entry("입력 및 출력", "음성 인식 모델", "ASR STT 한국어 인식 안경 마이크 자막 전문용어", "안경 마이크 · 자막 · 전문용어")),
+        Feature("voice-settings", Owner.SYSTEM, route = "voice-settings", setting = Entry("입력 및 출력", "언어 및 음성 재생", "TTS 이어폰 속도 음성 출력 음성·기억 설정 내장 음성 모델 언어 기억 및 요약", "질문·답변 언어 및 출력 경로")),
+        Feature("feature-controls", Owner.SYSTEM, route = "feature-controls", setting = Entry("자동화 및 알림", "자동 기능 관리", "", "호출 · 힌트 · 기억 · 알림")),
+        Feature("voice-alerts", Owner.SYSTEM, route = "voice-alerts", setting = Entry("자동화 및 알림", "기본 AI 호출", "기본 호출 자동 응답 Hey RayNeo", "음성 깨우기 · 자동 응답")),
+        Feature("voice-focus", Owner.SYSTEM, route = "voice-focus", setting = Entry("자동화 및 알림", "자동화·집중 모드", "집중 모드 방해 금지 선제적 개입 힌트 자동화 알림 전송", "안경 알림 · 자동 힌트 · 기록 시작 허용")),
+        Feature("phone-notifications", Owner.SYSTEM, route = "phone-notifications", setting = Entry("자동화 및 알림", "휴대폰 알림", "본문 표시 알림 전달", "앱별 전달")),
+        Feature("voice-memory", Owner.SYSTEM, route = "voice-memory", setting = Entry("데이터 및 보안", "기억 추천 및 개인화", "자동 추천 기억 활용 동의", "기억 추천 범위")),
+        Feature("about-you", Owner.KNOWLEDGE, route = "about-you", setting = Entry("데이터 및 보안", "About You · 개인화 정보", "About You 나에 대한 정보", "프로필 · 선호 · 관심사")),
+        Feature("voice-recording", Owner.SYSTEM, route = "voice-recording", setting = Entry("데이터 및 보안", "녹음 보존 및 화자 분리", "녹음 보존 화자 분리", "기록 · 음성 보존")),
+        Feature("voice-summary", Owner.SYSTEM, route = "voice-summary", setting = Entry("데이터 및 보안", "기록 요약 모델", "기억 귀속 프롬프트 자동 요약", "요약 모델 · 기억 정리 · 자동 요약")),
+        Feature("voice-profiles", Owner.KNOWLEDGE, route = "voice-profiles", setting = Entry("데이터 및 보안", "목소리 및 인물", "", "본인 등록 · 목소리 · 연락처")),
+        Feature("record-migration", Owner.SYSTEM, route = "record-migration", setting = Entry("데이터 및 보안", "기존 기록 가져오기", "백업 복원 이전", "전사 · 요약 · 음성 이전")),
+        Feature("connection", Owner.SYSTEM, route = "connection", setting = Entry("연결 기기", "안경 연결 관리", "BLE SPP 블루투스 재연결 스캔 공식 앱", "연결 상태 · 연결 해제 · 공식 앱 전환")),
+        Feature("device-settings", Owner.SYSTEM, route = "device-settings", setting = Entry("연결 기기", "안경 설정", "제스처 다이얼 절전 마이크 언어 표시등", "밝기 · 화면 위치 · 깨우기")),
+        Feature("voice-output", Owner.SYSTEM, route = "voice-output", setting = Entry("입력 및 출력", "안경 답변 표시", "답변 길이 글자 수 화면 지우기 HUD 실시간 힌트", "최대 글자 수 · 화면 지우기 지연")),
+        Feature("content", Owner.SYSTEM, route = "content", setting = Entry("연결 기기", "안경 대시보드", "안경 홈 위젯 레이아웃", "위젯 · 할 일 · 일정 · 날씨")),
+        Feature("diagnostics", Owner.NEXUS, route = "diagnostics", setting = Entry("Nexus · 진단 및 복구", "기기 및 진단", "통합 복사 로그", "연결 문제 해결 및 복구")),
+        Feature("system-status", Owner.NEXUS, route = "system-status", setting = Entry("Nexus · 진단 및 복구", "시스템 현황", "자기진단 시스템 상태 이디스 상태 통합 상태 통합 복사 self status system status", "연결 · 권한 · 기능 상태")),
+        Feature("korean-glyphs", Owner.NEXUS, route = "korean-glyphs", setting = Entry("Nexus · 진단 및 복구", "한글 표시 검사", "한글 깨짐 글리프 폰트 자모", "내장 폰트 · 글리프 확인")),
+        Feature("app-update", Owner.SYSTEM, route = "app-update", setting = Entry("앱 환경", "앱 업데이트", "버전 설치", "")),
     )
     val tools = features.filter { it.tool != null }
-    val primaryTools = tools.filter { it.owner == Owner.TOOLS }
+    val primaryTools = tools.filter { it.owner == Owner.FUNCTION }
     val workTools = tools.filter { it.owner == Owner.WORK }
     // Preserve the previously shipped settings ordering, independent of tools.
     val settings = listOf("model", "computer", "agent-api", "voice-asr", "voice-settings", "voice-alerts", "korean-wake", "feature-controls", "voice-focus", "phone-notifications", "voice-memory", "about-you", "voice-recording", "voice-summary", "voice-profiles", "record-migration", "connection", "device-settings", "voice-output", "content", "teleprompter", "diagnostics", "korean-glyphs", "system-status", "app-update")

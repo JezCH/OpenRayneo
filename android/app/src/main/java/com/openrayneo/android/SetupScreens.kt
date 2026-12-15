@@ -356,7 +356,7 @@ internal fun SettingsScreen(
             SectionLabel("기기 및 시스템 상태")
             SettingsGroup {
                 SettingsRow("기기 관리", "안경 연결 · 화면 · 오디오 · 컴퓨터", Icons.Outlined.Bluetooth) { open("device-overview") }
-                SettingsRow("넥서스", "시스템 현황 · 기능 관계 · 진단 및 복구", Icons.Outlined.Hub) { open("nexus") }
+                SettingsRow("Nexus", "시스템 현황 · 기능 관계 · 진단 및 복구", Icons.Outlined.Hub) { open("nexus") }
             }
         }
         if (terms.isNotEmpty()) Note("검색 결과 ${matches.sumOf { it.second.size } + shortcuts.size + if (showAppearance) 1 else 0}개")
@@ -367,7 +367,7 @@ internal fun SettingsScreen(
             }
         }
         if (shortcuts.isNotEmpty()) {
-            SectionLabel("도구·기억 바로가기")
+            SectionLabel("기능·지식 바로가기")
             SettingsGroup {
                 shortcuts.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
             }

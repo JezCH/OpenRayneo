@@ -202,7 +202,7 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
 /** Shared 24-unit master stroke for original outline glyphs, at least one physical pixel. */
 internal fun opticalGlyphStroke(side: Float): Float = (side * 1.65f / 24f).coerceAtLeast(1f)
 
-/** Shared EDITH prism and original destination glyphs: AI, archive, instrument grid and glasses. */
+/** Shared EDITH prism and original destination glyphs, including the Nexus graph. */
 @Composable
 internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Modifier) {
     if (index == 0) {
@@ -245,6 +245,13 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
             3 -> {
                 for (x in listOf(.12f,.58f)) for (y in listOf(.12f,.58f))
                     outline(x to y,(x+.3f) to y,(x+.3f) to (y+.3f),x to (y+.3f),x to y)
+            }
+            CompanionRoutePolicy.NEXUS -> {
+                // Distinct graph glyph for the real Nexus monitor.
+                line(.50f,.20f,.20f,.72f); line(.50f,.20f,.80f,.72f); line(.20f,.72f,.80f,.72f)
+                listOf(p(.50f,.20f), p(.20f,.72f), p(.80f,.72f), p(.50f,.55f)).forEach { center ->
+                    drawCircle(color, radius = side * .085f, center = center)
+                }
             }
             else -> {
                 // Recenter the shallow glasses silhouette; use equal visual

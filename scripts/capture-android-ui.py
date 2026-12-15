@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PACKAGE = "com.openrayneo.android"
-TABS = ("비서", "지식", "업무", "도구", "시스템")
+TABS = ("EDITH", "지식", "업무", "기능", "Nexus")
 
 # Every suite the workflow can request. `ui-evidence-scope.py` owns the same
 # list; `ui-evidence-plan-test.py` fails when the two drift apart.
@@ -222,6 +222,14 @@ def enter_tab(tab):
     adb("shell", "input", "tap", str((x1 + x2)//2), str((y1 + y2)//2))
     time.sleep(1.5)
 
+def enter_system_management():
+    _, root = tree()
+    gear = [n for n in root.iter("node") if n.get("package") == PACKAGE
+            and n.get("content-desc") == "설정"]
+    assert gear, "global system management not found"
+    tap_node(gear[0])
+    return tree()[1]
+
 def matching_nodes(root, token):
     return [n for n in root.iter("node")
             if n.get("package") == PACKAGE
@@ -356,7 +364,7 @@ def check_home(root, size, scale, out, case):
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
                        if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
             save_check(out, case + "-home-draft-in-ai", tree()[0])
-            enter_tab("비서")
+            enter_tab("EDITH")
             _, root = tree()
             _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
@@ -441,7 +449,7 @@ def seek_exact_action(root, token, size, direction=1, steps=20):
 def check_caption_workspace(root, size, scale, out, case):
     # Check the actual home shortcuts and selected mode without starting a
     # session, pairing, requesting Android permission or using the microphone.
-    enter_tab("비서")
+    enter_tab("EDITH")
     try:
         _, root = tree()
         _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
@@ -486,7 +494,7 @@ def check_caption_workspace(root, size, scale, out, case):
     finally:
         # Return to tools for later checks. Never start or grant permission.
         back_to_root(out, case, "caption-workspace")
-        enter_tab("도구")
+        enter_tab("기능")
 
 def clock_field(root, key):
     tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE
@@ -675,7 +683,7 @@ def check_memory(root, size, scale, out, case):
 def check_navigation_task(root, size, out, case):
     # Search an actual provider name through the tool library. No network call,
     # location permission, pairing, route start or API credential is needed.
-    _, root = seek_label(root, "도구 찾기", size)
+    _, root = seek_label(root, "기능 찾기", size)
     edit = editable_node(root)
     assert edit is not None, "tool search field not editable"
     tap_node(edit)
@@ -705,6 +713,7 @@ def check_navigation_task(root, size, out, case):
         time.sleep(.7)
 
 def check_recovery(root, size, out, case):
+    root = enter_system_management()
     _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
     node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30)
     tap_node(node)
@@ -796,8 +805,7 @@ def assert_disabled_action(root, token, size):
 def check_optical_device(root, size, out, case):
     # The fresh emulator has no paired glasses or readback. Never tap a
     # device command, forge a reported value, or infer physical HUD success.
-    enter_tab("시스템")
-    _, root = tree()
+    root = enter_system_management()
     node, _ = seek_exact_action(root, "안경 설정", size, steps=24)
     tap_node(node)
     try:
@@ -864,6 +872,8 @@ def seek_status_filter(root, title, size, direction):
     raise RuntimeError("tagged status filter not reachable: " + title)
 
 def check_optical_system(root, size, out, case):
+    enter_tab("EDITH")
+    _, root = tree()
     entry = matching_nodes(root, "시스템 현황 열기")
     assert entry, "global status strip missing"
     tap_node(entry[0])
@@ -1010,22 +1020,20 @@ def nexus_tap(root, token, size, direction=1):
     return tree()[1]
 
 def check_nexus(root, size, out, case):
-    enter_tab("비서")
+    enter_tab("EDITH")
     try:
+        enter_tab("Nexus")
         _,root = tree()
-        entry,root = seek_entry_action(root,"넥서스",size,direction=-1)
-        tap_node(entry)
-        _,root = tree()
-        # One explicit home action must open the expanded monitor, not the status list.
-        _,root = nexus_seek(root,["nexus-tab-issues"],size)
+        # The independent bottom tab opens the actual full-map overview without a second tap or scroll.
+        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus overview not in the first viewport"
+        save_check(out,case+"-nexus-direct-overview",tree()[0])
         adb("shell","input","keyevent","4")
         time.sleep(.8)
         _,root = tree()
-        assert find_tab(root,"비서") is not None, "Nexus system Back did not return to home"
-        entry,root = seek_entry_action(root,"넥서스",size,direction=-1)
-        tap_node(entry)
+        assert selected_label(root,"EDITH"), "Nexus system Back did not return to EDITH"
+        enter_tab("Nexus")
         _,root = tree()
-        root = nexus_tap(root,"nexus-tab-catalog",size)
+        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
         root = nexus_tap(root,"nexus-catalog-toggle",size)
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
@@ -1344,7 +1352,7 @@ def action(root, token, size, direction=1):
     return tree()[1]
 
 def open_tool(root, size, name):
-    enter_tab("도구")
+    enter_tab("기능")
     _, root = tree()
     # Previous navigation search may be retained. Clear it, not the app data.
     for _ in range(18):
@@ -1353,7 +1361,7 @@ def open_tool(root, size, name):
             tap_node(nodes[0])
             _, root = tree()
             break
-        if matching_nodes(root, "도구 찾기"):
+        if matching_nodes(root, "기능 찾기"):
             break
         scroll_content(root, size, -1)
         _, root = tree()
@@ -1449,8 +1457,7 @@ def check_lyrics_input(root, size, out, case):
         back_to_root(out, case, "lyrics-input")
 
 def check_notifications(root, size, out, case):
-    enter_tab("시스템")
-    _, root = tree()
+    root = enter_system_management()
     node, root = seek_entry_action(root, "휴대폰 알림", size)
     tap_node(node)
     try:
@@ -1524,8 +1531,7 @@ def check_content_tasks(root, size, out, case):
         back_to_root(out, case, "content")
 
 def check_wake_tasks(root, size, out, case):
-    enter_tab("시스템")
-    _, root = tree()
+    root = enter_system_management()
     _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
     clear = matching_nodes(root, "검색어 지우기")
     if clear:
@@ -1680,10 +1686,12 @@ def main():
                         find_tab(root, title)
                     visible = labels(root)
                     required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
-                                2: ("계획", "작업 및 승인"), 3: ("전체 도구",),
-                                4: ("기기 및 시스템 상태", "설정 찾기")}[index]
+                                2: ("계획", "작업 및 승인"), 3: ("전체 기능",),
+                                4: ("Nexus", "현재 문제")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
+                    if tab == "Nexus":
+                        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus did not show the actual overview immediately"
                     evidence.append({"case": case, "tab": tab, "file": name + ".png",
                                      "native": True, "check": "actual app, selected tab, destination content"})
                 if index == 0:
@@ -1700,7 +1708,7 @@ def main():
                 if index == 0:
                     with Stage(case, "ai-setup-input"):
                         try:
-                            enter_tab("비서")
+                            enter_tab("EDITH")
                             _, root = tree()
                             root = action(root, "AI에서 이어서", size, direction=-1)
                             result = check_ai(root, size, scale, a.out, case)
@@ -1737,7 +1745,7 @@ def main():
                         # Returning from detail can restore the tool library scroll.
                         # The existing navigation test starts at its search field.
                         if "task-first" in suites and scale == 1.0:
-                            _, root = seek_label(root, "도구 찾기", size, direction=-1, steps=22)
+                            _, root = seek_label(root, "기능 찾기", size, direction=-1, steps=22)
                 if "task-first" in suites and (index == 1 or index == 3 and scale == 1.0):
                     check = "memory-library" if index == 1 else "navigation-task"
                     with Stage(case, check):

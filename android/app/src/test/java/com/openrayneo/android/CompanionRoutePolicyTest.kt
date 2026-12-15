@@ -103,7 +103,7 @@ class CompanionRoutePolicyTest {
                 assertNotNull(CompanionRoutePolicy.title(route))
                 assertEquals(listOf(route), CompanionRoutePolicy.open(emptyList(), route))
             }
-            feature.tab?.let { assertTrue(it in 0..4) }
+            feature.tab?.let { assertTrue(CompanionRoutePolicy.workspaces.any { workspace -> workspace.first == it }) }
         }
         for ((query, route) in mapOf("자기진단" to "system-status", "한글 깨짐" to "korean-glyphs",
             "재연결" to "connection")) {
@@ -165,7 +165,11 @@ class CompanionRoutePolicyTest {
     }
 
     @Test fun masterWorkspaceOrderAndCanonicalOwnership() {
-        assertEquals(listOf("비서", "지식", "업무", "도구", "시스템"), CompanionRoutePolicy.workspaces.map { it.second })
+        assertEquals(listOf("EDITH", "지식", "업무", "기능", "Nexus"), CompanionRoutePolicy.workspaces.map { it.second })
+        assertFalse(CompanionRoutePolicy.workspaces.any { it.first == CompanionRoutePolicy.SYSTEM })
+        assertEquals(CompanionRoutePolicy.NEXUS, CompanionRoutePolicy.workspaces.last().first)
+        assertEquals(CompanionRoutePolicy.Owner.NEXUS, CompanionRoutePolicy.features.single { it.id == "nexus" }.owner)
+        assertEquals(CompanionRoutePolicy.Owner.SYSTEM, CompanionRoutePolicy.features.single { it.id == "system-management" }.owner)
         assertEquals(setOf("content-tasks", "content-schedule"), CompanionRoutePolicy.workTools.map { it.id }.toSet())
         assertEquals(setOf("captions", "teleprompter", "navigation", "content-weather", "local-clock", "phone-media"),
             CompanionRoutePolicy.primaryTools.map { it.id }.toSet())
