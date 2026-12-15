@@ -194,8 +194,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val availableWidth = maxWidth
                     val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    // Keep one composition identity across idle/request/playback.
-                    // The remembered pose can settle on return to idle.
                     val ai = if (idleCommand) selectedAiStatus(model) else null
                     val blocked = !idleCommand &&
                         (!s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing)
@@ -208,40 +206,52 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         requesting -> OpticalStatusTone.WAITING
                         else -> OpticalStatusTone.NEUTRAL
                     }
-                    val idleSlot = idleCommand && wide && !s.aiHasWorkAttention &&
-                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 640 &&
-                        tone != OpticalStatusTone.ACTION && tone != OpticalStatusTone.ERROR
-                    val activeSlot = !idleCommand && !blocked && !s.aiHasWorkAttention &&
-                        c.error == null && activityActions.size == 1 &&
-                        availableWidth >= 300.dp && LocalConfiguration.current.screenHeightDp >= 800 &&
-                        (requesting || s.speechPlaying || s.audioLevels.active)
-                    val slot = when {
-                        idleSlot -> if (LocalConfiguration.current.screenHeightDp >= 800) 120.dp else 112.dp
-                        activeSlot -> 96.dp
+                    val screenHeight = LocalConfiguration.current.screenHeightDp
+                    val imeOpen = WindowInsets.ime.getBottom(LocalDensity.current) > 0
+                    // Pending work is independent of the assistant's visual identity.
+                    // Keep the central aperture in the idle workspace, even with retained receipts.
+                    // Reclaim vertical space for editing and active-session recovery.
+                    val centered = idleCommand && !imeOpen && model.phoneDraft.isBlank()
+                    val coreSize = when {
+                        centered && wide && screenHeight >= 760 -> 176.dp
+                        centered && wide && screenHeight >= 640 -> 152.dp
+                        centered -> 112.dp
                         else -> 64.dp
+                    }.coerceAtMost(availableWidth)
+                    val expressive = centered && wide && tone != OpticalStatusTone.ERROR &&
+                        tone != OpticalStatusTone.ACTION
+                    val core: @Composable () -> Unit = {
+                        EdithPrecisionCore(
+                            Modifier.size(coreSize),
+                            tone, coreVisible, compact = !expressive,
+                            motionAllowed = !blocked, requesting = requesting, playing = playing,
+                            audioModel = source, audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                     }
-                    val expressive = (idleSlot || activeSlot) && model.phoneDraft.isBlank() &&
-                        WindowInsets.ime.getBottom(LocalDensity.current) == 0
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            if (ai != null) {
-                                Text("질문하기", style = MaterialTheme.typography.titleLarge,
-                                    modifier = Modifier.semantics { heading() })
-                                OpticalStateLine("AI · " + ai.label, tone)
-                            } else {
-                                Text("현재 활동", style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Text(activity, style = MaterialTheme.typography.headlineSmall,
-                                    modifier = Modifier.semantics { heading() })
-                            }
+                    val commandHeading: @Composable () -> Unit = {
+                        if (ai != null) {
+                            Text("질문하기", style = MaterialTheme.typography.titleLarge,
+                                modifier = Modifier.semantics { heading() })
+                            OpticalStateLine("AI · " + ai.label, tone)
+                        } else {
+                            Text("현재 활동", style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(activity, style = MaterialTheme.typography.headlineSmall,
+                                modifier = Modifier.semantics { heading() })
                         }
-                        if (wide) Box(Modifier.size(slot), contentAlignment = Alignment.CenterEnd) {
-                            EdithPrecisionCore(
-                                Modifier.size(if (expressive) slot else 64.dp),
-                                tone, coreVisible, compact = !expressive,
-                                motionAllowed = !blocked, requesting = requesting, playing = playing,
-                                audioModel = source, audioSession = if (source == null) 0L else s.audioLevels.startedAt)
+                    }
+                    if (centered) {
+                        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            core()
+                            commandHeading()
+                        }
+                    } else {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                commandHeading()
+                            }
+                            if (wide) core()
                         }
                     }
                 }
@@ -257,8 +267,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         }
                     })
                 if (idleCommand && dailyEntry.kind != SystemStatusPolicy.HomeEntryKind.CONSENT)
-                    ToolOutlinedButton(onClick = runPrimary, enabled = primaryEnabled,
-                        modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
+                    TextButton(onClick = runPrimary, enabled = primaryEnabled,
+                        modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) { Text(primaryLabel) }
                 if (model.config.optBoolean("ambientWakeEnabled") && c.running && !c.reprocessing && (c.source == ConversationSource.ALWAYS_ON || (c.source == ConversationSource.REALTIME && model.config.optBoolean("fastRealtimeHints")))) Note("한국어 호출: " + s.ambientWakeStatus)
             }
         }
@@ -267,15 +277,20 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalRecoveryLink(if (c.running || c.stopping) "기록 확인 필요" else "최근 기록 오류",
                 c.error) { navigate(2) }
         }
-        if (s.aiHasWorkAttention) item {
-            FeatureLink(when {
-                s.aiApprovalCount > 0 -> "확인이 필요한 AI 작업 ${s.aiApprovalCount}건"
-                s.aiActiveToolCount > 0 -> "실행 중인 도구 작업 ${s.aiActiveToolCount}건"
-                else -> "대기·재확인 작업 ${s.aiAttentionCount}건"
-            }, "승인 ${s.aiApprovalCount} · 실행 ${s.aiActiveToolCount} · 대기·재확인 ${s.aiAttentionCount}",
-                Icons.Outlined.AutoAwesome) {
+        if (s.aiHasWorkAttention) item(key = "work-attention") {
+            // The persistent status strip already reports current work counts.
+            // Keep a direct action rather than repeating the same status in a large card.
+            TextButton(onClick = {
                 model.aiWorkOpenRequested = true
                 navigate(1)
+            }, modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
+                Icon(Icons.Outlined.AutoAwesome, null)
+                Spacer(Modifier.width(8.dp))
+                Text(when {
+                    s.aiApprovalCount > 0 -> "승인 요청 확인"
+                    s.aiActiveToolCount > 0 -> "실행 중인 작업 확인"
+                    else -> "대기·재확인 작업 확인"
+                })
             }
         }
         if (s.available && activityActions.size > 1) item {
