@@ -582,7 +582,8 @@ def check_navigation_task(root, size, out, case):
         time.sleep(.7)
 
 def check_recovery(root, size, out, case):
-    node, _ = seek_label(root, "연결 문제 해결", size)
+    _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+    node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30)
     tap_node(node)
     try:
         raw, root = tree()
@@ -1373,7 +1374,11 @@ def check_content_tasks(root, size, out, case):
         save_check(out, case + "-content-schedule-draft", tree()[0])
         back_to_root(out, case, "content-before-direct")
         _, root = tree()
-        root = open_tool(root, size, "일정")
+        enter_tab("업무")
+        _, root = tree()
+        node, _ = seek_exact_action(root, "일정", size)
+        tap_node(node)
+        _, root = tree()
         _, root = seek_label(root, "일정 제목", size)
         _, root = seek_label(root, "OpticalEvent", size)
         assert matching_nodes(root, "OpticalEvent"), "direct schedule entry lost draft"
@@ -1396,7 +1401,16 @@ def check_content_tasks(root, size, out, case):
         back_to_root(out, case, "content")
 
 def check_wake_tasks(root, size, out, case):
-    root = open_tool(root, size, "한국어 호출")
+    enter_tab("시스템")
+    _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+    clear = matching_nodes(root, "검색어 지우기")
+    if clear:
+        tap_node(clear[0])
+        _, root = tree()
+    node, _ = seek_exact_action(root, "한국어 호출어", size, steps=30)
+    tap_node(node)
+    _, root = tree()
     try:
         assert not matching_nodes(root, "호출 대기 시작"), "one-shot unexpectedly expanded"
         root = action(root, "1회 호출 준비", size)
