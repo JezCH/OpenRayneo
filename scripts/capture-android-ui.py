@@ -962,8 +962,9 @@ def nexus_tag(root, token, size, prefix=False, action=False, viewport=None):
             # UIAutomator reports clipped bounds. Never click a thin sliver
             # along the toolbar, navigation bar, or scroll viewport edge.
             inset = max(2,int(width*.012))
+            v_inset = max(inset,int((vy2-vy1)*.06))
             if (node.get("clickable") != "true" or node.get("enabled") != "true"
-                    or y2-y1 < width*.09 or y1 < vy1+inset or y2 > vy2-inset
+                    or y2-y1 < width*.09 or y1 < vy1+v_inset or y2 > vy2-v_inset
                     or (x1+x2)//2 < vx1+inset or (x1+x2)//2 > vx2-inset):
                 continue
         return node
@@ -1149,7 +1150,9 @@ def check_nexus(root, size, out, case):
         after = position(mini)
         assert before != after, "minimap tap did not move actual viewport"
         save_check(out,case+"-nexus-minimap",tree()[0])
-        root = nexus_tap(root,"nexus-to-observed",size,-1)
+        root = nexus_tap(root,"nexus-to-observed",size,1)
+        if nexus_tag(root,"nexus-to-observed",size,action=True) is not None:
+            root = nexus_tap(root,"nexus-to-observed",size,1)
         root = nexus_tap(root,"nexus-boundary-map-LINK",size)
         _,root = nexus_seek(root,["nexus-boundary-detail"],size)
         save_check(out,case+"-nexus-boundary",tree()[0])
