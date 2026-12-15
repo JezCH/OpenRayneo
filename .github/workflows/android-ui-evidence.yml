@@ -7,6 +7,8 @@ on:
     paths:
       - 'android/**'
       - 'scripts/capture-android-ui.py'
+      - 'scripts/ui-evidence-scope.py'
+      - 'scripts/ui-evidence-plan-test.py'
       - '.github/workflows/android-ui-evidence.yml'
   workflow_dispatch:
 
@@ -19,7 +21,8 @@ permissions:
   contents: read
 
 jobs:
-  scope:
+  plan:
+    name: scope
     runs-on: ubuntu-24.04
     outputs:
       capture: ${{ steps.scope.outputs.capture }}
@@ -29,123 +32,79 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
+      - name: Verify evidence plan offline
+        run: python3 scripts/ui-evidence-plan-test.py
       - name: Determine UI evidence from the tested change
         id: scope
         env:
           EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
+        run: python3 scripts/ui-evidence-scope.py
 
-          ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
-                 "caption-ux", "optical-controls", "lyrics-ux", "nexus-ux")
-          PREFIX = "android/app/src/main/java/com/openrayneo/android/"
-          PIPELINE = {".github/workflows/android-ui-evidence.yml", "scripts/capture-android-ui.py"}
-          SHARED = {"AppModel", "AppSettings", "CompanionApp", "CompanionTheme",
-                    "OpticalComponents", "OpticalFrame", "MainActivity", "CompanionRoutePolicy",
-                    "FeatureStatusPolicy", "ServiceReadiness"}
-          GROUPS = {
-              "task-first": {"AssistantScreen", "ConversationScreen", "CompanionLibraryScreen",
-                             "MemoryQuestionDialog", "RecordSearchPolicy", "OrdinaryContextDialog",
-                             "UserHomeScreens", "HomeFeatureDashboard", "ExistingFeatureAccessScreens",
-                             "KoreanToolsScreens", "OfficialAppConnectionControls", "AboutYouSection", "TopicSection", "FollowUpSection",
-                             "OfflineNativeRouteSettings", "EdithPrecisionCore", "EdithPrecisionGeometry", "EdithSpectrum"},
-              "ai-edit": {"AssistantScreen", "UserHomeScreens", "AiWorkQueuePolicy", "ModelSelectionScreen"},
-              "settings-ux": {"SetupScreens", "ModelSelectionScreen", "VoiceSettingsScreen",
-                              "SystemStatusScreen", "SystemStatusPolicy", "AppUpdateScreen", "RecordMigrationScreen",
-                              "GlassesSettingsScreen", "GlassesDeviceSettings", "OrdinaryContextDialog"},
-              "daily-tools": {"KoreanToolsScreens", "CompanionContentScreen", "PhoneNotificationScreen",
-                              "VoiceSettingsScreen", "SetupScreens", "PhoneMediaScreen", "TeleprompterLibrary", "OfficialAppConnectionControls"},
-              "clock-ux": {"KoreanToolsScreens", "LocalClockPolicy"},
-              "caption-ux": {"MediaCaptionScreen", "MediaCaptionState", "NativeDualCaptionPolicy", "KoreanToolsScreens"},
-              "optical-controls": {"GlassesSettingsScreen", "SystemStatusScreen", "SystemStatusPolicy",
-                                   "ExternalHudScreen", "ScopedHudKeyControls", "ExistingFeatureAccessScreens", "GlassesPreview"},
-              "lyrics-ux": {"PhoneMediaScreen", "TimedLyrics", "TeleprompterLibrary", "KoreanToolsScreens"},
-              "nexus-ux": {"SystemStatusScreen", "SystemStatusPolicy", "NexusBoundaries", "NexusCurrentIssues",
-                           "NexusFeatureCatalog", "NexusResources", "NexusSelfStatus", "NexusTimeline", "DiagnosticTrace", "DiagnosticClipboard"},
-          }
-
-          def git(*args):
-              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
-
-          def contains_composable(path, before):
-              # Check both revisions, including removed UI and renamed files.
-              # Missing history or an unreadable blob fails closed in the caller.
-              found = False
-              for revision in (before, "HEAD"):
-                  if git("ls-tree", "-z", revision, "--", path):
-                      found = True
-                      if b"Composable" in git("show", revision + ":" + path):
-                          return True
-              if not found:
-                  raise ValueError("changed source absent in both revisions")
-              return False
-
-          def classify(paths, before):
-              suites = set()
-              for path in paths:
-                  if path in PIPELINE or path.startswith("android/app/src/main/res/") or (
-                      path.startswith("android/") and (path.endswith((".gradle", ".gradle.kts", ".toml", ".properties", "AndroidManifest.xml")))):
-                      return ALL
-                  if path.startswith(PREFIX) and path.endswith(".kt"):
-                      name = path[len(PREFIX):-3]
-                      if name in SHARED:
-                          return ALL
-                      matches = {suite for suite, owners in GROUPS.items() if name in owners}
-                      if matches:
-                          suites.update(matches)
-                      elif name.endswith(("Screen", "Screens", "Dialog", "Panel", "Section", "Theme", "Preview", "Previews", "Control", "Controls")) or name.startswith("Optical"):
-                          return ALL
-                      elif contains_composable(path, before):
-                          return ALL
-                  elif path.startswith(("android/app/src/main/java/", "android/app/src/main/kotlin/")) and path.endswith(".kt"):
-                      if contains_composable(path, before):
-                          return ALL
-              return tuple(s for s in ALL if s in suites)
-
-          suites = ALL
-          reason = "manual or uncertain scope"
-          if os.environ["EVENT"] == "pull_request":
-              try:
-                  actual = git("rev-parse", "HEAD").decode().strip()
-                  parents = git("rev-parse", "HEAD^1", "HEAD^2").decode().split()
-                  if actual != os.environ["GITHUB_SHA"] or len(parents) != 2 or parents[1] != os.environ["PR_HEAD"]:
-                      raise ValueError("PR merge identity mismatch")
-                  changed = git("diff", "--no-renames", "--name-only", "-z", parents[0], "HEAD")
-                  paths = [os.fsdecode(p) for p in changed.split(b"\0") if p]
-                  suites = classify(paths, parents[0])
-                  reason = "UI change scope" if suites else "no identified UI change; manual evidence available"
-                  if os.environ["PR_DRAFT"] == "true" and not PIPELINE.intersection(paths):
-                      suites = ()
-                      reason = "draft; UI evidence deferred until ready for review"
-              except (subprocess.SubprocessError, ValueError, OSError) as exc:
-                  suites = ALL
-                  reason = "scope not proved: " + type(exc).__name__
-          print("UI evidence:", reason, suites)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("capture=" + str(bool(suites)).lower() + "\n")
-              f.write("suites=" + " ".join(suites) + "\n")
-          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
-              f.write("UI evidence: " + reason + "\n\n")
-              f.write("Selected suites: " + (", ".join(suites) or "none (not UI acceptance)") + "\n")
-          PY
-
-  capture:
-    needs: scope
-    # Uncertain scope runs all existing checks; a failed classifier cannot hide a defect.
-    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.capture == 'true') }}
+  build-ui-apk:
+    needs: plan
+    if: needs.plan.outputs.capture == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+      - name: Build actual app debug UI (not a distribution APK)
+        working-directory: android
+        run: |
+          # UI-only x86_64 APK: never install on the user's phone or distribute.
+          ./gradlew :app:assembleDebug -Popenrayneo.abis=x86_64 -x :app:prepareBundledSpeech -x :app:prepareBundledTranslation --no-daemon --console=plain
+      - name: Bind APK to tested commit and record integrity
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/ui-evidence-apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "$RUNNER_TEMP/ui-evidence-apk/"
+          cd "$RUNNER_TEMP/ui-evidence-apk"
+          printf '%s\n' "$GITHUB_SHA" > commit.txt
+          sha256sum app-debug.apk > SHA256SUMS
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ui-evidence-apk-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-evidence-apk/
+          if-no-files-found: error
+          retention-days: 14
+          overwrite: true
+
+  capture-shard:
+    name: capture (${{ matrix.case }})
+    needs: [plan, build-ui-apk]
+    if: needs.plan.outputs.capture == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [dark-393dp, light-393dp, dark-320dp-large]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ui-evidence-apk-${{ github.sha }}
+          path: ${{ runner.temp }}/ui-evidence-apk
+      - name: Verify shared APK and source identity
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/ui-evidence-apk"
+          test "$(cat commit.txt)" = "$GITHUB_SHA"
+          sha256sum -c SHA256SUMS
       - name: Install screenshot emulator
         run: |
           set -euo pipefail
@@ -187,14 +146,6 @@ jobs:
           cp "$ini" "$RUNNER_TEMP/optical-ui/avd-descriptor.ini"
           "$ANDROID_HOME/emulator/emulator" -list-avds | tee "$RUNNER_TEMP/optical-ui/avd-list.log"
           grep -Fx optical-evidence "$RUNNER_TEMP/optical-ui/avd-list.log"
-      - name: Build actual app debug UI (not a distribution APK)
-        working-directory: android
-        run: |
-          # UI evidence only: omit gigabyte-scale bundled model weights, never use
-          # this APK for release or installation on the user's device.
-          ./gradlew :app:assembleDebug -Popenrayneo.abis=x86_64 -x :app:prepareBundledSpeech -x :app:prepareBundledTranslation --no-daemon --console=plain
-          # The emulator must not compete with resident Gradle build daemons.
-          ./gradlew --stop
       - name: Boot Android after releasing build resources
         run: |
           set -euo pipefail
@@ -231,24 +182,17 @@ jobs:
           tail -n 120 "$out/emulator.log"
           exit 1
       - name: Capture real Android screens
+        env:
+          SELECTED_SUITES: ${{ needs.plan.outputs.suites }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           export ANDROID_SERIAL=emulator-5554
           test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1
-          args=()
-          suites="${{ needs.scope.outputs.suites }}"
-          # Scope failure falls back to the complete existing suite.
-          if [ "${{ needs.scope.result }}" != "success" ]; then
-            suites="task-first ai-edit settings-ux daily-tools clock-ux caption-ux optical-controls lyrics-ux nexus-ux"
-          fi
-          for suite in $suites; do
-            case "$suite" in
-              task-first|ai-edit|settings-ux|daily-tools|clock-ux|caption-ux|optical-controls|lyrics-ux|nexus-ux) args+=("--$suite");;
-              *) echo "::error::Unknown UI suite"; exit 1;;
-            esac
-          done
-          python3 scripts/capture-android-ui.py --apk android/app/build/outputs/apk/debug/app-debug.apk --out "$RUNNER_TEMP/optical-ui" "${args[@]}"
+          suites="$SELECTED_SUITES"
+          test -n "$suites"
+          # The script validates suite names and exact evidence counts itself.
+          python3 scripts/capture-android-ui.py --apk "$RUNNER_TEMP/ui-evidence-apk/app-debug.apk" --out "$RUNNER_TEMP/optical-ui" --case "${{ matrix.case }}" --suites $suites --deadline-seconds 2700
       - name: Preserve emulator exit and host resource evidence
         if: always()
         run: |
@@ -277,10 +221,11 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: optical-native-ui-${{ github.sha }}
+          name: optical-native-ui-${{ github.sha }}-${{ matrix.case }}
           path: ${{ runner.temp }}/optical-ui/
           if-no-files-found: warn
           retention-days: 14
+          overwrite: true
       - name: Emit compact actual screenshots for visual review
         if: always()
         run: |
@@ -305,3 +250,30 @@ jobs:
               for i in range(0,len(b64),1800):
                   print(f"EVIDENCE_JPEG {path.stem} {i//1800:04d} {b64[i:i+1800]}")
           PY
+
+  capture:
+    # Stable required check name. No skipped or failed shard can count as UI acceptance.
+    needs: [plan, build-ui-apk, capture-shard]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Require the complete selected evidence matrix
+        env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          CAPTURE_REQUIRED: ${{ needs.plan.outputs.capture }}
+          BUILD_RESULT: ${{ needs.build-ui-apk.result }}
+          SHARD_RESULT: ${{ needs.capture-shard.result }}
+        run: |
+          set -euo pipefail
+          test "$PLAN_RESULT" = success
+          if [ "$CAPTURE_REQUIRED" = false ]; then
+            test "$BUILD_RESULT" = skipped
+            test "$SHARD_RESULT" = skipped
+            echo "No UI capture selected by the plan; not UI acceptance."
+          else
+            test "$CAPTURE_REQUIRED" = true
+            test "$BUILD_RESULT" = success
+            test "$SHARD_RESULT" = success
+            echo "All three selected UI evidence shards passed."
+          fi
