@@ -1065,7 +1065,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-graph-zoom-out",size,-1)
         zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
         assert "125%" in nexus_text(zoom_node), "zoom out did not change scale"
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         def position(node):
             m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
             assert m, "minimap accessible position missing"
@@ -1076,11 +1076,11 @@ def check_nexus(root, size, out, case):
             return int(m.group(1))
         normal_height = map_height(mini)
         root = nexus_tap(root,"nexus-graph-large",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         large_height = map_height(mini)
         assert large_height > normal_height > 0, "expanded graph viewport did not grow"
         root = nexus_tap(root,"nexus-graph-large",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         assert map_height(mini) == normal_height, "normal graph viewport not restored"
         root = nexus_tap(root,"nexus-trace-toggle",size,-1)
         trace,root = nexus_seek(root,["nexus-trace-label"],size)
@@ -1094,10 +1094,10 @@ def check_nexus(root, size, out, case):
         trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
         assert "B07 → U01" in nexus_text(trace), "previous trace did not restore the edge"
         root = nexus_tap(root,"nexus-trace-from",size)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_from = position(mini)
         root = nexus_tap(root,"nexus-trace-to",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_to = position(mini)
         assert trace_from != trace_to, "trace endpoint jump did not move viewport"
         save_check(out,case+"-nexus-trace",tree()[0])
@@ -1136,7 +1136,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-path-clear",size,-1)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
         assert "표시 설계선 2/" not in nexus_text(summary) and "표시 설계선 6/" not in nexus_text(summary), "path clear did not restore scope"
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         before = position(mini)
         x1,y1,x2,y2 = bounds(mini)
         # Pick the opposite end of the map, relative to its actual viewport.
@@ -1145,7 +1145,7 @@ def check_nexus(root, size, out, case):
         adb("shell","input","tap",str(x),str(y))
         time.sleep(1)
         _,root = tree()
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         after = position(mini)
         assert before != after, "minimap tap did not move actual viewport"
         save_check(out,case+"-nexus-minimap",tree()[0])
@@ -1262,6 +1262,7 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
     root = type_field(root, size, "설정 찾기", "ASR")
     node, root = seek_label(root, "음성 인식 모델", size)
     tap_node(node)
