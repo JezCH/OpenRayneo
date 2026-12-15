@@ -640,12 +640,16 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 feature.route?.let(open) ?: feature.tab?.let(navigate)
             }
         }
-        val expanded = if (terms.isEmpty() && group == "대화·언어") destinations.flatMap { destination ->
-            if (destination.id != "captions") listOf(destination) else listOf(destination) +
-                CompanionRoutePolicy.captionVariants.map { variant ->
-                    ToolDestination(variant.title, "", Icons.Outlined.GraphicEq,
-                        capabilities = variant.detail, id = variant.route) { open(variant.route) }
-                }
+        val expanded = if (group == "대화·언어") {
+            val actions = CompanionRoutePolicy.matchingCaptionVariants(terms).map { variant ->
+                ToolDestination(variant.title, "", Icons.Outlined.GraphicEq,
+                    capabilities = variant.detail, id = variant.route) { open(variant.route) }
+            }
+            val parentIndex = destinations.indexOfFirst { it.id == "captions" }
+            // Searching a visible action must reach its focused entry, even if
+            // the generic captions entry does not match. Browse order stays stable.
+            if (terms.isNotEmpty() || parentIndex < 0) actions + destinations
+            else destinations.take(parentIndex + 1) + actions + destinations.drop(parentIndex + 1)
         } else destinations
         if (expanded.isEmpty()) null else group to expanded
     }

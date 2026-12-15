@@ -159,6 +159,9 @@ internal object CompanionRoutePolicy {
         val keys = fields.map(::searchKey)
         return terms.all { term -> keys.any { it.contains(term) } }
     }
+    fun matchingCaptionVariants(terms: List<String>): List<ActionVariant> =
+        captionVariants.filter { matches(terms, it.title, it.detail) }
+
     fun matchesTool(feature: Feature, terms: List<String>): Boolean {
         val entry = checkNotNull(feature.tool)
         // Former combined shortcut remains discoverable as a whole-query alias, not by an unrelated single word.
