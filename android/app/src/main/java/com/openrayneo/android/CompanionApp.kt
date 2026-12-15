@@ -68,9 +68,20 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
     fun backRoute() { changeRoutes(CompanionRoutePolicy.back(routeStack)) }
     fun closeRoutes() { changeRoutes(emptyList()) }
     fun selectWorkspace(destination: Int) {
+        if (destination == CompanionRoutePolicy.SYSTEM) {
+            openRoute("settings")
+            return
+        }
         tab = destination
         if (destination == CompanionRoutePolicy.ASSISTANT) assistantChat = false
         closeRoutes()
+    }
+    // Migrate an old saved System tab without discarding an existing detail stack.
+    LaunchedEffect(Unit) {
+        if (tab == CompanionRoutePolicy.SYSTEM) {
+            tab = CompanionRoutePolicy.ASSISTANT
+            if (routeStack.isEmpty()) openRoute("settings")
+        }
     }
     fun openAssistant() {
         tab = CompanionRoutePolicy.ASSISTANT
@@ -150,11 +161,13 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         ?: CompanionRoutePolicy.workspaceTitle(tab),
                     isDetail = route.isNotEmpty() || (tab == CompanionRoutePolicy.ASSISTANT && assistantChat), compact = compactFrame,
                     back = { if (route.isNotEmpty()) backRoute() else assistantChat = false }, settings = { openRoute("settings") },
-                    status = if (route == "system-status" || route == "nexus") null else ({
+                    status = if (route == "system-status" || route == "nexus" ||
+                        (route.isEmpty() && tab == CompanionRoutePolicy.NEXUS)) null else ({
                         SystemStatusIndicator(model, phoneInput, compact = compactFrame) { openRoute("system-status") }
                     })
                 )
-                if (route != "system-status" && route != "nexus") SystemStatusStrip(model, phoneInput)
+                if (route != "system-status" && route != "nexus" &&
+                    !(route.isEmpty() && tab == CompanionRoutePolicy.NEXUS)) SystemStatusStrip(model, phoneInput)
                 }
         },
         bottomBar = {
@@ -246,6 +259,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                         CompanionRoutePolicy.KNOWLEDGE -> ConversationScreen(model, actions, { openRoute(it) })
                         CompanionRoutePolicy.WORK -> WorkWorkspace(model, { openRoute(it) }, { openAssistant() })
                         CompanionRoutePolicy.TOOLS -> ToolsScreen(model, { openRoute(it) }, { navigateLegacy(it) })
+                        CompanionRoutePolicy.NEXUS -> SystemStatusScreen(model, phoneInput,
+                            { navigateLegacy(it) }, { openRoute(it) }, { devices = true }, directNexus = true)
                         else -> SettingsScreen(model, actions, { openRoute(it) }, { destination ->
                             val detail = CompanionRoutePolicy.searchTabRoute(destination)
                             if (detail != null) openRoute(detail) else navigateLegacy(destination)

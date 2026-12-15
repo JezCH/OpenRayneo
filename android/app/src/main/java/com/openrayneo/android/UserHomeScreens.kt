@@ -315,7 +315,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 horizontalArrangement = Arrangement.SpaceBetween) {
                 Text("바로 사용", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.weight(1f).semantics { heading() })
-                ToolOutlinedButton(onClick = { open("nexus") }) { Text("넥서스") }
             }
         }
         item(key = "core-launch-bank") {
@@ -403,7 +402,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item(key = "navigation-launch") {
             OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
         }
-        item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
+        item { FeatureLink("모든 기능", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
         item { SectionLabel("관리") }
         item { FeatureLink("자동 기능 관리", if (model.recommendedPending) "호출·힌트·기억·알림 설정 확인" else "호출·힌트·기억·알림의 실행 상태", Icons.Outlined.Tune) { open("feature-controls") } }
         if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank()) {
@@ -610,10 +609,10 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 도구 ${CompanionRoutePolicy.primaryTools.size}개",
+            Text("전체 기능 ${CompanionRoutePolicy.primaryTools.size}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
-            OpticalSearchField(query, { query = it }, "도구 찾기")
+            OpticalSearchField(query, { query = it }, "기능 찾기")
             if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size } + settingShortcuts.size}개",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(top = 6.dp))
@@ -626,7 +625,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         if (matches.isEmpty() && settingShortcuts.isEmpty()) item {
             Note("검색 결과 없음")
-            ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 도구 보기") }
+            ToolOutlinedButton(onClick = { query = "" }, modifier = Modifier.fillMaxWidth()) { Text("전체 기능 보기") }
         }
     }
 }
