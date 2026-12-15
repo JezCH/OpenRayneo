@@ -1199,6 +1199,52 @@ private fun ConversationTurn(question: String, answer: String, origin: String? =
     }
 }
 
+/** Persistent work has its own entry point. All approval and receipt actions use
+ * the same state and handlers as the assistant; no second queue or storage. */
+@Composable
+internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistant: () -> Unit) {
+    val s = model.state
+    var historyExpanded by rememberSaveable { mutableStateOf(false) }
+    var attentionExpanded by rememberSaveable { mutableStateOf(true) }
+    LazyColumn(modifier = Modifier.fillMaxSize().imePadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        item(key = "work-planning") {
+            OpticalPanel {
+                Text("계획", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                ToolOutlinedButton(onClick = { open("content-tasks") }, modifier = Modifier.fillMaxWidth()) { Text("할 일") }
+                ToolOutlinedButton(onClick = { open("content-schedule") }, modifier = Modifier.fillMaxWidth()) { Text("일정") }
+                ToolOutlinedButton(onClick = { open("follow-up-inbox") }, modifier = Modifier.fillMaxWidth()) { Text("추천 후보 · 일정과 할 일") }
+            }
+        }
+        item(key = "work-current") {
+            OpticalPanel {
+                Text("작업 및 승인", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() })
+                if (!s.available) OpticalStateLine("서비스 상태 확인 중", OpticalStatusTone.WAITING)
+                else {
+                    if (s.aiApprovalCount > 0) OpticalStateLine("승인 대기 ${s.aiApprovalCount}건", OpticalStatusTone.ACTION)
+                    if (s.aiActiveToolCount > 0) OpticalStateLine("도구 실행 ${s.aiActiveToolCount}건", OpticalStatusTone.ACTIVE)
+                    if (s.aiAttentionCount > 0) OpticalStateLine("대기·재확인 ${s.aiAttentionCount}건", OpticalStatusTone.WAITING)
+                    if (s.computerRunning || s.phoneRunning) OpticalStateLine("AI 응답 또는 PC 작업 처리 중", OpticalStatusTone.ACTIVE)
+                    if (!s.aiHasWorkAttention && !s.computerRunning && !s.phoneRunning) Note("현재 확인할 실행·승인 요청 없음")
+                }
+                ToolButton(onClick = openAssistant, modifier = Modifier.fillMaxWidth()) { Text("비서에게 작업 요청 · 결과 확인") }
+            }
+        }
+        s.agentReviews.forEach { review ->
+            item(key = "agent-review:${review.id}") { AgentWriteReviewCard(model, review) }
+        }
+        s.approvals.forEach { request ->
+            item(key = "approval:${request.id}") { ApprovalCard(model, request) }
+        }
+        if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
+            historyExpanded, { historyExpanded = !historyExpanded },
+            attentionExpanded, { attentionExpanded = !attentionExpanded }, open)
+    }
+}
+
 private fun LazyListScope.agentReceiptItems(model: AppModel, receipts: List<LocalAgentServer.Receipt>,
     historyExpanded: Boolean, toggleHistory: () -> Unit, attentionExpanded: Boolean, toggleAttention: () -> Unit,
     openDestination: (String) -> Unit) {

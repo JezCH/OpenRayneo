@@ -32,7 +32,20 @@ import org.json.JSONObject
 internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCategory: Int = 1,
                                  focusRequest: Int = 0, onCategoryChanged: (Int) -> Unit = {}, openPersonalization: () -> Unit) {
     val drafts = model.formDrafts
-    val voiceKeys = listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY, "geminiKey", "asrLanguage", "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", "phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput", "memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit", "nativeAutoAnswer", "voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY, "audioChannel", "speakerThreshold", "memoryPrompt", "memoryAutoSummary", "audioRetention", "answerClearSeconds", "answerMaxChars", "glassesVoiceGate", "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs", "asrKeepLoaded")
+    // A setting page owns only its displayed keys. Other page drafts stay in
+    // the shared ViewModel and are not applied without an explicit save there.
+    val voiceKeysByCategory = mapOf(
+        0 to listOf("asrEngine", SpeechEnginePolicy.NATIVE_ENGINE_KEY, SpeechEnginePolicy.NATIVE_VOCABULARY_KEY,
+            "geminiKey", "asrLanguage", "nativeDualCaptions", "nativeSeparateChannels", "nativeMultiClassic", "asrKeepLoaded"),
+        1 to listOf("phoneSpeechLanguage", "answerLanguage", "ttsRate", "ttsPitch", "ttsOutput"),
+        2 to listOf("nativeAutoAnswer"),
+        3 to listOf("audioChannel", "speakerThreshold", "audioRetention", "glassesVoiceGate",
+            "selfVoiceMarginDb", "selfVoiceFloorDb", "selfVoiceHoldMs", "bargeInLevelDb", "bargeInMinMs"),
+        4 to listOf("memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit"),
+        5 to listOf("memoryPrompt", "memoryAutoSummary", "modelUrl", "modelName", "modelKey"),
+        6 to listOf("voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY),
+        7 to listOf("answerClearSeconds", "answerMaxChars")
+    )
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
     val vocabularyDraft = drafts[vocabularyKey].orEmpty()
     val vocabularyValidation = remember(vocabularyDraft) {
@@ -61,18 +74,6 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
     }
     Column(Modifier.fillMaxSize().imePadding()) {
       Column(Modifier.weight(1f).verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        val categories = listOf(1 to "언어·재생", 0 to "음성 모델", 2 to "기본 호출",
-            6 to "자동화·알림", 3 to "녹음·화자", 4 to "기억·개인화", 5 to "요약 모델", 7 to "답변 표시")
-        FlowRow(Modifier.fillMaxWidth().selectableGroup(),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            categories.forEach { (key, label) ->
-                FilterChip(selected = category == key, onClick = {
-                    category = key
-                    jumpScope.launch { scroll.scrollTo(0) }
-                }, label = { Text(label) }, shape = OpticalControlShape, modifier = Modifier.heightIn(min = 48.dp))
-            }
-        }
-        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
         if (category == 1) {
         SectionLabel("휴대폰 음성 질문 언어")
         val phoneLanguage = KoreanLanguage.phoneInput(drafts["phoneSpeechLanguage"].orEmpty())
@@ -416,30 +417,29 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
       Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
         error?.let { OpticalStateLine(it, OpticalStatusTone.ERROR, Modifier.fillMaxWidth()) }
-        Text("모든 음성·기억 항목의 미저장 변경값을 함께 저장합니다", style = MaterialTheme.typography.labelMedium,
+        Text("이 설정 영역의 변경값만 저장합니다. 다른 영역의 초안은 유지됩니다.", style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant)
         ToolButton(onClick = {
             val invalid = listOf("speakerThreshold")
                 .firstOrNull { key -> val value = drafts[key].orEmpty(); value.isNotBlank() && value.toDoubleOrNull()?.let { it.isFinite() && it in 0.0..1.0 } != true }
-            // One validation decision chooses both the message and the category
-            // that actually owns the field. Saving still uses the original shared draft.
+            // Validate only the keys owned by this visible setting page.
             val problem = when {
-                changedVocabularyError != null -> 0 to changedVocabularyError
-                invalid != null -> 3 to "$invalid 값은 0~1 사이여야 함"
-                drafts["audioChannel"].orEmpty().isNotBlank() && drafts["audioChannel"]?.toIntOrNull() !in 0..2 -> 3 to "채널은 0, 1, 2 중 하나여야 함"
-                drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000 -> 7 to "답변 최대 글자 수는 0~1000이어야 함"
-                drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true -> 3 to "본인 목소리 판단 기준은 0~30 dB여야 함"
-                drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600 -> 7 to "화면 지우기 지연은 0~3600초여야 함"
+                category == 0 && changedVocabularyError != null -> 0 to changedVocabularyError
+                category == 3 && invalid != null -> 3 to "$invalid 값은 0~1 사이여야 함"
+                category == 3 && drafts["audioChannel"].orEmpty().isNotBlank() && drafts["audioChannel"]?.toIntOrNull() !in 0..2 -> 3 to "채널은 0, 1, 2 중 하나여야 함"
+                category == 7 && drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000 -> 7 to "답변 최대 글자 수는 0~1000이어야 함"
+                category == 3 && drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true -> 3 to "본인 목소리 판단 기준은 0~30 dB여야 함"
+                category == 7 && drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600 -> 7 to "화면 지우기 지연은 0~3600초여야 함"
                 else -> null
             }
             error = problem?.second
-            if (problem == null) model.saveVoiceDrafts(voiceKeys + listOf("modelUrl", "modelName", "modelKey"))
+            if (problem == null) model.saveVoiceDrafts(voiceKeysByCategory.getValue(category))
             else {
                 category = problem.first
                 if (category == 3) showCalibration = true
                 jumpScope.launch { scroll.scrollTo(0) }
             }
-        }, modifier = Modifier.fillMaxWidth()) { Text("변경한 음성·기억 설정 저장") }
+        }, modifier = Modifier.fillMaxWidth()) { Text("이 영역 설정 저장") }
         }
       }
     }

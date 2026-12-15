@@ -118,7 +118,7 @@ internal fun Modifier.opticalFocalEdge(): Modifier {
         }
     }
 }
-private val FrameTabs = listOf("홈", "AI", "기억", "도구", "기기")
+private val FrameTabs = CompanionRoutePolicy.workspaces
 
 @Composable
 internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boolean, back: () -> Unit, settings: () -> Unit,
@@ -132,7 +132,7 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(if (dense) 4.dp else 8.dp)) {
             if (isDetail) IconButton(onClick = back) { Icon(Icons.AutoMirrored.Outlined.ArrowBack, "뒤로") }
             else Box(Modifier.size(if (dense) 28.dp else 36.dp), contentAlignment = Alignment.Center) {
-                OpticalFrameGlyph(FrameTabs.indexOf(title).coerceAtLeast(0), colors.primary,
+                OpticalFrameGlyph(FrameTabs.firstOrNull { it.second == title }?.first ?: 0, colors.primary,
                     Modifier.size(if (dense) 22.dp else 30.dp))
             }
             Text(title, style = if (dense || isDetail) MaterialTheme.typography.titleLarge
@@ -154,7 +154,7 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
         Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp)) {
-            FrameTabs.forEachIndexed { index, label ->
+            FrameTabs.forEach { (index, label) ->
                 val active = selected == index
                 val ink = if (active) colors.primary else colors.onSurfaceVariant
                 val interaction = remember { MutableInteractionSource() }
@@ -178,7 +178,7 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                     Box(Modifier.width(28.dp).height(2.dp)
                         .background(if (active) colors.primary else Color.Transparent, CutCornerShape(1.dp)))
                     BadgedBox(badge = {
-                        if (index == 1 && pending > 0) Badge { Text(pending.toString()) }
+                        if (index == CompanionRoutePolicy.WORK && pending > 0) Badge { Text(pending.toString()) }
                     }) {
                         Box(
                             Modifier.padding(top = if (enlarged) 1.dp else 3.dp)

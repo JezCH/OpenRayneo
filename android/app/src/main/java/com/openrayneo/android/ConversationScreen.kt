@@ -37,10 +37,11 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (String) -> Unit) {
+internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (String) -> Unit,
+    initialFollowUp: Boolean = false, closeFollowUp: (() -> Unit)? = null) {
     val state = model.state.conversation
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
-    var followUpInbox by rememberSaveable { mutableStateOf(false) }
+    var followUpInbox by rememberSaveable { mutableStateOf(initialFollowUp) }
     var sourceFocus by remember { mutableStateOf<MemoryAttachmentTrace.Source?>(null) }
     LaunchedEffect(model.memorySourceOpenRequested) {
         val request = model.memorySourceOpenRequested ?: return@LaunchedEffect
@@ -89,7 +90,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         return
     }
     if (followUpInbox) {
-        FollowUpInboxScreen(model, openRecord = { id -> selected = id; sourceFocus = null }, back = { followUpInbox = false })
+        FollowUpInboxScreen(model, openRecord = { id -> selected = id; sourceFocus = null },
+            back = { if (closeFollowUp != null) closeFollowUp() else followUpInbox = false })
         return
     }
     liveSpeaker?.let { segment -> state.activeRecord?.let { active ->
@@ -172,7 +174,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             } else OpticalHeroPanel {
                 OpticalQuickPair(first = { modifier ->
                     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("기억 보관함", style = MaterialTheme.typography.labelMedium,
+                        Text("기록 보관함", style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.semantics { heading() })
                         Text("저장된 기록 ${state.records.size}개",

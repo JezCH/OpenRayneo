@@ -296,8 +296,12 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
         item(key = "core-launch-heading") {
-            Text("바로 사용", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("바로 사용", style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.weight(1f).semantics { heading() })
+                ToolOutlinedButton(onClick = { open("nexus") }) { Text("넥서스") }
+            }
         }
         item(key = "core-launch-bank") {
             OpticalCommandBank(first = { tileModifier ->
@@ -384,7 +388,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item(key = "navigation-launch") {
             OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
         }
-        item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 일정", Icons.Outlined.Dashboard) { navigate(3) } }
+        item { FeatureLink("모든 도구", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
         item { SectionLabel("관리") }
         item { FeatureLink("자동 기능 관리", if (model.recommendedPending) "호출·힌트·기억·알림 설정 확인" else "호출·힌트·기억·알림의 실행 상태", Icons.Outlined.Tune) { open("feature-controls") } }
         if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank()) {
@@ -533,7 +537,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
     var query by rememberSaveable { mutableStateOf("") }
     val terms = CompanionRoutePolicy.searchTerms(query)
-    val catalog = CompanionRoutePolicy.tools
+    val catalog = if (terms.isEmpty()) CompanionRoutePolicy.primaryTools else CompanionRoutePolicy.tools
     val groups = catalog.groupBy { checkNotNull(it.tool).group }
     val matches = groups.mapNotNull { (group, entries) ->
         val destinations = entries.filter { CompanionRoutePolicy.matchesTool(it, terms) }.map { feature ->
@@ -591,7 +595,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 도구 ${catalog.size}개",
+            Text("전체 도구 ${CompanionRoutePolicy.primaryTools.size}개",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "도구 찾기")
