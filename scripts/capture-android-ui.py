@@ -1034,7 +1034,8 @@ def check_nexus(root, size, out, case):
         enter_tab("Nexus")
         _,root = tree()
         assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
-        root = nexus_tap(root,"nexus-catalog-toggle",size)
+        _,root = seek_label(root,"기능명·ID·상태 검색",size,steps=12)
+        root = type_field(root,size,"기능명·ID·상태 검색","B07")
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
