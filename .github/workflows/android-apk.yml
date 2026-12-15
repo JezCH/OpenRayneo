@@ -5,20 +5,6 @@ on:
     branches: [main, wearable/validation-package, wearable/validation-publish]
   pull_request:
     branches: [main]
-    paths:
-      - "android/**"
-      - "scripts/prepare-android-voice.sh"
-      - "scripts/prepare-android-bundled-speech.py"
-      - "scripts/prepare-android-bundled-translation.py"
-      - "ThirdParty/MozillaTranslation/**"
-      - "scripts/prepare-android-mozilla.py"
-      - "scripts/build-install-bundle.py"
-      - "scripts/validation-update-manifest.py"
-      - "scripts/apk-delta.py"
-      - "scripts/prepare-validation-deltas.py"
-      - "ThirdParty/SherpaOnnx/**"
-      - "integrations/dsh-go/**"
-      - ".github/workflows/android-apk.yml"
   workflow_dispatch:
     inputs:
       target:
@@ -45,7 +31,27 @@ permissions:
   actions: read
 
 jobs:
+  android_scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      skip: ${{ steps.scope.outputs.skip }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Prove changes are independent of the Android build
+        id: scope
+        env:
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: python3 scripts/ci-platform-scope.py android
+
   apk:
+    needs: android_scope
+    # Keep the existing check name. Unknown/failed classification runs the build.
+    # Explicit packaging and publication events must never skip assembly.
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref != 'refs/heads/main') || needs.android_scope.result != 'success' || needs.android_scope.outputs.skip != 'true') }}
     runs-on: ubuntu-24.04
     env:
       DISTRIBUTE_APK: ${{ (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') || (github.event_name == 'push' && github.repository == 'JezCH/OpenRayneo' && (github.ref == 'refs/heads/wearable/validation-package' || github.ref == 'refs/heads/wearable/validation-publish')) }}
