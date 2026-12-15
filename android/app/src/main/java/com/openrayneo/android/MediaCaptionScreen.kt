@@ -185,7 +185,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // Keep the selected purpose and its next action together. These are request
     // descriptions, never a claim that audio or the physical HUD has started.
     val purpose = when (request) {
-        RealtimeCaptionRequest.AmbientOriginal -> "앞에서 말하는 사람의 말을 원문으로 보기"
+        RealtimeCaptionRequest.AmbientOriginal -> "주변 대화를 들리는 언어 그대로 보기"
         RealtimeCaptionRequest.AmbientKorean -> "주변 외국어 대화를 한국어로 이해하기"
         is RealtimeCaptionRequest.AmbientTranslation -> "한국어와 영어로 대화하기"
         is RealtimeCaptionRequest.Media -> if (request.options.translateToKorean)
@@ -276,7 +276,9 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 // Offer the required model's existing download action beside the
                 // disabled start button, not only in the advanced settings below.
                 if (mediaOptions != null && unmetPreparation?.kind == MediaCaptionStartPolicy.Kind.MODEL_INSTALL) {
-                    if (selectedTrial != null && !selectedTrial.installed(context)) {
+                    if (needsTaggedAsr && !taggedAsr.installed(context)) {
+                        // The required SenseVoice action is already visible above.
+                    } else if (selectedTrial != null && !selectedTrial.installed(context)) {
                         ToolOutlinedButton(onClick = { selectedTrial.download(context.applicationContext) },
                             enabled = editable && !selectedTrial.downloading, modifier = Modifier.fillMaxWidth()) {
                             Text("선택한 한국어 모델 받기 (${selectedTrial.size})")
@@ -294,10 +296,6 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                 if (unmetPreparation?.kind == MediaCaptionStartPolicy.Kind.LOCAL_TRANSLATION) {
                     ToolOutlinedButton(onClick = { settingsScope.launch { settingsList.scrollToItem(1) } },
                         enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("로컬 번역 모델 연결 설정") }
-                } else if (problem != null && unmetPreparation == null && linked && releasablePrompt == null) {
-                    ToolOutlinedButton(onClick = voiceSettings, enabled = editable, modifier = Modifier.fillMaxWidth()) {
-                        Text("음성 인식 설정 확인")
-                    }
                 }
                 releasablePrompt?.let { ticket ->
                     ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(request, ticket) } },
