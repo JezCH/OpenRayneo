@@ -90,9 +90,88 @@ def adb(*args, input_data=None, timeout=60, check=True):
 def wait_boot():
     for _ in range(120):
         if adb("shell", "getprop", "sys.boot_completed", timeout=10).strip() == b"1":
-            return
+            if adb("shell", "pm", "path", "android", timeout=10).startswith(b"package:"):
+                return
         time.sleep(3)
-    raise RuntimeError("emulator boot did not complete")
+    raise RuntimeError("emulator boot/package manager did not become ready")
+
+def read_window():
+    check_budget()
+    adb("shell", "rm", "-f", "/sdcard/optical-evidence.xml")
+    subprocess.run(["adb", "shell", "uiautomator", "dump",
+                    "/sdcard/optical-evidence.xml"], stdout=subprocess.PIPE,
+                   stderr=subprocess.PIPE, check=True, timeout=35)
+    raw = adb("exec-out", "cat", "/sdcard/optical-evidence.xml")
+    root = ET.fromstring(raw)
+    if root.tag != "hierarchy":
+        raise ValueError("invalid hierarchy")
+    return raw, root
+
+
+def launcher_anr_close(root):
+    # Recover only the exact unrelated launcher ANR observed in the fresh AVD.
+    # Never close an EDITH ANR, crash, permission or other system dialog.
+    nodes = list(root.iter("node"))
+    if not any(n.get("package") == "android" and
+               n.get("resource-id") == "android:id/alertTitle" and
+               n.get("text") == "Pixel Launcher isn't responding" for n in nodes):
+        return None
+    buttons = [n for n in nodes if n.get("package") == "android" and
+               n.get("resource-id") == "android:id/aerr_close" and
+               n.get("enabled") == "true" and n.get("clickable") == "true"]
+    return buttons[0] if len(buttons) == 1 else None
+
+
+def start_checked(*intent):
+    output = adb("shell", "am", "start", "-W", *intent, timeout=60).decode(errors="replace")
+    print("UI_ACTIVITY_START " + output.strip().replace("\n", " | "), flush=True)
+    if not re.search(r"(?m)^Status:\s*ok\s*$", output) or re.search(r"(?im)^Error(?: type \d+)?:", output):
+        raise RuntimeError("Activity start failed: " + output[-1000:])
+
+
+def wait_foreground(package, out, name, recover_launcher):
+    # Only a real resumed Activity AND a matching foreground UI count as ready.
+    # Recovery is bounded and confined to pre-test startup.
+    for attempt in range(8):
+        try:
+            raw, root = read_window()
+        except (subprocess.SubprocessError, ET.ParseError, ValueError) as exc:
+            print("UI_STARTUP_WAIT " + str(exc)[:300], flush=True)
+            time.sleep(2)
+            continue
+        button = launcher_anr_close(root)
+        if button is not None and recover_launcher[0]:
+            # Capture the evidence before dismissing the *launcher* failure.
+            # If EDITH has disappeared, fail rather than relaunching a crash.
+            if package == PACKAGE and not adb("shell", "pidof", PACKAGE, check=False).strip():
+                raise RuntimeError("EDITH process missing behind launcher ANR")
+            x1, y1, x2, y2 = bounds(button)
+            if not (x2 > x1 and y2 > y1):
+                raise RuntimeError("launcher ANR close control has invalid bounds")
+            (out / (name + "-launcher-anr.xml")).write_bytes(raw)
+            recover_launcher[0] = False
+            print("UI_STARTUP_RECOVERY exact Pixel Launcher ANR; close once", flush=True)
+            adb("shell", "input", "tap", str((x1+x2)//2), str((y1+y2)//2))
+            # No force-stop/restart of EDITH. The requested Activity must resume.
+            time.sleep(2)
+            continue
+        # All other ANR/crash dialogs are fatal, including a second launcher ANR.
+        if any(n.get("package") == "android" and
+               n.get("resource-id") in ("android:id/aerr_close", "android:id/aerr_wait")
+               for n in root.iter("node")):
+            (out / (name + "-blocked.xml")).write_bytes(raw)
+            raise RuntimeError("Unexpected or repeated ANR/crash dialog before " + package)
+        activity = adb("shell", "dumpsys", "activity", "activities", timeout=15).decode(errors="replace")
+        resumed = any(package + "/" in line and
+                      ("topResumedActivity" in line or "mResumedActivity" in line)
+                      for line in activity.splitlines())
+        if resumed and any(n.get("package") == package for n in root.iter("node")):
+            print("UI_STARTUP_READY " + package, flush=True)
+            return
+        (out / (name + "-startup-window.xml")).write_bytes(raw)
+        time.sleep(2)
+    raise RuntimeError("Foreground Activity/UI not ready: " + package)
+
 
 def tree():
     # uiautomator can report an idle/window failure with exit code zero.
@@ -1427,15 +1506,21 @@ def check_wake_tasks(root, size, out, case):
     finally:
         back_to_root(out, case, "wake")
 
-def launch(appearance, size, density, scale):
+def launch(appearance, size, density, scale, out, case):
+    # Keep the launcher out of the resize/configuration path. On a fresh AVD,
+    # resizing its first layout can leave a launcher ANR covering the app.
+    recover_launcher = [True]
+    start_checked("-a", "android.settings.SETTINGS")
+    wait_foreground("com.android.settings", out, case + "-before-resize", recover_launcher)
     adb("shell", "am", "force-stop", PACKAGE)
     adb("shell", "wm", "size", size)
     adb("shell", "wm", "density", str(density))
     adb("shell", "settings", "put", "system", "font_scale", str(scale))
+    wait_foreground("com.android.settings", out, case + "-after-resize", recover_launcher)
     xml = f'<?xml version="1.0" encoding="utf-8"?><map><boolean name="onboardingComplete" value="true"/><string name="appearance">{appearance}</string></map>'.encode()
     adb("shell", f"run-as {PACKAGE} sh -c 'mkdir -p shared_prefs && cat > shared_prefs/companion_ui.xml'", input_data=xml)
-    adb("shell", "am", "start", "-W", "-n", f"{PACKAGE}/.MainActivity")
-    time.sleep(4)
+    start_checked("-n", f"{PACKAGE}/.MainActivity")
+    wait_foreground(PACKAGE, out, case + "-app", recover_launcher)
 
 
 def expected_checks(suites, case):
@@ -1523,7 +1608,7 @@ def main():
             if case not in cases:
                 continue
             with Stage(case, "launch"):
-                launch(appearance, size, density, scale)
+                launch(appearance, size, density, scale, a.out, case)
             for index, tab in enumerate(TABS):
                 with Stage(case, f"tab-{index + 1}-{tab}"):
                     enter_tab(tab)
@@ -1710,6 +1795,8 @@ def main():
         print("NATIVE_INTERACTION_CHECKS " + json.dumps(checks, ensure_ascii=False), flush=True)
         try:
             (a.out / "android-runtime.log").write_bytes(adb("logcat", "-d", "-s", "AndroidRuntime", check=False))
+            (a.out / "android-anr-crash-events.log").write_bytes(adb(
+                "logcat", "-b", "events", "-d", "-s", "am_anr", "am_crash", check=False))
             (a.out / "last-window.xml").write_bytes(adb("exec-out", "cat", "/sdcard/optical-evidence.xml", check=False))
         except (OSError, subprocess.SubprocessError):
             pass
