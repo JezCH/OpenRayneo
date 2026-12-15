@@ -72,6 +72,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             openRoute("settings")
             return
         }
+        if (destination == CompanionRoutePolicy.NEXUS && tab != destination)
+            pages.removeState(CompanionRoutePolicy.NEXUS)
         tab = destination
         if (destination == CompanionRoutePolicy.ASSISTANT) assistantChat = false
         closeRoutes()

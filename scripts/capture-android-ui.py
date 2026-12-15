@@ -1024,15 +1024,16 @@ def check_nexus(root, size, out, case):
     try:
         enter_tab("Nexus")
         _,root = tree()
-        # The independent bottom tab opens the actual expanded monitor in one tap.
-        _,root = nexus_seek(root,["nexus-tab-issues"],size)
+        # The independent bottom tab opens the actual full-map overview without a second tap or scroll.
+        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus overview not in the first viewport"
+        save_check(out,case+"-nexus-direct-overview",tree()[0])
         adb("shell","input","keyevent","4")
         time.sleep(.8)
         _,root = tree()
         assert selected_label(root,"EDITH"), "Nexus system Back did not return to EDITH"
         enter_tab("Nexus")
         _,root = tree()
-        root = nexus_tap(root,"nexus-tab-catalog",size)
+        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
         root = nexus_tap(root,"nexus-catalog-toggle",size)
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
@@ -1690,7 +1691,7 @@ def main():
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
                     if tab == "Nexus":
-                        assert any(n.get("resource-id", "").split("/")[-1] == "nexus-tab-issues" for n in root.iter("node")), "Nexus tab did not open the actual monitor"
+                        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus did not show the actual overview immediately"
                     evidence.append({"case": case, "tab": tab, "file": name + ".png",
                                      "native": True, "check": "actual app, selected tab, destination content"})
                 if index == 0:
