@@ -253,6 +253,51 @@ def scroll_content(root, size, direction=1):
     time.sleep(.7)
     return [x, start, x, end]
 
+def scroll_signature(root):
+    # Compare visible app content, not the raw XML or system clock.
+    # Include labels and positions so recycled LazyColumn rows are not
+    # mistaken for the same viewport.
+    return tuple((n.get("resource-id", ""), n.get("class", ""),
+                  n.get("text", ""), n.get("content-desc", ""), tuple(bounds(n)))
+                 for n in root.iter("node")
+                 if n.get("package") == PACKAGE
+                 and bounds(n)[2] > bounds(n)[0]
+                 and bounds(n)[3] > bounds(n)[1])
+
+
+def scan_scroll_content(root, size, direction=1, steps=40):
+    """Visit the current viewport and both directions until actual scroll stops.
+
+    Two consecutive stationary gestures avoid reversing on a single missed
+    swipe. The cap is a failure guard, not an assumed end of the list.
+    Every post-swipe viewport is yielded, including the final one.
+    """
+    yield None, root, None, direction
+    for sign in (direction, -direction):
+        unchanged = 0
+        for _ in range(steps):
+            check_budget()
+            before = scroll_signature(root)
+            gesture = scroll_content(root, size, sign)
+            raw, root = tree()
+            unchanged = unchanged + 1 if scroll_signature(root) == before else 0
+            yield raw, root, gesture, sign
+            if unchanged >= 2:
+                break
+        else:
+            raise RuntimeError(f"scroll boundary not reached within {steps} gestures (direction {sign})")
+
+
+def seek_entry_action(root, token, size, direction=1):
+    # Re-entered root screens may restore a scroll position beyond the action.
+    # Keep the existing exact, enabled, visible clickable-action predicate.
+    for _, root, _, _ in scan_scroll_content(root, size, direction):
+        node = visible_exact_action(root, token, size)
+        if node is not None:
+            return node, root
+    raise RuntimeError(f"exact clickable action not reachable: {token}")
+
+
 def save_check(out, name, raw):
     (out / f"{name}.xml").write_bytes(raw)
     png = adb("exec-out", "screencap", "-p")
@@ -317,18 +362,17 @@ def check_home(root, size, scale, out, case):
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
                        if n.get("class", "").endswith("EditText")), "draft lost on return home"
             save_check(out, case + "-home-draft-return", tree()[0])
-        for step in range(18):
+        for step, (raw, root, gesture, direction) in enumerate(scan_scroll_content(root, size)):
+            visible = visible_shortcuts(root)
+            seen.update(visible)
+            if raw is not None:
+                trace.append({"step": step, "gesture": gesture, "direction": direction,
+                              "visible": sorted(visible), "labels": sorted(labels(root))[:45]})
+                (out / f"{case}-home-scroll-last.xml").write_bytes(raw)
             if len(seen) == len(targets):
                 assert initial_ok, f"first four shortcuts not visible: {initial}"
                 completed = True
                 return {"initial": initial, "reachable": sorted(seen), "draft_handoff_checked": case == "dark-393dp"}
-            gesture = scroll_content(root, size, 1 if step < 12 else -1)
-            raw, root = tree()
-            visible = visible_shortcuts(root)
-            seen.update(visible)
-            trace.append({"step": step+1, "gesture": gesture, "visible": sorted(visible),
-                          "labels": sorted(labels(root))[:45]})
-            (out / f"{case}-home-scroll-last.xml").write_bytes(raw)
         raise RuntimeError(f"missing reachable home shortcuts: {sorted(set(targets) - seen)}")
     finally:
         (out / f"{case}-home-scroll-trace.json").write_text(json.dumps(trace, ensure_ascii=False, indent=2))
@@ -969,7 +1013,7 @@ def check_nexus(root, size, out, case):
     enter_tab("비서")
     try:
         _,root = tree()
-        entry,root = seek_exact_action(root,"넥서스",size)
+        entry,root = seek_entry_action(root,"넥서스",size,direction=-1)
         tap_node(entry)
         _,root = tree()
         # One explicit home action must open the expanded monitor, not the status list.
@@ -978,7 +1022,7 @@ def check_nexus(root, size, out, case):
         time.sleep(.8)
         _,root = tree()
         assert find_tab(root,"비서") is not None, "Nexus system Back did not return to home"
-        entry,root = seek_exact_action(root,"넥서스",size)
+        entry,root = seek_entry_action(root,"넥서스",size,direction=-1)
         tap_node(entry)
         _,root = tree()
         root = nexus_tap(root,"nexus-tab-catalog",size)
@@ -1407,7 +1451,7 @@ def check_lyrics_input(root, size, out, case):
 def check_notifications(root, size, out, case):
     enter_tab("시스템")
     _, root = tree()
-    node, _ = seek_label(root, "휴대폰 알림", size)
+    node, root = seek_entry_action(root, "휴대폰 알림", size)
     tap_node(node)
     try:
         _, root = tree()
