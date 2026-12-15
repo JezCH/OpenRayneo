@@ -1720,12 +1720,12 @@ def main():
                             failures.append(failure)
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
                 if "settings-ux" in suites and index == 4 and case == "dark-393dp":
-                    for check, action in (("recovery-disclosure", check_recovery),
+                    for check, run_check in (("recovery-disclosure", check_recovery),
                                           ("model-voice-settings", check_settings_tasks)):
                         with Stage(case, check):
                             try:
                                 _, root = tree()
-                                result = action(root, size, a.out, case)
+                                result = run_check(root, size, a.out, case)
                                 checks.append({"case": case, "check": check, "passed": True, **result})
                             except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
                                 failure = {"case": case, "check": check, "passed": False, "error": str(exc)}
