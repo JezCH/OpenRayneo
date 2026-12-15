@@ -1022,6 +1022,27 @@ def nexus_tap(root, token, size, direction=1):
     tap_node(node)
     return tree()[1]
 
+def enter_nexus_observed(root, size, out, case):
+    def on_observed(tree_root):
+        return (nexus_tag(tree_root,"nexus-evidence-title",size) is not None
+                or nexus_tag(tree_root,"nexus-evidence-section-boundary",size) is not None)
+    node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+    x1,y1,x2,y2 = bounds(node)
+    print(f"NEXUS_OBSERVED_TAP {case} attempt=1 bounds={[x1,y1,x2,y2]} tap={((x1+x2)//2,(y1+y2)//2)}")
+    save_check(out,case+"-nexus-before-observed",tree()[0])
+    tap_node(node)
+    _,root = tree()
+    if not on_observed(root) and nexus_tag(root,"nexus-to-observed",size,action=False) is not None:
+        node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+        x1,y1,x2,y2 = bounds(node)
+        print(f"NEXUS_OBSERVED_TAP {case} attempt=2 bounds={[x1,y1,x2,y2]} tap={((x1+x2)//2,(y1+y2)//2)}")
+        tap_node(node)
+        _,root = tree()
+    save_check(out,case+"-nexus-after-observed",tree()[0])
+    if not on_observed(root):
+        raise RuntimeError("Nexus observed screen did not open after nexus-to-observed tap")
+    return root
+
 def check_nexus(root, size, out, case):
     enter_tab("EDITH")
     try:
@@ -1150,9 +1171,7 @@ def check_nexus(root, size, out, case):
         after = position(mini)
         assert before != after, "minimap tap did not move actual viewport"
         save_check(out,case+"-nexus-minimap",tree()[0])
-        root = nexus_tap(root,"nexus-to-observed",size,1)
-        if nexus_tag(root,"nexus-to-observed",size,action=True) is not None:
-            root = nexus_tap(root,"nexus-to-observed",size,1)
+        root = enter_nexus_observed(root,size,out,case)
         root = nexus_tap(root,"nexus-boundary-map-LINK",size)
         _,root = nexus_seek(root,["nexus-boundary-detail"],size)
         save_check(out,case+"-nexus-boundary",tree()[0])
