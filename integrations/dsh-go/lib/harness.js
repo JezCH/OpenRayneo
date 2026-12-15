@@ -6,6 +6,7 @@ import { createHintPreview } from './hint-preview.js'
 import { selectHintRoute, modelRouteMetadata } from './ambient-model.js'
 import { ApiError } from './api.js'
 import {nativeScope, nativeSession} from './native-sessions.js'
+import { abortable, awaitTurnOrAbort, drainAgentAfterFailure } from './harness-liveness.js'
 import modePrompts from './voice-modes.json' with {type: 'json'}
 
 const MAX_ACTIVE = 2
@@ -13,13 +14,6 @@ const MAX_ACTIVE = 2
 function textOf(content) {
   if (typeof content === 'string') return content
   return (content ?? []).filter(part => part.type === 'text').map(part => part.text).join('\n')
-}
-
-function abortable(promise, signal) {
-  signal.throwIfAborted()
-  let abort
-  const cancelled = new Promise((_, reject) => { abort = () => reject(signal.reason); signal.addEventListener('abort', abort, {once: true}) })
-  return Promise.race([promise, cancelled]).finally(() => signal.removeEventListener('abort', abort))
 }
 
 export function startHarness(ctx, config, api, lifetime, opening) {
@@ -228,7 +222,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       }, signal)
       agent = ctx.agents.get(sessionId)
       if (!agent) throw new Error('DSH agent was not created')
-      await Promise.race([agent.whenIdle(), result.completedTurn.promise])
+      await awaitTurnOrAbort(agent, result.completedTurn.promise, signal)
       signal.throwIfAborted()
       monitorController.abort(); await watching
       if (result.reason !== 'completed') throw new Error(`DSH 작업 종료: ${result.reason || '결과 미확인'}. DSH에서 확인하세요`)
@@ -246,7 +240,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (!ownsCompletion()) {
         cancel()
         agent ??= sessionId ? ctx.agents.get(sessionId) : undefined
-        if (result) await agent?.whenIdle().catch(() => {})
+        if (result) await drainAgentAfterFailure(agent, result.completedTurn?.promise, lifetime)
       }
       if (ownsCompletion()) {
         monitorController.abort(); await watching
