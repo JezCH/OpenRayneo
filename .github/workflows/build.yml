@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      mac_runner:
+        description: "Native macOS CI architecture (not a distribution build)"
+        type: choice
+        options: [macos-15-intel, macos-15]
+        default: macos-15-intel
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -18,7 +24,7 @@ jobs:
   scope:
     runs-on: ubuntu-24.04
     outputs:
-      skip-mac: ${{ steps.scope.outputs.skip-mac }}
+      skip-mac: ${{ steps.scope.outputs.skip }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,80 +33,25 @@ jobs:
       - name: Prove changes are independent of the Mac build
         id: scope
         env:
-          EVENT: ${{ github.event_name }}
           PUSH_BEFORE: ${{ github.event.before }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-
-          def git(*args):
-              return subprocess.check_output(["git", *args], stderr=subprocess.DEVNULL)
-
-          def may_skip(path):
-              # Keep shared voice assets, all shared tooling and unknown paths.
-              # docs/runbook.md and root assets are bundled by scripts/build-app.sh.
-              return path in {
-                  b"README.md", b"AGENTS.md",
-                  # Protocol reference is not packaged; runbook.md is bundled.
-                  b"docs/protocol.md",
-                  b".agents/skills/wearable-outcome/SKILL.md",
-                  b"scripts/capture-android-ui.py",
-                  b".github/workflows/android-apk.yml",
-                  b".github/workflows/android-ui-evidence.yml",
-              } or path.startswith((
-                  b"android/app/src/main/java/",
-                  b"android/app/src/main/res/",
-                  b"android/app/src/test/",
-                  b"android/app/src/androidTest/",
-                  b"android/tests/",
-              ))
-
-          skip = False
-          event = os.environ["EVENT"]
-          try:
-              if event == "pull_request":
-                  # Only trust the exact checked-out synthetic merge, with the
-                  # expected PR head as its second parent. The event base can
-                  # lag the actual first parent when main moves.
-                  actual = git("rev-parse", "HEAD").decode().strip()
-                  parents = git("rev-parse", "HEAD^1", "HEAD^2").decode().split()
-                  if actual != os.environ["GITHUB_SHA"] or len(parents) != 2 or parents[1] != os.environ["PR_HEAD"]:
-                      raise ValueError("PR merge identity mismatch")
-                  before = parents[0]
-                  if before != os.environ["PR_BASE"]:
-                      print("Event base differs; using verified merge first parent:", before)
-              elif event == "push":
-                  before = os.environ["PUSH_BEFORE"]
-                  # Shallow multi-commit pushes may not have the old object.
-                  # Do not skip on missing history or an incomplete diff.
-                  if not before or before == "0" * 40:
-                      raise ValueError("missing push baseline")
-              else:
-                  raise ValueError("manual or unknown event")
-              changed = git("diff", "--no-renames", "--name-only", "-z", before, "HEAD")
-              paths = [p for p in changed.split(b"\0") if p]
-              skip = bool(paths) and all(may_skip(p) for p in paths)
-              print("Changed paths:", [os.fsdecode(p) for p in paths])
-          except (subprocess.SubprocessError, ValueError, OSError) as exc:
-              print("Scope not proved; run Mac build:", type(exc).__name__)
-          print("Skip Mac build:", skip)
-          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
-              f.write("skip-mac=" + str(skip).lower() + "\n")
-          PY
+        run: python3 scripts/ci-platform-scope.py mac
 
   build:
     needs: scope
     # A failed classifier/checkout is not evidence of an irrelevant change.
     # Preserve the existing build check name and run on every uncertain scope.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.skip-mac != 'true') }}
-    runs-on: macos-15
+    # Standard public-repo runners; Intel is an independent queue alternative.
+    # Arm64 validation still requires the explicit Arm64 run; do not publish
+    # or infer Arm64 binary compatibility from an Intel compile.
+    runs-on: ${{ inputs.mac_runner || 'macos-15-intel' }}
     steps:
       - uses: actions/checkout@v4
       - name: Show Swift version
-        run: swift --version
+        run: |
+          uname -m
+          swift --version
       - name: Build app bundle
         run: |
           brew install opus

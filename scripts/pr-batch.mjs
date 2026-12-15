@@ -7,10 +7,22 @@ import { resolve } from "node:path";
 import { createHash } from "node:crypto";
 function fail(message){throw new Error(message)}
 
+function candidatePin(body){
+  const lines=(body??"").split(/\r?\n/).filter(line=>line.startsWith("Candidate:"));
+  if(lines.length!==1)return null;
+  const match=/^Candidate: ([a-f0-9]{40})$/.exec(lines[0]);
+  return match?match[1]:null;
+}
+
+function assertFrozenCandidate(p){
+  if(!p?.batch||p.state!=="open"||p.base!=="main")throw new Error("Invalid active integration PR");
+  if(!p.frozenHead||p.frozenHead!==p.head)throw new Error("Frozen candidate mismatch #"+p.number+"; do not add work or reuse prior checks. Resolve a demonstrated blocker and explicitly re-freeze the exact head.");
+}
+
 function normalize(p){
   if(!Number.isSafeInteger(p.number)||p.number<1||!["open","closed"].includes(p.state)||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(p.head?.sha??"")||typeof p.base?.ref!=="string")fail("Incomplete PR record: "+p.number);
   if(p.state==="open"&&p.merged_at)fail("Inconsistent PR state: "+p.number);
-  return {number:p.number,state:p.state,draft:!!p.draft,mergedAt:p.merged_at??null,head:p.head.sha,headRef:p.head.ref,base:p.base.ref,title:p.title??"",batch:(p.body??"").includes("<!-- wearable-pr-batch:v1 -->")};
+  return {number:p.number,state:p.state,draft:!!p.draft,mergedAt:p.merged_at??null,head:p.head.sha,headRef:p.head.ref,base:p.base.ref,title:p.title??"",batch:(p.body??"").includes("<!-- wearable-pr-batch:v1 -->"),frozenHead:candidatePin(p.body)};
 }
 
 function normalizePages(pages){
@@ -53,7 +65,7 @@ function validatePlan(plan){
   return chosen;
 }
 
-function identity(p){return [p.number,p.state,p.draft,p.mergedAt,p.head,p.headRef,p.base,p.batch]}
+function identity(p){return [p.number,p.state,p.draft,p.mergedAt,p.head,p.headRef,p.base,p.batch,p.batch?(p.frozenHead??null):null]}
 
 function snapshotDiff(plan,main,live,ignoreBatch=null){
   validatePlan(plan);
@@ -109,7 +121,7 @@ function liveCheck(plan,batchNumber=null){
   const s=stable(plan.repo,plan,batchNumber);
   if(batchNumber!==null){
     const p=s.prs.find(p=>p.number===batchNumber);
-    if(!p||!p.batch||p.base!=="main"||p.state!=="open")fail("Invalid active integration PR");
+    assertFrozenCandidate(p);
   }
   const d=classifyDrift(plan,s.main,s.prs,batchNumber);
   if(d.blocking)fail("Selected snapshot changed: "+JSON.stringify(d)+"; refresh and reclassify");
