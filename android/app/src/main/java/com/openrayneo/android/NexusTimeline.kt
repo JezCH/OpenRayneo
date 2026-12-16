@@ -134,7 +134,9 @@ internal object NexusTimeline {
             val tokens = v[3].split(' ').filter { it.startsWith("nexusScope=") }
             val scope = tokens.singleOrNull()?.substringAfter('=')?.let(::parseScope)
             if (tokens.isNotEmpty() && (tokens.size != 1 || scope == null || lane == Lane.MEDIA_END)) {
-                malformed++; previous.remove(lane); continue
+                malformed++; previous.remove(lane)
+                if (lane == Lane.MEDIA_END) previous.remove(Lane.CAPTION)
+                continue
             }
             val mediaTokens = v[3].split(' ').filter { it.startsWith("nexusMediaRun=") }
             val mediaRun = mediaTokens.singleOrNull()?.substringAfter('=')?.takeIf(epochPattern::matches)
@@ -149,10 +151,14 @@ internal object NexusTimeline {
                 if (lane == Lane.MEDIA_END) previous.remove(Lane.CAPTION)
                 continue
             }
-            // A terminal observation is not a current-link snapshot. Match only its
-            // original capture tag, and do not compare later samples to a closed run.
-            if (lane == Lane.MEDIA_END && previous[Lane.CAPTION]?.mediaRun == mediaRun)
-                previous.remove(Lane.CAPTION)
+            // A terminal observation is not a current-link snapshot. Retain a
+            // caption baseline only when both tags prove a different capture.
+            // Missing identity cannot prove that a terminal belongs elsewhere.
+            if (lane == Lane.MEDIA_END) {
+                val priorRun = previous[Lane.CAPTION]?.mediaRun
+                if (mediaRun == null || priorRun == null || priorRun == mediaRun)
+                    previous.remove(Lane.CAPTION)
+            }
             val prior = if (lane == Lane.MEDIA_END) null else previous.put(lane,Sample(f,scope,mediaRun))
             val changed = prior != null && prior.scope != scope
             val mediaChanged = prior != null && prior.mediaRun != mediaRun
