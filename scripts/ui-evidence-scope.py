@@ -133,10 +133,32 @@ def select(event, head, draft, sha, suites=ALL):
     return bool(selected), selected, reason
 
 
-def execution_profile(event, capture, affected, requested="", focused=""):
+def pinned_full_request(body, head, head_ref, same_repo):
+    """Opt in before the final push; no privileged dispatch or ready transition."""
+    markers = [line.strip() for line in body.splitlines()
+               if line.strip().startswith("UI-Evidence:")]
+    if not markers:
+        return False
+    if markers != ["UI-Evidence: full"]:
+        raise ValueError("invalid or duplicate PR UI-Evidence marker")
+    pins = [line.strip() for line in body.splitlines()
+            if line.strip().startswith("Candidate:")]
+    if not same_repo or not head_ref.startswith("batch/") or len(head) != 40 or pins != ["Candidate: " + head]:
+        raise ValueError("full PR evidence requires a same-repository batch and exact Candidate pin")
+    return True
+
+
+def execution_profile(event, capture, affected, requested="", focused="", pr_full=False):
     """Separate change classification from the amount of UI evidence required."""
     if event == "pull_request":
-        return ("smoke", SMOKE, CASES[:1]) if capture else ("none", (), CASES[:1])
+        if pr_full:
+            return "full", ALL, CASES
+        if not capture:
+            return "none", (), CASES[:1]
+        # Never replace known affected coverage with unrelated smoke checks.
+        # Keep the baseline; add the affected suites in one normal appearance.
+        actual = tuple(suite for suite in ALL if suite in SMOKE or suite in affected)
+        return ("smoke" if actual == SMOKE else "focused"), actual, CASES[:1]
     if event != "workflow_dispatch":
         raise ValueError("unsupported UI evidence event: " + event)
     profile = requested or "full"
@@ -165,11 +187,23 @@ def main():
                                            suites)
     except BaseException as exc:  # never let the plan fail silently
         capture, selected, reason = True, suites, "scope not proved: " + type(exc).__name__
-    # Scope failures still request smoke on a PR, never a silent skip.
-    # Invalid manual requests are errors, not an expensive implicit full run.
+    event = os.environ.get("EVENT", "")
+    repo = os.environ.get("GITHUB_REPOSITORY", "")
+    pr_full = event == "pull_request" and pinned_full_request(
+        os.environ.get("PR_BODY", ""), os.environ.get("PR_HEAD", ""),
+        os.environ.get("PR_HEAD_REF", ""),
+        bool(repo) and os.environ.get("PR_HEAD_REPO", "") == repo)
+    if pr_full and reason.startswith("scope not proved"):
+        raise ValueError("cannot bind full evidence to the pinned PR merge tree")
+    if pr_full:
+        reason = "explicit pinned major candidate; full evidence"
+        selected = suites
+    # Scope failures retain all potentially affected suites in one normal case.
     profile, actual, cases = execution_profile(
-        os.environ.get("EVENT", ""), capture, selected,
-        os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""))
+        event, capture, selected,
+        os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""),
+        pr_full=pr_full)
+    capture = bool(actual)
     print("UI evidence:", profile, reason, actual, cases, flush=True)
     outputs = os.environ.get("GITHUB_OUTPUT")
     if outputs:
@@ -187,7 +221,7 @@ def main():
             f.write("Executed suites: " + (", ".join(actual) or "none (not UI acceptance)") + "\n")
             f.write("Cases: " + ", ".join(cases) + "\n" if capture else "")
             if profile != "full":
-                f.write("\nNot full UI regression. For changed high-risk behavior use focused evidence; major release candidates require full evidence.\n")
+                f.write("\nNot full UI regression. Major release candidates require full evidence.\n")
     return 0 if actual or not capture else 1
 
 

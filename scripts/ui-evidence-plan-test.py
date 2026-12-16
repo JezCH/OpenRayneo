@@ -60,8 +60,36 @@ def main():
         check(re.fullmatch(r"\d+x\d+", size) is not None, name + ": bad screen size")
         check(appearance in ("dark", "light"), name + ": unknown appearance")
         check(density > 0 and scale > 0, name + ": bad density or font scale")
+    check(scope.execution_profile("pull_request", True, scope.SMOKE)
+          == ("smoke", scope.SMOKE, scope.CASES[:1]), "core-only PR must select one smoke case")
+    check(scope.execution_profile("pull_request", True, ("nexus-ux",))
+          == ("focused", (*scope.SMOKE, "nexus-ux"), scope.CASES[:1]),
+          "affected Nexus evidence must not be discarded")
     check(scope.execution_profile("pull_request", True, scope.ALL)
-          == ("smoke", scope.SMOKE, scope.CASES[:1]), "PR must select one smoke case")
+          == ("focused", scope.ALL, scope.CASES[:1]),
+          "uncertain or shared scope must retain all suites in the normal case")
+    check(scope.execution_profile("pull_request", False, (), pr_full=True)
+          == ("full", scope.ALL, scope.CASES), "pinned major draft must execute all cases")
+    pin = "a" * 40
+    marker = "Candidate: " + pin + "\nUI-Evidence: full"
+    check(scope.pinned_full_request(marker, pin, "batch/major", True),
+          "exact same-repository batch must accept full evidence")
+    check(not scope.pinned_full_request("no marker", pin, "batch/major", True),
+          "ordinary draft must not implicitly request full evidence")
+    for body, head, ref, same in (
+        (marker, "b" * 40, "batch/major", True),
+        (marker, pin, "feature/ordinary", True),
+        (marker, pin, "batch/major", False),
+        (marker + "\nUI-Evidence: full", pin, "batch/major", True),
+        (marker + "\nCandidate: " + pin, pin, "batch/major", True),
+        ("Candidate: " + pin + "\nUI-Evidence: typo", pin, "batch/major", True),
+    ):
+        try:
+            scope.pinned_full_request(body, head, ref, same)
+        except ValueError:
+            pass
+        else:
+            check(False, "invalid pinned full request accepted")
     check(scope.execution_profile("pull_request", False, ())
           == ("none", (), scope.CASES[:1]), "non-UI PR must skip capture")
     check(scope.execution_profile("workflow_dispatch", True, scope.ALL)
@@ -85,7 +113,9 @@ def main():
                    '--case "${{ matrix.case }}"', '--suites $suites', '--deadline-seconds',
                    'needs.plan.outputs.suites', 'needs.plan.outputs.profile',
                    'ui-evidence-apk', 'scripts/ui-evidence-plan-test.py',
-                   'pull_request:smoke', 'workflow_dispatch:full', 'workflow_dispatch:focused',
+                   'pull_request:smoke', 'pull_request:focused', 'pull_request:full',
+                   'workflow_dispatch:full', 'workflow_dispatch:focused',
+                   'PR_BODY:', 'PR_HEAD_REF:', 'PR_HEAD_REPO:',
                    'test "$SHARD_RESULT" = success'):
         check(needle in workflow, "workflow is missing " + needle)
 
@@ -167,6 +197,34 @@ def main():
           "Nexus-only must count two baseline checks and one Nexus interaction")
     check(suites_for(scope.PREFIX + "NexusCurrentIssues.kt") == ("nexus-ux",),
           "Nexus issue logic must select its evidence suite")
+
+    # 10. The known clipped diagnostics-row failure can be checked without adb.
+    # This tests the selector, not the real screen transition.
+    def action_fixture(row_bounds, label_bounds, label="기기 및 진단", enabled="true"):
+        root = capture.ET.Element("hierarchy")
+        scroll = capture.ET.SubElement(root, "node", {
+            "package": capture.PACKAGE, "scrollable": "true", "bounds": "[0,100][1000,900]"})
+        row = capture.ET.SubElement(scroll, "node", {
+            "package": capture.PACKAGE, "clickable": "true", "enabled": enabled,
+            "bounds": row_bounds})
+        capture.ET.SubElement(row, "node", {
+            "package": capture.PACKAGE, "text": label, "bounds": label_bounds})
+        return root, row
+    middle, row = action_fixture("[0,400][1000,550]", "[20,420][500,470]")
+    edge, edge_row = action_fixture("[0,800][1000,900]", "[20,820][500,870]")
+    disabled, _ = action_fixture("[0,400][1000,550]", "[20,420][500,470]", enabled="false")
+    prose, _ = action_fixture("[0,400][1000,550]", "[20,420][500,470]", label="설명: 기기 및 진단")
+    token, size = "기기 및 진단", "1000x1000"
+    check(capture.visible_exact_action(middle, token, size, safe_scroll=True) is row,
+          "safe selector rejected a centered clickable ancestor")
+    check(capture.visible_exact_action(edge, token, size) is edge_row,
+          "edge fixture must reproduce the old permissive selector")
+    check(capture.visible_exact_action(edge, token, size, safe_scroll=True) is None,
+          "safe selector accepted a clipped scroll-edge action")
+    check(capture.visible_exact_action(disabled, token, size, safe_scroll=True) is None,
+          "disabled action accepted")
+    check(capture.visible_exact_action(prose, token, size, safe_scroll=True) is None,
+          "explanatory prose accepted as an action")
 
     if FAILURES:
         print("UI_PLAN_TEST_FAILED %d" % len(FAILURES))
