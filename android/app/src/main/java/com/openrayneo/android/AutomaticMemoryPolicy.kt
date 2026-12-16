@@ -61,7 +61,26 @@ internal object AutomaticMemoryPolicy {
             val text = normalize(value)
             text to tokenPattern.findAll(text).toList()
         }
-        return queryTerms.count { term -> texts.any { (text, words) -> match(term, text, words) != null } }
+        val matched = queryTerms.filter { term -> texts.any { (text, words) -> match(term, text, words) != null } }
+            .mapTo(mutableSetOf()) { it.root }
+        // A Korean ASR compound may be written as two adjacent short words in the query
+        // but as one word in history. Count both terms only on a whole-token/stem match.
+        // Never join across punctuation, line breaks, stop words, or a first-word particle.
+        val query = normalize(question)
+        val shortRoots = queryTerms.map { it.root }.filter { it.length == 2 && it.all { ch -> ch in '가'..'힣' } }.toSet()
+        for ((first, second) in tokenPattern.findAll(query).zipWithNext()) {
+            val left = first.value
+            val right = stem(second.value)
+            if (left !in shortRoots || right !in shortRoots) continue
+            val gap = query.substring(first.range.last + 1, second.range.first)
+            if (gap.isEmpty() || gap.any { it != ' ' && it != '\t' }) continue
+            val joined = left + right
+            if (texts.any { (_, words) -> words.any { it.value == joined || stem(it.value) == joined } }) {
+                matched += left
+                matched += right
+            }
+        }
+        return matched.size
     }
 
     private data class Candidate(val hit: MemoryReferencePolicy.Hit, val key: String, val coverage: Int) {
