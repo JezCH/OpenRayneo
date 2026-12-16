@@ -16,10 +16,12 @@ internal object ProtocolCodec {
         val decodedMessage: Message by lazy { message(payload) }
     }
 
-    fun crc16(bytes: ByteArray): Int {
+    fun crc16(bytes: ByteArray): Int = crcRange(bytes, 0, bytes.size)
+
+    private fun crcRange(bytes: ByteArray, start: Int, end: Int): Int {
         var crc = 0
-        for (byte in bytes) {
-            crc = crc xor ((byte.toInt() and 255) shl 8)
+        for (index in start until end) {
+            crc = crc xor ((bytes[index].toInt() and 255) shl 8)
             repeat(8) { crc = ((crc shl 1) xor if (crc and 0x8000 != 0) 0x1021 else 0) and 0xffff }
         }
         return crc
@@ -284,45 +286,49 @@ internal object ProtocolCodec {
             }
             pending += bytes
             val frames = mutableListOf<Frame>()
-            while (pending.size >= 4) {
-                val start = (0 until pending.size - 1).firstOrNull {
-                    (pending[it] == 0xaa.toByte() && pending[it + 1] == 0x55.toByte()) ||
-                        (pending[it] == 0x55.toByte() && pending[it + 1] == 0xaa.toByte())
-                }
-                if (start == null) {
-                    discardedBytes += pending.size - 1
-                    pending = pending.takeLast(1).toByteArray()
+            var cursor = 0
+            while (pending.size - cursor >= 4) {
+                var start = cursor
+                while (start < pending.size - 1 &&
+                    !((pending[start] == 0xaa.toByte() && pending[start + 1] == 0x55.toByte()) ||
+                        (pending[start] == 0x55.toByte() && pending[start + 1] == 0xaa.toByte()))) start++
+                if (start == pending.size - 1) {
+                    discardedBytes += pending.size - cursor - 1
+                    cursor = start
                     incompleteSince = null
                     break
                 }
-                if (start > 0) { incompleteSince = null; discardedBytes += start }
-                pending = pending.copyOfRange(start, pending.size)
-                if (pending.size < 4) break
-                val length = u16(pending, 2)
+                if (start > cursor) { incompleteSince = null; discardedBytes += start - cursor }
+                cursor = start
+                if (pending.size - cursor < 4) break
+                val length = u16(pending, cursor + 2)
                 if (length < 4) {
                     invalidLengths++; discardedBytes++
-                    pending = pending.copyOfRange(1, pending.size)
+                    cursor++
                     incompleteSince = null
                     continue
                 }
                 val total = length + 6
-                if (pending.size < total) break
-                val body = pending.copyOfRange(4, 4 + length)
-                if (crc16(body) != u16(pending, 4 + length)) {
+                if (pending.size - cursor < total) break
+                val bodyStart = cursor + 4
+                val bodyEnd = bodyStart + length
+                if (crcRange(pending, bodyStart, bodyEnd) != u16(pending, bodyEnd)) {
                     invalidCrc++; discardedBytes++
-                    pending = pending.copyOfRange(1, pending.size)
+                    cursor++
                     incompleteSince = null
                     continue
                 }
-                val flags = body[2].toInt() and 255
+                val flags = pending[bodyStart + 2].toInt() and 255
                 val protocolOffset = 3 + (if (flags and 2 != 0) 1 else 0) + ((flags ushr 5) and 7)
-                if (protocolOffset < body.size) {
-                    frames += Frame(body[protocolOffset].toInt() and 255, u16(body, 0),
-                        body.copyOfRange(protocolOffset + 1, body.size), flags, pending[0] == 0x55.toByte())
+                if (protocolOffset < length) {
+                    frames += Frame(pending[bodyStart + protocolOffset].toInt() and 255, u16(pending, bodyStart),
+                        pending.copyOfRange(bodyStart + protocolOffset + 1, bodyEnd), flags, pending[cursor] == 0x55.toByte())
                 } else { invalidOffsets++; discardedBytes += total }
-                pending = pending.copyOfRange(total, pending.size)
+                cursor += total
                 incompleteSince = null
             }
+            // Preserve only the incomplete tail; payloads already have independent ownership.
+            if (cursor > 0) pending = pending.copyOfRange(cursor, pending.size)
             incompleteSince = if (pending.isEmpty()) null else incompleteSince ?: now
             if (before != discardedBytes + invalidLengths + invalidCrc + invalidOffsets + staleResets) {
                 diagnostic?.let { callback -> runCatching { callback(diagnosticState) } }
