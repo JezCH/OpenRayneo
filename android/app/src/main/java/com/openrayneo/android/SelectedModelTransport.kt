@@ -228,7 +228,7 @@ internal object SelectedModelTransport : LlmPort {
             // The provider's own Retry-After (seconds, a decimal or an HTTP date) and its
             // x-ratelimit-reset-* window decide whether this was a minute or a day. Reading only
             // an integer Retry-After is what used to turn a 2.5-second minute bucket into a day.
-            val headers = rateLimitHeaders(response)
+            val headers = rateLimitHeaders(response, errorBody = detail)
             if (openRouterPriceFiltered(route, response.code, detail))
                 throw ModelCallRefusal(TransportFailure.BLOCKED, "route-filtered",
                     "선택 모델 응답 실패 (HTTP 404) · 현재 0원 가격 조건을 충족하는 제공자가 없습니다. 가격 제한을 유지하며 연결을 다시 확인하세요")
@@ -304,15 +304,18 @@ internal object SelectedModelTransport : LlmPort {
      * `Retry-After` is resolved to a wait here, because its units are the provider's choice:
      * seconds, a decimal number of seconds, or an HTTP date. Relative request/token resets
      * are distinct from OpenRouter's absolute Unix-millisecond reset on its platform 429.
-     * Read only fixed numeric headers. A generic reset does not establish a daily request
-     * limit or a token balance, so use it as a wait hint, not as a learned budget.
+     * OpenRouter also documents the platform reset inside error.metadata.headers.
+     * A generic reset does not establish a daily request limit or a token balance;
+     * use it as a wait hint, not as a learned budget. Never retain the error body.
      */
-    internal fun rateLimitHeaders(response: Response, nowMs: Long = System.currentTimeMillis()): ProviderFailureSignals.RateLimitHeaders {
+    internal fun rateLimitHeaders(response: Response, nowMs: Long = System.currentTimeMillis(),
+                                  errorBody: String? = null): ProviderFailureSignals.RateLimitHeaders {
         val retry = ProviderFailureSignals.parseRetryAfterSeconds(response.header("Retry-After"), nowMs)
-        val reset = if (response.code == 429 && response.request.url.host == "openrouter.ai")
-            openRouterResetSeconds(response.header("X-RateLimit-Reset"), nowMs) else null
+        val platform429 = response.code == 429 && response.request.url.host == "openrouter.ai"
+        val reset = if (platform429) openRouterResetSeconds(response.header("X-RateLimit-Reset"), nowMs) else null
+        val metadataReset = if (platform429) openRouterMetadataResetSeconds(errorBody, nowMs) else null
         return ProviderFailureSignals.RateLimitHeaders(
-            retryAfterSeconds = listOfNotNull(retry, reset).maxOrNull(),
+            retryAfterSeconds = listOfNotNull(retry, reset, metadataReset).maxOrNull(),
             remainingRequests = response.header("x-ratelimit-remaining-requests")?.trim()?.toIntOrNull(),
             remainingTokens = response.header("x-ratelimit-remaining-tokens")?.trim()?.toIntOrNull(),
             limitRequests = response.header("x-ratelimit-limit-requests")?.trim()?.toIntOrNull(),
@@ -329,6 +332,20 @@ internal object SelectedModelTransport : LlmPort {
         val delta = at - nowMs
         val seconds = delta / 1_000L + if (delta % 1_000L == 0L) 0L else 1L
         return seconds.takeIf { it <= 604_800L }
+    }
+
+    // Only the documented platform limiter's structured metadata is evidence about
+    // this shared free bucket. An upstream provider's raw headers may use other units.
+    private fun openRouterMetadataResetSeconds(detail: String?, nowMs: Long): Long? {
+        if (detail == null) return null
+        val error = runCatching {
+            StrictCommandJson.objectValue(detail, ProviderFailureSignals.MAX_BODY_SCAN).optJSONObject("error")
+        }.getOrNull() ?: return null
+        if ((error.opt("code") as? Number)?.toDouble() != 429.0) return null
+        val metadata = error.optJSONObject("metadata") ?: return null
+        if (metadata.opt("limit_source") != "openrouter_free_tier_per_minute") return null
+        val raw = metadata.optJSONObject("headers")?.opt("X-RateLimit-Reset") as? String
+        return openRouterResetSeconds(raw, nowMs)
     }
 
     // A documented OpenRouter price-filter refusal is not a retired model.

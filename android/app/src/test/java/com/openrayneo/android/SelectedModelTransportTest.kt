@@ -389,6 +389,42 @@ class SelectedModelTransportTest {
         assertEquals(604_800L, read(reset = (now + 604_800_000L).toString()).retryAfterSeconds)
     }
 
+    @Test fun openRouterStructuredPlatformResetIsAWaitHintNotALearnedBudget() {
+        val now = 1_797_384_000_000L
+        fun body(reset: String, source: String = "openrouter_free_tier_per_minute", code: Int = 429): String =
+            """{"error":{"code":$code,"metadata":{"limit_source":"$source","headers":{"X-RateLimit-Reset":"$reset","X-RateLimit-Limit":"20","X-RateLimit-Remaining":"0"}}}}"""
+        fun read(detail: String?, host: String = "openrouter.ai", status: Int = 429,
+                 httpReset: String? = null, retry: String? = null): ProviderFailureSignals.RateLimitHeaders {
+            val builder = okhttp3.Response.Builder()
+                .request(okhttp3.Request.Builder().url("https://$host/api/v1/chat/completions").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1).code(status).message("test")
+            httpReset?.let { builder.header("X-RateLimit-Reset", it) }
+            retry?.let { builder.header("Retry-After", it) }
+            return SelectedModelTransport.rateLimitHeaders(builder.build(), now, detail)
+        }
+        val detail = body((now + 8_500L).toString())
+        val signal = read(detail)
+        assertEquals(9L, signal.retryAfterSeconds)
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, ProviderFailureSignals.classify(429, headers = signal).kind)
+        assertNull(signal.limitRequests)
+        assertNull(signal.remainingRequests)
+        assertEquals(30L, read(detail, retry = "30").retryAfterSeconds)
+        assertEquals(9L, read(detail, httpReset = (now + 2_000L).toString()).retryAfterSeconds)
+        assertEquals(40L, read(detail, httpReset = (now + 40_000L).toString()).retryAfterSeconds)
+        assertNull(read(detail, host = "api.groq.com").retryAfterSeconds)
+        assertNull(read(detail, host = "openrouter.ai.example.org").retryAfterSeconds)
+        assertNull(read(detail, status = 200).retryAfterSeconds)
+        assertNull(read(body((now + 8_500L).toString(), source = "upstream_provider_shared_pool")).retryAfterSeconds)
+        assertNull(read(body((now + 8_500L).toString(), code = 503)).retryAfterSeconds)
+        assertNull(read(body((now - 1L).toString())).retryAfterSeconds)
+        assertNull(read(body("invalid")).retryAfterSeconds)
+        assertNull(read(body(Long.MAX_VALUE.toString())).retryAfterSeconds)
+        assertNull(read(detail.dropLast(1)).retryAfterSeconds)
+        assertNull(read(detail.replace("\"code\":429", "\"code\":429,\"code\":429")).retryAfterSeconds)
+        assertNull(read(detail + " ".repeat(ProviderFailureSignals.MAX_BODY_SCAN)).retryAfterSeconds)
+        assertEquals(5L, read("invalid", retry = "5").retryAfterSeconds)
+    }
+
     @Test fun aReplyWithoutTheseHeadersReportsNothing() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +
