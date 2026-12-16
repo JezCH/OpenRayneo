@@ -153,6 +153,32 @@ class PickleBridgeProtocolTest {
             .contains("failed (실패 또는 사용자 확인 필요)"))
     }
 
+    @Test fun booleanOutcomeCellsAreDisplayedWithoutRelaxingTaskIdentity() {
+        val args = JSONObject().put("id", "a1b2c3d4").put("expected_task", task)
+        for (value in listOf(true, false)) {
+            val response = PickleBridgeProtocol.result("pickle_status", args,
+                JSONObject().put("ok", true).put("row",
+                    row("a1b2c3d4", task, status = "done", reply = value).put("result", !value)))
+            val data = response.getJSONObject("structuredContent")
+            assertEquals(value.toString(), data.getString("reply"))
+            assertEquals((!value).toString(), data.getString("result"))
+            val text = response.getJSONArray("content").getJSONObject(0).getString("text")
+            assertTrue(text.contains("피클 답변(미검증): ${value}"))
+            assertTrue(text.contains("피클 보고 결과(미검증): ${!value}"))
+            assertTrue(text.contains("실제 업무 효과 미확인"))
+            rejected { submitted("a1b2c3d4", responseTask = value, requestTask = value.toString()) }
+            rejected { PickleBridgeProtocol.result("pickle_status",
+                JSONObject().put("id", "a1b2c3d4").put("expected_task", value.toString()),
+                JSONObject().put("ok", true).put("row", row("a1b2c3d4", value))) }
+        }
+        val invalid = PickleBridgeProtocol.result("pickle_status", args,
+            JSONObject().put("ok", true).put("row", row("a1b2c3d4", task, status = "done",
+                reply = JSONObject().put("arbitrary", true)).put("result", JSONArray().put(false))))
+        val invalidData = invalid.getJSONObject("structuredContent")
+        assertFalse(invalidData.has("reply"))
+        assertFalse(invalidData.has("result"))
+    }
+
     @Test fun recoveryReturnsOnlyExactUniqueCandidates() {
         val rows = JSONArray()
             .put(row(12345678, "같은 업무", status = "done"))
