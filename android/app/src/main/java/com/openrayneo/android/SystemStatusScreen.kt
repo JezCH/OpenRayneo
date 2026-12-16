@@ -1183,11 +1183,12 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             }
             if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
         }
+            // Keep the observation entry next to the overview/search, outside the detailed map.
+            ToolOutlinedButton(onClick = { openEvidence(null) },
+                modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
             navigation()
         })
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
-    ToolOutlinedButton(onClick = { openEvidence(null) },
-        modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
     ToolOutlinedButton(onClick = openComponents,
         modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
         Text("${current.id} ${current.title} · 내부 구성 지도")

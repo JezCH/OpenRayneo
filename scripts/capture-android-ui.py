@@ -312,7 +312,7 @@ def save_check(out, name, raw):
     assert png.startswith(b"\x89PNG\r\n\x1a\n"), "interaction screenshot PNG missing"
     (out / f"{name}.png").write_bytes(png)
 
-def visible_exact_action(root, token, size):
+def visible_exact_action(root, token, size, safe_scroll=False):
     """Find a fully visible labelled action, including Compose's clickable
     ancestor of a separate text node. Never match arbitrary explanatory prose."""
     width, _ = map(int, size.split("x"))
@@ -334,6 +334,17 @@ def visible_exact_action(root, token, size):
         a, b, c, d = bounds(node)
         if (x2-x1 >= width*.08 and y2-y1 >= width*.06
                 and x1 <= a < c <= x2 and y1 <= b < d <= y2):
+            if safe_scroll:
+                # A clipped LazyColumn row can expose its label while its
+                # tappable center is still at the system/scroll edge.
+                ancestor = parents.get(current)
+                while ancestor is not None and ancestor.get("scrollable") != "true":
+                    ancestor = parents.get(ancestor)
+                if ancestor is not None:
+                    _, top, _, bottom = bounds(ancestor)
+                    margin = max(2, int((bottom-top)*.06))
+                    if y1 < top+margin or y2 > bottom-margin or y2-y1 < width*.09:
+                        continue
             return current
     return None
 
@@ -435,11 +446,11 @@ def seek_label(root, token, size, direction=1, steps=14):
         _, root = tree()
     raise RuntimeError(f"action not reachable: {token}")
 
-def seek_exact_action(root, token, size, direction=1, steps=20):
+def seek_exact_action(root, token, size, direction=1, steps=20, safe_scroll=False):
     # Do not tap prose that happens to contain a category label.
     # Resolve the actual clickable ancestor and require meaningful visible bounds.
     for _ in range(steps):
-        current = visible_exact_action(root, token, size)
+        current = visible_exact_action(root, token, size, safe_scroll=safe_scroll)
         if current is not None:
             return current, root
         scroll_content(root, size, direction)
@@ -717,7 +728,7 @@ def check_navigation_task(root, size, out, case):
 def check_recovery(root, size, out, case):
     root = enter_system_management()
     _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
-    node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30)
+    node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30, safe_scroll=True)
     tap_node(node)
     try:
         raw, root = tree()
