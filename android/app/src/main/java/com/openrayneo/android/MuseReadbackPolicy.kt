@@ -60,7 +60,7 @@ internal object MuseReadbackPolicy {
         val label = when (tool) {
             "muse_delegate", "muse_delegate_report" -> when {
                 status == 200 && state == "reply_received" -> "Muse 위임 답변"
-                status == 202 && state == "partial_reply" -> "Muse 위임 답변 (수신 중 일부)"
+                status == 202 && state == "partial_reply" -> "Muse 위임 부분 답변"
                 else -> return null
             }
             "muse_history" -> if (status == 200 && state == "history_reply_observed") "Muse 조회 답변" else return null
@@ -71,8 +71,9 @@ internal object MuseReadbackPolicy {
         val content = text?.takeIf { it.length in 1..3000 }?.map {
             if (it.isISOControl() && it !in "\n\t") ' ' else it
         }?.joinToString("")?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        val suffix = if (truncated) "\n(서버가 보낸 본문 일부만 표시)" else ""
-        return "$label · 실제 효과 미확인\n$content$suffix"
+        // The share screen and glasses initially expose only the first 100-character page.
+        val completeness = if (truncated) " · 본문 일부만 표시" else ""
+        return "$label · 실제 효과 미확인$completeness\n$content"
     }
 
     fun accepts(route: Route, status: Int?, state: String, session: String, effectVerified: Any?,
