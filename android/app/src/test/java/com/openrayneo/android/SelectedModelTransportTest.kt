@@ -354,6 +354,41 @@ class SelectedModelTransportTest {
         }
     }
 
+    @Test fun openRouterPlatformResetUsesEpochMillisAndPreservesRetryAfter() {
+        val now = 1_797_384_000_000L
+        fun read(host: String = "openrouter.ai", status: Int = 429,
+                 reset: String? = null, retry: String? = null): ProviderFailureSignals.RateLimitHeaders {
+            val builder = okhttp3.Response.Builder()
+                .request(okhttp3.Request.Builder().url("https://$host/api/v1/chat/completions").build())
+                .protocol(okhttp3.Protocol.HTTP_1_1).code(status).message("test")
+            reset?.let { builder.header("X-RateLimit-Reset", it) }
+            retry?.let { builder.header("Retry-After", it) }
+            return SelectedModelTransport.rateLimitHeaders(builder.build(), now)
+        }
+
+        val short = read(reset = (now + 8_500L).toString())
+        assertEquals(9L, short.retryAfterSeconds)
+        assertEquals(ProviderFailureSignals.Kind.RATE_MINUTE, ProviderFailureSignals.classify(429, headers = short).kind)
+        assertEquals(30L, read(reset = (now + 8_500L).toString(), retry = "30").retryAfterSeconds)
+        val long = read(reset = (now + 90_000L).toString(), retry = "2")
+        assertEquals(90L, long.retryAfterSeconds)
+        assertEquals(ProviderFailureSignals.Kind.RATE_DAY, ProviderFailureSignals.classify(429, headers = long).kind)
+        assertNull(long.limitRequests)
+        assertNull(long.remainingRequests)
+        assertEquals(3_600L, read(reset = (now + 3_600_000L).toString()).retryAfterSeconds)
+        assertEquals(1L, read(reset = (now + 1L).toString()).retryAfterSeconds)
+
+        for (bad in listOf((now - 1L).toString(), (now / 1_000L + 90L).toString(),
+            "invalid", Long.MAX_VALUE.toString())) {
+            assertNull(read(reset = bad).retryAfterSeconds)
+        }
+        assertEquals(5L, read(host = "api.groq.com", reset = (now + 90_000L).toString(), retry = "5").retryAfterSeconds)
+        assertNull(read(host = "openrouter.ai.example.org", reset = (now + 90_000L).toString()).retryAfterSeconds)
+        assertNull(read(status = 200, reset = (now + 90_000L).toString()).retryAfterSeconds)
+        assertNull(read().retryAfterSeconds)
+        assertEquals(604_800L, read(reset = (now + 604_800_000L).toString()).retryAfterSeconds)
+    }
+
     @Test fun aReplyWithoutTheseHeadersReportsNothing() {
         val server = MockWebServer()
         server.enqueue(MockResponse().setBody("""{"model":"m","choices":[{"finish_reason":"stop",""" +

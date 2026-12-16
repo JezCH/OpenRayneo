@@ -302,15 +302,17 @@ internal object SelectedModelTransport : LlmPort {
      * Reads the numbers a provider publishes beside its answer, or nulls when it publishes none.
      *
      * `Retry-After` is resolved to a wait here, because its units are the provider's choice:
-     * seconds, a decimal number of seconds, or an HTTP date. The `x-ratelimit-*` fields are the
-     * counters Groq, OpenRouter and Cloudflare send on every reply; only these seven are read, in
-     * fixed spellings, so no other header ever reaches the free-budget policy. Counters are read
-     * as integers and a value that does not parse is treated as absent rather than as zero.
+     * seconds, a decimal number of seconds, or an HTTP date. Relative request/token resets
+     * are distinct from OpenRouter's absolute Unix-millisecond reset on its platform 429.
+     * Read only fixed numeric headers. A generic reset does not establish a daily request
+     * limit or a token balance, so use it as a wait hint, not as a learned budget.
      */
-    internal fun rateLimitHeaders(response: Response): ProviderFailureSignals.RateLimitHeaders =
-        ProviderFailureSignals.RateLimitHeaders(
-            retryAfterSeconds = ProviderFailureSignals.parseRetryAfterSeconds(
-                response.header("Retry-After"), System.currentTimeMillis()),
+    internal fun rateLimitHeaders(response: Response, nowMs: Long = System.currentTimeMillis()): ProviderFailureSignals.RateLimitHeaders {
+        val retry = ProviderFailureSignals.parseRetryAfterSeconds(response.header("Retry-After"), nowMs)
+        val reset = if (response.code == 429 && response.request.url.host == "openrouter.ai")
+            openRouterResetSeconds(response.header("X-RateLimit-Reset"), nowMs) else null
+        return ProviderFailureSignals.RateLimitHeaders(
+            retryAfterSeconds = listOfNotNull(retry, reset).maxOrNull(),
             remainingRequests = response.header("x-ratelimit-remaining-requests")?.trim()?.toIntOrNull(),
             remainingTokens = response.header("x-ratelimit-remaining-tokens")?.trim()?.toIntOrNull(),
             limitRequests = response.header("x-ratelimit-limit-requests")?.trim()?.toIntOrNull(),
@@ -319,6 +321,15 @@ internal object SelectedModelTransport : LlmPort {
             resetTokensSeconds = ProviderFailureSignals.parseDurationSeconds(
                 response.header("x-ratelimit-reset-tokens")),
             limitTokens = response.header("x-ratelimit-limit-tokens")?.trim()?.toIntOrNull())
+    }
+
+    private fun openRouterResetSeconds(raw: String?, nowMs: Long): Long? {
+        val at = raw?.trim()?.toLongOrNull() ?: return null
+        if (nowMs < 0 || at <= nowMs) return null
+        val delta = at - nowMs
+        val seconds = delta / 1_000L + if (delta % 1_000L == 0L) 0L else 1L
+        return seconds.takeIf { it <= 604_800L }
+    }
 
     // A documented OpenRouter price-filter refusal is not a retired model.
     // Keep the reservation, never widen the price cap, and do not auto-failover.
