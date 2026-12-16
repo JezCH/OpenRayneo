@@ -213,6 +213,7 @@ internal fun ModelSelectionScreen(model: AppModel) {
             StatusPill("선택 불가 · 독립 연결 검증 필요")
             Note("RayNeo AI · 현재 연결할 수 없음 · 자동 대체 없음")
         }
+        MuseManualHandoffCard(model.phoneDraft)
         }
     }
     editId?.let { id ->
