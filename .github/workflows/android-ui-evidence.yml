@@ -21,6 +21,10 @@ on:
         description: "Focused only: space-separated suite names (see scope script)"
         type: string
         default: ""
+      case:
+        description: "Focused only: dark-393dp (default), light-393dp, or dark-320dp-large"
+        type: string
+        default: ""
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -54,6 +58,7 @@ jobs:
           PR_DRAFT: ${{ github.event.pull_request.draft }}
           REQUESTED_PROFILE: ${{ inputs.profile }}
           REQUESTED_SUITES: ${{ inputs.suites }}
+          REQUESTED_CASE: ${{ inputs.case }}
         run: python3 scripts/ui-evidence-scope.py
 
   build-ui-apk:

@@ -68,6 +68,30 @@ def main():
           == ("full", scope.ALL, scope.CASES), "manual default must remain full")
     check(scope.execution_profile("workflow_dispatch", True, scope.ALL, "focused", "nexus-ux")
           == ("focused", ("nexus-ux",), scope.CASES[:1]), "focused selection incorrect")
+    check(scope.execution_profile("workflow_dispatch", True, scope.ALL, "focused", "nexus-ux", "dark-320dp-large")
+          == ("focused", ("nexus-ux",), ("dark-320dp-large",)), "focused small-screen case selection incorrect")
+    for case in scope.CASES:
+        for suite in scope.ALL:
+            runs = capture.expected_checks((suite,), case) > capture.expected_checks((), case)
+            try:
+                result = scope.execution_profile("workflow_dispatch", True, scope.ALL, "focused", suite, case)
+            except ValueError:
+                check(not runs, "executable focused suite rejected: " + case + "/" + suite)
+            else:
+                check(runs and result == ("focused", (suite,), (case,)),
+                      "nonexecuting or wrong focused suite accepted: " + case + "/" + suite)
+    for event, profile, suites, case in (
+            ("workflow_dispatch", "full", "", "dark-320dp-large"),
+            ("workflow_dispatch", "focused", "nexus-ux", "typo"),
+            ("workflow_dispatch", "focused", "nexus-ux settings-ux", "dark-320dp-large"),
+            ("pull_request", "", "", "dark-320dp-large"),
+            ("workflow_dispatch", "focused", "nexus-ux", "dark-393dp light-393dp")):
+        try:
+            scope.execution_profile(event, True, scope.ALL, profile, suites, case)
+        except ValueError:
+            pass
+        else:
+            check(False, "invalid focused case accepted: " + case)
     for profile, suites in (("focused", ""), ("focused", "typo"), ("focused", "nexus-ux nexus-ux"),
                             ("full", "nexus-ux"), ("unknown", "")):
         try:
@@ -84,6 +108,7 @@ def main():
     for needle in ('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}',
                    '--case "${{ matrix.case }}"', '--suites $suites', '--deadline-seconds',
                    'needs.plan.outputs.suites', 'needs.plan.outputs.profile',
+                   'REQUESTED_CASE: ${{ inputs.case }}',
                    'ui-evidence-apk', 'scripts/ui-evidence-plan-test.py',
                    'pull_request:smoke', 'workflow_dispatch:full', 'workflow_dispatch:focused',
                    'test "$SHARD_RESULT" = success'):
@@ -165,6 +190,8 @@ def main():
     check(plan()["checks"] == 36, "an empty selection must mean every suite")
     check(plan("--case", "dark-393dp", "--suites", "nexus-ux")["checks"] == 3,
           "Nexus-only must count two baseline checks and one Nexus interaction")
+    check(plan("--case", "dark-320dp-large", "--suites", "nexus-ux")["checks"] == 3,
+          "small-screen Nexus-only must retain its interaction and baseline checks")
     check(suites_for(scope.PREFIX + "NexusCurrentIssues.kt") == ("nexus-ux",),
           "Nexus issue logic must select its evidence suite")
 

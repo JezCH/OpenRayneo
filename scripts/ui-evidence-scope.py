@@ -23,6 +23,12 @@ ALL = ("task-first", "ai-edit", "settings-ux", "daily-tools", "clock-ux",
 # Normal PRs prove navigation and core interaction, not all appearance variants.
 SMOKE = ("task-first", "ai-edit")
 CASES = ("dark-393dp", "light-393dp", "dark-320dp-large")
+# Keep in sync with capture.expected_checks; the offline plan test checks every pair.
+FOCUSED_CASE_EXCLUSIONS = {
+    "dark-393dp": (),
+    "light-393dp": ("settings-ux", "daily-tools", "clock-ux", "caption-ux"),
+    "dark-320dp-large": ("settings-ux", "daily-tools"),
+}
 
 PREFIX = "android/app/src/main/java/com/openrayneo/android/"
 PIPELINE = {".github/workflows/android-ui-evidence.yml",
@@ -133,22 +139,29 @@ def select(event, head, draft, sha, suites=ALL):
     return bool(selected), selected, reason
 
 
-def execution_profile(event, capture, affected, requested="", focused=""):
+def execution_profile(event, capture, affected, requested="", focused="", focused_case=""):
     """Separate change classification from the amount of UI evidence required."""
     if event == "pull_request":
+        if focused_case.strip():
+            raise ValueError("case selection is only valid for manual focused evidence")
         return ("smoke", SMOKE, CASES[:1]) if capture else ("none", (), CASES[:1])
     if event != "workflow_dispatch":
         raise ValueError("unsupported UI evidence event: " + event)
     profile = requested or "full"
     if profile == "full":
-        if focused.strip():
-            raise ValueError("suite selection is only valid for focused evidence")
+        if focused.strip() or focused_case.strip():
+            raise ValueError("suite and case selection is only valid for focused evidence")
         return "full", ALL, CASES
     if profile == "focused":
         chosen = focused.split()
         if not chosen or len(set(chosen)) != len(chosen) or set(chosen) - set(ALL):
             raise ValueError("focused evidence requires unique valid suite names")
-        return "focused", tuple(suite for suite in ALL if suite in chosen), CASES[:1]
+        case = focused_case.strip() or CASES[0]
+        if case not in CASES:
+            raise ValueError("unknown focused evidence case: " + case)
+        if set(chosen).intersection(FOCUSED_CASE_EXCLUSIONS[case]):
+            raise ValueError("a requested suite does not execute in focused evidence case: " + case)
+        return "focused", tuple(suite for suite in ALL if suite in chosen), (case,)
     raise ValueError("invalid UI evidence profile: " + profile)
 
 
@@ -169,7 +182,8 @@ def main():
     # Invalid manual requests are errors, not an expensive implicit full run.
     profile, actual, cases = execution_profile(
         os.environ.get("EVENT", ""), capture, selected,
-        os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""))
+        os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""),
+        os.environ.get("REQUESTED_CASE", ""))
     print("UI evidence:", profile, reason, actual, cases, flush=True)
     outputs = os.environ.get("GITHUB_OUTPUT")
     if outputs:
