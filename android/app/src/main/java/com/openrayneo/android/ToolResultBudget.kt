@@ -118,12 +118,18 @@ internal object ToolResultBudget {
             }
         }
 
+        val fullCounts = kept.toList()
         trimLists(1)
-        // Then the text itself: the longest cap that still fits keeps the most words. A text at
-        // the top level of the result is only given up when every nested text already was.
+        // If reducing lists without shortening text cannot fit, prefer retaining all
+        // entries with abbreviated text when possible. A failed reduction is provisional,
+        // not permission to drop otherwise affordable results.
         var cap: Int? = null
         var allText = false
         if (!fits(built().result)) {
+            if (fits(built(fullCounts, cap = 0).result) ||
+                fits(built(fullCounts, cap = 0, allText = true).result)) {
+                fullCounts.forEachIndexed { index, count -> kept[index] = count }
+            }
             val counts = kept.toList()
             if (fits(built(counts, cap = 0).result)) {
                 cap = capAt(counts, allText = false)
