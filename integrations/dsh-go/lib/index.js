@@ -62,11 +62,12 @@ async function currentRelayWork(scope, api, signal) {
       throw new Error('EDITH 업무 목록 형식 미확인')
     ids.add(row.id)
     if (row.kind === 'task' && !row.backfill && row.sessionId === sessionId &&
-        ['running', 'unknown'].includes(row.state)) matches.push(row)
+        ['queued', 'running', 'unknown'].includes(row.state)) matches.push(row)
   }
   if (!matches.length) return '이 대화의 진행 중 업무 연결 보고 없음'
   if (matches.length !== 1) return '이 대화에 복수 미종료 업무 기록 · 직접 대조'
   const task = matches[0]
+  if (task.state === 'queued') return '이 대화의 EDITH 업무 대기 중 · 실행 turn 미확인'
   if (task.state === 'unknown') return '이 대화의 EDITH 업무 결과 미확인 · 재실행 금지'
   const observed = await api('/v1/harness/requests/' + encodeURIComponent(task.id), {signal, timeoutMs: 3_000})
   if (observed.id !== task.id || observed.sessionId !== sessionId || observed.state !== 'running')
