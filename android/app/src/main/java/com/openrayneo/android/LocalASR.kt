@@ -427,6 +427,52 @@ internal object LocalModels {
                     tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
         }, { it.release() }, owner = senseVoiceExecutor)
 
+    /**
+     * Manually staged compatibility export for a validation build only, not a routable
+     * capability or an automatic download. The old AAR's Cohere v1 interface is reused by
+     * the graph wrapper; compatibility with this exact Android runtime still needs a device run.
+     * The reviewed export manifest is pinned by the operator at build time.
+     */
+    val cohereCompatTrial: LocalModel<OfflineRecognizer> by lazy {
+        val names = listOf("encoder.onnx", "encoder.onnx.data", "decoder.onnx", "decoder.onnx.data", "tokens.txt")
+        LocalModel(
+            "Cohere Nano 한국어 검증용", "약 520MB", "asr/cohere-compat-trial",
+            "cohere-compat-trial", "",
+            (names + "manifest.sha256").map { it to 1f / 6f },
+            { dir ->
+                val pin = BuildConfig.COHERE_COMPAT_MANIFEST_SHA256
+                check(pin.isNotEmpty()) { "Cohere 실험 빌드가 아닙니다" }
+                val manifest = File(dir, "manifest.sha256")
+                check(manifest.isFile && manifest.length() in 1L..4096L &&
+                    ModelFileIntegrity.sha256(manifest) == pin) { "Cohere 모델 매니페스트 해시 불일치" }
+                val lines = manifest.readLines().filter { it.isNotBlank() }
+                val pattern = Regex("([0-9a-f]{64})  ([A-Za-z0-9.]+)")
+                val entries = lines.map { line ->
+                    val match = checkNotNull(pattern.matchEntire(line)) { "Cohere 매니페스트 형식 오류" }
+                    match.groupValues[2] to match.groupValues[1]
+                }
+                check(entries.size == names.size && entries.map { it.first }.toSet() == names.toSet()) {
+                    "Cohere 모델 파일 목록 불일치"
+                }
+                entries.forEach { (name, expected) ->
+                    val file = File(dir, name)
+                    check(file.isFile && file.length() > 0 && ModelFileIntegrity.sha256(file) == expected) {
+                        "Cohere 모델 해시 불일치: $name"
+                    }
+                }
+                val threads = minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+                OfflineRecognizer(null, OfflineRecognizerConfig(
+                    featConfig = FeatureConfig(sampleRate = 16000, featureDim = 128),
+                    modelConfig = OfflineModelConfig(
+                        cohereTranscribe = OfflineCohereTranscribeModelConfig(
+                            encoder = File(dir, "encoder.onnx").absolutePath,
+                            decoder = File(dir, "decoder.onnx").absolutePath,
+                            language = "ko", usePunct = true, useItn = false),
+                        tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
+            },
+            { it.release() }, owner = senseVoiceExecutor)
+    }
+
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
     val zipformer = deviceModel("zipformer-ko",
         listOf("encoder-epoch-99-avg-1.int8.onnx" to 0.9f, "decoder-epoch-99-avg-1.onnx" to 0.06f,
@@ -544,6 +590,12 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val mediaTwoPass = config.optBoolean("mediaTwoPass")
     private val rawPlayback = adaptiveMediaInterim && config.optBoolean("mediaRawPcm")
     private val allowed = SpeechRounds.languageHints(config).split(',').map { it.trim() }.filter { it.isNotEmpty() }.toSet()
+    // Only an explicitly built, pinned validation experiment with the existing offline
+    // Korean final-only lane selected. Live captions, automatic language detection,
+    // two-pass previews, native activity, and all ordinary builds stay unchanged.
+    private val cohereTrial = BuildConfig.COHERE_COMPAT_MANIFEST_SHA256.isNotEmpty() &&
+        allowed == setOf("ko") && interim == null && nativeActivity == null && !mediaTwoPass
+    private val offlineSource = if (cohereTrial) LocalModels.cohereCompatTrial else LocalModels.senseVoice
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
     private val workMeter = AsrWorkMeter(queued)
@@ -645,7 +697,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun prepare(): Vad {
         vad?.let { return it }
         if (recognizer == null) recognizer = LocalModels.senseVoiceExecutor.submit<OfflineRecognizer> {
-            LocalModels.senseVoice.acquire(context)
+            offlineSource.acquire(context)
         }.get()
         if (mediaTwoPass && streamingModel == null) {
             streamingModel = LocalModels.nemotron.acquire(context)
@@ -666,7 +718,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         denoiser?.release(); denoiser = null
         if (recognizer != null) {
             recognizer = null
-            LocalModels.senseVoiceExecutor.execute { LocalModels.senseVoice.releaseUser() }
+            LocalModels.senseVoiceExecutor.execute { offlineSource.releaseUser() }
         }
     }
 
