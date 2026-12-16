@@ -649,11 +649,16 @@ internal class DirectModelInference(
                 val floor = context.floor
                 val fittedResult = ToolResultBudget.fit(value,
                     inputBudget(turnProfile, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)) { candidate ->
+                    // Measure the entire next request, including every earlier tool call,
+                    // result and correction. A single result that fits in isolation may
+                    // still exceed the remaining budget after another tool has run.
                     val turn = JSONArray()
-                        .put(messages.getJSONObject(0))
-                        .put(JSONObject().put("role", "user").put("content", question + "\n참고 데이터: " + floor))
-                        .put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
-                        .put(JSONObject().put("role", "user").put("content", resultContent(candidate)))
+                    for (index in 0 until messages.length()) {
+                        if (index == 1) turn.put(JSONObject().put("role", "user").put("content", context.payloadText(floor)))
+                        else turn.put(messages.getJSONObject(index))
+                    }
+                    turn.put(JSONObject().put("role", "assistant").put("content", modelAnswer.text))
+                    turn.put(JSONObject().put("role", "user").put("content", resultContent(candidate)))
                     SelectedModelTransport.payloadTokens(turnProfile, turn, SelectedModelTransport.DEFAULT_ANSWER_TOKENS)
                         ?: SelectedModelTransport.estimate(turn)
                 }
