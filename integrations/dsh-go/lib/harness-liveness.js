@@ -36,3 +36,16 @@ export async function drainAgentAfterFailure(agent, completedTurnPromise, lifeti
     timerController.abort()
   }
 }
+
+// Bound local cleanup waiting, not the underlying SDK operation.
+export async function waitForCancellationCleanup(work, timeoutMs = 3_000) {
+  const timer = new AbortController()
+  try {
+    return await Promise.race([
+      work.then(() => true, () => true),
+      delay(timeoutMs, false, { signal: timer.signal }),
+    ])
+  } finally {
+    timer.abort()
+  }
+}
