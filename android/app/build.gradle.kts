@@ -4,6 +4,12 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Explicit local experiment only; ordinary release and validation builds keep the current ASR.
+val cohereCompatManifestSha256 = providers.gradleProperty("openrayneo.cohereCompatManifestSha256").orElse("").get()
+require(cohereCompatManifestSha256.isEmpty() || cohereCompatManifestSha256.matches(Regex("[0-9a-f]{64}"))) {
+    "Cohere trial requires the reviewed model manifest SHA-256 (64 lowercase hex characters)"
+}
+
 android {
     namespace = "com.openrayneo.android"
     compileSdk = 36
@@ -13,6 +19,7 @@ android {
         applicationId = "com.openrayneo.android"
         manifestPlaceholders["appLabel"] = "OpenRayneo"
         minSdk = 33
+        buildConfigField("String", "COHERE_COMPAT_MANIFEST_SHA256", "\"\"")
         targetSdk = 36
         // CI builds count up with the workflow run so every APK installs over the previous one; local builds stay at 37.
         versionCode = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull()?.let { 1000 + it } ?: 37
@@ -46,6 +53,11 @@ android {
             applicationIdSuffix = ".validation"
             versionNameSuffix = "-validation"
             manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
+            if (cohereCompatManifestSha256.isNotEmpty()) {
+                buildConfigField("String", "COHERE_COMPAT_MANIFEST_SHA256", "\"$cohereCompatManifestSha256\"")
+                versionNameSuffix = "-validation-cohere-trial"
+                manifestPlaceholders["appLabel"] = "OpenRayneo (Cohere 실험)"
+            }
         }
     }
     compileOptions {
