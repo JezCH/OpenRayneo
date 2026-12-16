@@ -30,7 +30,7 @@ internal fun ScopedHudKeyControls(
     var armed by remember(scopeKey, mode, eligible, windowFocused) { mutableStateOf(false) }
     Text("무음 HUD 키 조작", style = MaterialTheme.typography.labelLarge)
     Note(if (mode == HudKeyMode.PAGES)
-        "왼쪽/오른쪽: 미리보기 이동, Enter/가운데/A: 현재 페이지 전송, Esc/B: 키 조작 해제. 이동만으로 전송하지 않습니다."
+        "방향키 또는 Page Up/Down: 미리보기 이동, Enter/가운데/A: 현재 페이지 전송, Esc/B: 해제. 이동만으로 전송하지 않습니다."
     else
         "Enter/가운데/A: 선택한 AI 답변 표시, 왼쪽: 해당 답변 닫기, Esc/B: 해당 답변 닫고 키 조작 해제. 질문·마이크·업무 승인은 실행하지 않습니다.")
     Column(Modifier.fillMaxWidth().focusRequester(requester)
@@ -49,7 +49,10 @@ internal fun ScopedHudKeyControls(
             val command = when (key.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.PREVIOUS else ScopedHudKeys.Command.HIDE
                 KeyEvent.KEYCODE_DPAD_RIGHT -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.NEXT else null
-                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> ScopedHudKeys.Command.SHOW
+                // Vertical D-pad and page keys support wrist gestures without changing the existing safety scope.
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_PAGE_UP -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.PREVIOUS else null
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_PAGE_DOWN -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.NEXT else null
+                KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_NUMPAD_ENTER, KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_BUTTON_A -> ScopedHudKeys.Command.SHOW
                 KeyEvent.KEYCODE_ESCAPE, KeyEvent.KEYCODE_BUTTON_B -> if (mode == HudKeyMode.PAGES) ScopedHudKeys.Command.DISARM else ScopedHudKeys.Command.EXIT
                 else -> null
             }
@@ -79,5 +82,5 @@ internal fun ScopedHudKeyControls(
     }, enabled = armed || (eligible && !busy && windowFocused)) {
         Text(if (armed && focused && windowFocused) "키 조작 해제" else "키 조작 활성화")
     }
-    Note("다른 입력창·화면으로 이동하거나 대상 또는 연결 조건이 바뀌면 해제됩니다. 안경 다이얼의 키 매핑은 미확인입니다.")
+    Note("다른 입력창·화면으로 이동하거나 대상 또는 연결 조건이 바뀌면 해제됩니다. Bluetooth HID 입력기는 이 키에 맞춰 설정하세요. Mudra Link·안경 다이얼 실기 호환은 미확인입니다.")
 }
