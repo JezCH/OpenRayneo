@@ -1186,23 +1186,22 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
             // Keep the observation entry next to the overview/search, outside the detailed map.
             ToolOutlinedButton(onClick = { openEvidence(null) },
                 modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
+            ToolOutlinedButton(onClick = openComponents,
+                modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
+                Text("${current.id} ${current.title} · 내부 구성 지도")
+            }
+            // Selected-feature actions belong before the nested graph, especially
+            // on narrow screens at large font sizes.
+            current.statusIds.distinct().forEach { id ->
+                val sharedCount = catalog.forStatus(id).size
+                if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
+                    modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
+                    Text("${snapshot.row(id)?.title ?: id} · 공유 상태 지도 (${sharedCount}개 기능)")
+                }
+            }
             navigation()
         })
     Note("설계 관계 · 실제 통신 및 장애 전파는 미확인. 여러 기능이 같은 상태를 공유할 수 있습니다.")
-    ToolOutlinedButton(onClick = openComponents,
-        modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
-        Text("${current.id} ${current.title} · 내부 구성 지도")
-    }
-    // Shared status is a selected-feature action, not a footer of its long
-    // diagnostics. Keep the same exact status IDs close to the entry action,
-    // especially when font scaling makes the graph several screens tall.
-    current.statusIds.distinct().forEach { id ->
-        val sharedCount = catalog.forStatus(id).size
-        if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
-            modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
-            Text("${snapshot.row(id)?.title ?: id} · 공유 상태 지도 (${sharedCount}개 기능)")
-        }
-    }
     val before = catalog.upstream(current.id)
     val after = catalog.downstream(current.id)
     // Actual drawn branch spine. The labels and selectable cards are the
