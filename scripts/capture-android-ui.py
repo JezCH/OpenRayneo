@@ -312,7 +312,7 @@ def save_check(out, name, raw):
     assert png.startswith(b"\x89PNG\r\n\x1a\n"), "interaction screenshot PNG missing"
     (out / f"{name}.png").write_bytes(png)
 
-def visible_exact_action(root, token, size):
+def visible_exact_action(root, token, size, safe_scroll=False):
     """Find a fully visible labelled action, including Compose's clickable
     ancestor of a separate text node. Never match arbitrary explanatory prose."""
     width, _ = map(int, size.split("x"))
@@ -334,6 +334,17 @@ def visible_exact_action(root, token, size):
         a, b, c, d = bounds(node)
         if (x2-x1 >= width*.08 and y2-y1 >= width*.06
                 and x1 <= a < c <= x2 and y1 <= b < d <= y2):
+            if safe_scroll:
+                # A clipped LazyColumn row can expose its label while its
+                # tappable center is still at the system/scroll edge.
+                ancestor = parents.get(current)
+                while ancestor is not None and ancestor.get("scrollable") != "true":
+                    ancestor = parents.get(ancestor)
+                if ancestor is not None:
+                    _, top, _, bottom = bounds(ancestor)
+                    margin = max(2, int((bottom-top)*.06))
+                    if y1 < top+margin or y2 > bottom-margin or y2-y1 < width*.09:
+                        continue
             return current
     return None
 
@@ -435,11 +446,11 @@ def seek_label(root, token, size, direction=1, steps=14):
         _, root = tree()
     raise RuntimeError(f"action not reachable: {token}")
 
-def seek_exact_action(root, token, size, direction=1, steps=20):
+def seek_exact_action(root, token, size, direction=1, steps=20, safe_scroll=False):
     # Do not tap prose that happens to contain a category label.
     # Resolve the actual clickable ancestor and require meaningful visible bounds.
     for _ in range(steps):
-        current = visible_exact_action(root, token, size)
+        current = visible_exact_action(root, token, size, safe_scroll=safe_scroll)
         if current is not None:
             return current, root
         scroll_content(root, size, direction)
@@ -656,9 +667,11 @@ def check_memory(root, size, scale, out, case):
         save_check(out, case + "-memory-meeting-scope", tree()[0])
         root = action(root, "모든 유형", size, direction=-1)
         assert selected_label(root, "모든 유형"), "all record types not restored"
-        root = action(root, "기억 관리 펼치기", size)
-        _, root = seek_label(root, "등록된 인물 없음", size)
-        root = action(root, "나에 대한 정보", size)
+        root = action(root, "기억", size, direction=-1)
+        _, root = seek_label(root, "기억 내용·인물 검색", size)
+        _, root = seek_label(root, "출처가 있는 기억", size)
+        save_check(out, case + "-knowledge-attributed-memory", tree()[0])
+        root = action(root, "개인화", size, direction=-1)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
         # Reach existing profile controls without changing consent or saving user data.
@@ -672,9 +685,9 @@ def check_memory(root, size, scale, out, case):
         time.sleep(.7)
         _, root = tree()
         _, root = seek_label(root, "기억 활용 설정", size)
-        root = action(root, "기억 관리 접기", size, direction=-1)
-        _, root = seek_label(root, "기억 관리 펼치기", size)
-        assert not matching_nodes(root, "기억 활용 설정"), "management did not collapse"
+        root = action(root, "기록", size, direction=-1)
+        _, root = seek_label(root, "원문, 인물, 기억 검색", size)
+        assert not matching_nodes(root, "기억 내용·인물 검색"), "memory view did not return to records"
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
     return {"search_initial": initial, "search_reachable": True,
             "record_setup_opened_and_closed": True, "mode_and_personalization_checked": case == "dark-393dp",
@@ -715,7 +728,7 @@ def check_navigation_task(root, size, out, case):
 def check_recovery(root, size, out, case):
     root = enter_system_management()
     _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
-    node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30)
+    node, _ = seek_exact_action(root, "기기 및 진단", size, steps=30, safe_scroll=True)
     tap_node(node)
     try:
         raw, root = tree()
@@ -960,8 +973,9 @@ def nexus_tag(root, token, size, prefix=False, action=False, viewport=None):
             # UIAutomator reports clipped bounds. Never click a thin sliver
             # along the toolbar, navigation bar, or scroll viewport edge.
             inset = max(2,int(width*.012))
+            v_inset = max(inset,int((vy2-vy1)*.02))
             if (node.get("clickable") != "true" or node.get("enabled") != "true"
-                    or y2-y1 < width*.09 or y1 < vy1+inset or y2 > vy2-inset
+                    or y2-y1 < width*.09 or y1 < vy1+v_inset or y2 > vy2-v_inset
                     or (x1+x2)//2 < vx1+inset or (x1+x2)//2 > vx2-inset):
                 continue
         return node
@@ -1019,6 +1033,41 @@ def nexus_tap(root, token, size, direction=1):
     tap_node(node)
     return tree()[1]
 
+def enter_nexus_observed(root, size, out, case):
+    def on_observed(tree_root):
+        if (nexus_tag(tree_root,"nexus-evidence-title",size) is not None
+                or nexus_tag(tree_root,"nexus-evidence-section-boundary",size) is not None):
+            return True
+        return (nexus_tag(tree_root,"nexus-to-observed",size,action=False) is None
+                and nexus_tag(tree_root,"nexus-boundary-map-LINK",size,action=False) is not None)
+    node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+    x1,y1,x2,y2 = bounds(node)
+    cx,cy = (x1+x2)//2,(y1+y2)//2
+    print(f"NEXUS_OBSERVED_TAP {case} attempt=1 method=tap bounds={[x1,y1,x2,y2]} tap={(cx,cy)}")
+    save_check(out,case+"-nexus-before-observed",tree()[0])
+    tap_node(node)
+    _,root = tree()
+    if not on_observed(root) and nexus_tag(root,"nexus-to-observed",size,action=False) is not None:
+        node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+        x1,y1,x2,y2 = bounds(node)
+        cx,cy = (x1+x2)//2,(y1+y2)//2
+        print(f"NEXUS_OBSERVED_TAP {case} attempt=2 method=swipe150 bounds={[x1,y1,x2,y2]} tap={(cx,cy)}")
+        adb("shell","input","swipe",str(cx),str(cy),str(cx),str(cy),"150")
+        time.sleep(.8)
+        _,root = tree()
+    if not on_observed(root) and nexus_tag(root,"nexus-to-observed",size,action=False) is not None:
+        node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+        x1,y1,x2,y2 = bounds(node)
+        lx,cy = min(x2-20, x1+80),(y1+y2)//2
+        print(f"NEXUS_OBSERVED_TAP {case} attempt=3 method=left_swipe150 bounds={[x1,y1,x2,y2]} tap={(lx,cy)}")
+        adb("shell","input","swipe",str(lx),str(cy),str(lx),str(cy),"150")
+        time.sleep(.8)
+        _,root = tree()
+    save_check(out,case+"-nexus-after-observed",tree()[0])
+    if not on_observed(root):
+        raise RuntimeError("Nexus observed screen did not open after nexus-to-observed tap")
+    return root
+
 def check_nexus(root, size, out, case):
     enter_tab("EDITH")
     try:
@@ -1034,7 +1083,8 @@ def check_nexus(root, size, out, case):
         enter_tab("Nexus")
         _,root = tree()
         assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
-        root = nexus_tap(root,"nexus-catalog-toggle",size)
+        _,root = seek_label(root,"기능명·ID·상태 검색",size,steps=12)
+        root = type_field(root,size,"기능명·ID·상태 검색","B07")
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
         node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
@@ -1062,7 +1112,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-graph-zoom-out",size,-1)
         zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
         assert "125%" in nexus_text(zoom_node), "zoom out did not change scale"
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         def position(node):
             m = re.search(r"X (\d+)% Y (\d+)%",nexus_text(node))
             assert m, "minimap accessible position missing"
@@ -1073,11 +1123,11 @@ def check_nexus(root, size, out, case):
             return int(m.group(1))
         normal_height = map_height(mini)
         root = nexus_tap(root,"nexus-graph-large",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         large_height = map_height(mini)
         assert large_height > normal_height > 0, "expanded graph viewport did not grow"
         root = nexus_tap(root,"nexus-graph-large",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         assert map_height(mini) == normal_height, "normal graph viewport not restored"
         root = nexus_tap(root,"nexus-trace-toggle",size,-1)
         trace,root = nexus_seek(root,["nexus-trace-label"],size)
@@ -1091,10 +1141,10 @@ def check_nexus(root, size, out, case):
         trace,root = nexus_seek(root,["nexus-trace-label"],size,-1)
         assert "B07 → U01" in nexus_text(trace), "previous trace did not restore the edge"
         root = nexus_tap(root,"nexus-trace-from",size)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_from = position(mini)
         root = nexus_tap(root,"nexus-trace-to",size,-1)
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_to = position(mini)
         assert trace_from != trace_to, "trace endpoint jump did not move viewport"
         save_check(out,case+"-nexus-trace",tree()[0])
@@ -1133,7 +1183,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-path-clear",size,-1)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
         assert "표시 설계선 2/" not in nexus_text(summary) and "표시 설계선 6/" not in nexus_text(summary), "path clear did not restore scope"
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         before = position(mini)
         x1,y1,x2,y2 = bounds(mini)
         # Pick the opposite end of the map, relative to its actual viewport.
@@ -1142,11 +1192,11 @@ def check_nexus(root, size, out, case):
         adb("shell","input","tap",str(x),str(y))
         time.sleep(1)
         _,root = tree()
-        mini,root = nexus_seek(root,["nexus-graph-minimap"],size)
+        mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         after = position(mini)
         assert before != after, "minimap tap did not move actual viewport"
         save_check(out,case+"-nexus-minimap",tree()[0])
-        root = nexus_tap(root,"nexus-to-observed",size,-1)
+        root = enter_nexus_observed(root,size,out,case)
         root = nexus_tap(root,"nexus-boundary-map-LINK",size)
         _,root = nexus_seek(root,["nexus-boundary-detail"],size)
         save_check(out,case+"-nexus-boundary",tree()[0])
@@ -1259,6 +1309,7 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
     _, root = tree()
+    _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
     root = type_field(root, size, "설정 찾기", "ASR")
     node, root = seek_label(root, "음성 인식 모델", size)
     tap_node(node)
@@ -1686,7 +1737,7 @@ def main():
                         find_tab(root, title)
                     visible = labels(root)
                     required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
-                                2: ("계획", "작업 및 승인"), 3: ("전체 기능",),
+                                2: ("오늘의 계획", "작업 및 승인"), 3: ("전체 기능",),
                                 4: ("Nexus", "현재 문제")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")

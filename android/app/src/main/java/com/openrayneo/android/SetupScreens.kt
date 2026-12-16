@@ -304,9 +304,11 @@ internal fun SettingsScreen(
     val catalogGroups = (if (terms.isEmpty()) CompanionRoutePolicy.primarySettings else CompanionRoutePolicy.settings)
         .filter { it.id != "app-update" || AppUpdate.supported }
         .groupBy { checkNotNull(it.setting).group }
-    val groups = catalogGroups.filterKeys { it != "앱 환경" }.map { (group, entries) ->
-        group to entries.map(::row)
-    } + listOf(
+    val groupOrder = listOf("연결 기기", "AI 및 서비스", "입력 및 출력", "자동화 및 알림",
+        "데이터 및 보안", "Nexus · 진단 및 복구")
+    val groups = catalogGroups.filterKeys { it != "앱 환경" }.entries
+        .sortedBy { (group, _) -> groupOrder.indexOf(group).let { if (it < 0) Int.MAX_VALUE else it } }
+        .map { (group, entries) -> group to entries.map(::row) } + listOf(
         "권한 및 동의" to listOf(
             SettingsDestination("근처 기기", if (model.bluetoothAllowed) "허용됨" else "안경 연결 시 필요",
                 Icons.Outlined.Bluetooth, "블루투스") { actions.appSettings() },

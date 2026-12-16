@@ -52,6 +52,9 @@ jobs:
           EVENT: ${{ github.event_name }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_DRAFT: ${{ github.event.pull_request.draft }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REQUESTED_PROFILE: ${{ inputs.profile }}
           REQUESTED_SUITES: ${{ inputs.suites }}
         run: python3 scripts/ui-evidence-scope.py
@@ -300,8 +303,8 @@ jobs:
             test "$SHARD_RESULT" = success
             case "$UI_EVENT:$UI_PROFILE" in
               pull_request:smoke) echo "PR smoke passed; not full UI regression." ;;
-              workflow_dispatch:focused) echo "Focused UI evidence passed; not full UI regression." ;;
-              workflow_dispatch:full) echo "All three full UI evidence shards passed." ;;
+              pull_request:focused|workflow_dispatch:focused) echo "Focused UI evidence passed; not full UI regression." ;;
+              pull_request:full|workflow_dispatch:full) echo "All three full UI evidence shards passed." ;;
               *) exit 1 ;;
             esac
           fi

@@ -64,6 +64,38 @@ private fun OpticalHomeToday(open: (String) -> Unit) {
     }
 }
 
+/** Read-only projection of the existing device-backed planning store.
+ * Cached rows are not a fresh device read. Editing stays in canonical routes. */
+@Composable
+internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weather: Boolean = false) {
+    val state = model.state.content
+    val today = java.time.LocalDate.now()
+    val zone = java.time.ZoneId.systemDefault()
+    val begin = today.atStartOfDay(zone).toEpochSecond()
+    val end = today.plusDays(1).atStartOfDay(zone).toEpochSecond()
+    val tasks = state.todos.filter { it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
+    val schedules = state.schedules.filter { it.optLong("startTime") < end && it.optLong("endTime") > begin }
+        .sortedBy { it.optLong("startTime") }
+    Text(today.format(java.time.format.DateTimeFormatter.ofPattern("M월 d일")), style = MaterialTheme.typography.titleSmall)
+    if (state.todos.isNotEmpty() || state.schedules.isNotEmpty()) {
+        Note("최근 읽은 안경 콘텐츠 · 현재 기기 값은 각 화면에서 확인")
+        if (state.todos.isNotEmpty()) Text("미완료·확인 대기 할 일 ${tasks.size}개", style = MaterialTheme.typography.labelLarge)
+        tasks.take(2).forEach { row ->
+            Text(row.optString("title") + if (row.optString("syncState") == "outcome_unknown") " · 결과 확인 대기" else "",
+                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+        if (state.schedules.isNotEmpty()) Text("오늘 일정 ${schedules.size}개", style = MaterialTheme.typography.labelLarge)
+        schedules.take(2).forEach { row ->
+            Text(row.optString("title"), style = MaterialTheme.typography.bodyMedium, maxLines = 2,
+                overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+        }
+    } else Note("할 일·일정은 연결 후 각 화면에서 확인")
+    if (weather) OpticalHomeToday(open)
+    else OpticalQuickPair(
+        first = { modifier -> ToolOutlinedButton(onClick = { open("content-tasks") }, modifier = modifier) { Text("할 일") } },
+        second = { modifier -> ToolOutlinedButton(onClick = { open("content-schedule") }, modifier = modifier) { Text("일정") } })
+}
+
 private data class HomeActivityAction(
     val title: String,
     val action: String,
@@ -334,6 +366,43 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 OpticalLaunchTile("한국어 호출", "", OpticalCommand.WAKE, tileModifier, banked = true) { open("korean-wake") }
             })
         }
+        item(key = "today-tools") {
+            OpticalPanel {
+                SectionLabel("오늘의 브리핑")
+                WorkspacePlanSummary(model, open, weather = true)
+            }
+        }
+        item(key = "assistant-continuity") {
+            OpticalPanel {
+                SectionLabel("대화 및 제안")
+                FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion() }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                FeatureLink("EDITH의 제안", "기록에서 추천된 일정 및 할 일 확인", Icons.Outlined.AutoAwesome) { open("follow-up-inbox") }
+            }
+        }
+        item(key = "caption-launch-heading") {
+            Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp).semantics { heading() })
+        }
+        item(key = "caption-launch-bank") {
+            OpticalCommandBank(first = { tileModifier ->
+                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier, banked = true) { open("caption-media-start") }
+            }, second = { tileModifier ->
+                OpticalLaunchTile("한영 통역", "", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
+            }, third = { tileModifier ->
+                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier, banked = true) { open("caption-ambient-start") }
+            }, fourth = { tileModifier ->
+                OpticalLaunchTile("자막 설정·진단", "", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
+            })
+        }
+        item(key = "caption-launch-note") {
+            if (s.realtimeCaptionActive) Note("다른 자막을 시작하려면 현재 자막을 중지하세요.")
+        }
+        item(key = "navigation-launch") {
+            OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
+        }
+        item { FeatureLink("모든 기능", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
+        item { SectionLabel("시스템 및 설정") }
         item(key = "home-system-channels") {
             val ai = selectedAiStatus(model)
             val connection = deviceConnectionStatus(s)
@@ -377,33 +446,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     enabled = s.available, modifier = Modifier.heightIn(min = 48.dp)) { Text("자동 재연결 중지") }
             }
         }
-        item(key = "today-tools") {
-            SectionLabel("오늘")
-            OpticalHomeToday(open)
-        }
-        item(key = "caption-launch-heading") {
-            Text("실시간 자막 · 휴대폰에서 시작", style = MaterialTheme.typography.titleMedium,
-                modifier = Modifier.padding(top = 8.dp, bottom = 2.dp).semantics { heading() })
-        }
-        item(key = "caption-launch-bank") {
-            OpticalCommandBank(first = { tileModifier ->
-                OpticalLaunchTile("영상 자막", "유튜브·휴대폰 재생음", OpticalCommand.VIDEO, tileModifier, banked = true) { open("caption-media-start") }
-            }, second = { tileModifier ->
-                OpticalLaunchTile("한영 통역", "", OpticalCommand.INTERPRET, tileModifier, banked = true) { open("caption-bilingual-start") }
-            }, third = { tileModifier ->
-                OpticalLaunchTile("주변 대화 자막", "자동 한국어 자막", OpticalCommand.AMBIENT, tileModifier, banked = true) { open("caption-ambient-start") }
-            }, fourth = { tileModifier ->
-                OpticalLaunchTile("자막 설정·진단", "", OpticalCommand.TUNE, tileModifier, banked = true) { open("captions") }
-            })
-        }
-        item(key = "caption-launch-note") {
-            if (s.realtimeCaptionActive) Note("다른 자막을 시작하려면 현재 자막을 중지하세요.")
-        }
-        item(key = "navigation-launch") {
-            OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
-        }
-        item { FeatureLink("모든 기능", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
-        item { SectionLabel("관리") }
+
         item { FeatureLink("자동 기능 관리", if (model.recommendedPending) "호출·힌트·기억·알림 설정 확인" else "호출·힌트·기억·알림의 실행 상태", Icons.Outlined.Tune) { open("feature-controls") } }
         if (AppUpdate.supported && model.updateCheck.candidate != null && model.updateCheck.error.isBlank()) {
             val installView = AppUpdateInstall.view
@@ -597,7 +640,18 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 feature.route?.let(open) ?: feature.tab?.let(navigate)
             }
         }
-        if (destinations.isEmpty()) null else group to destinations
+        val expanded = if (group == "대화·언어") {
+            val actions = CompanionRoutePolicy.matchingCaptionVariants(terms).map { variant ->
+                ToolDestination(variant.title, "", Icons.Outlined.GraphicEq,
+                    capabilities = variant.detail, id = variant.route) { open(variant.route) }
+            }
+            val parentIndex = destinations.indexOfFirst { it.id == "captions" }
+            // Searching a visible action must reach its focused entry, even if
+            // the generic captions entry does not match. Browse order stays stable.
+            if (terms.isNotEmpty() || parentIndex < 0) actions + destinations
+            else destinations.take(parentIndex + 1) + actions + destinations.drop(parentIndex + 1)
+        } else destinations
+        if (expanded.isEmpty()) null else group to expanded
     }
     val settingShortcuts = CompanionRoutePolicy.settingShortcuts(terms, AppUpdate.supported).map { feature ->
         val entry = checkNotNull(feature.setting)
@@ -609,7 +663,7 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 기능 ${CompanionRoutePolicy.primaryTools.size}개",
+            Text("전체 기능 ${CompanionRoutePolicy.primaryTools.size}개 · 세부 실행 방식",
                 style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "기능 찾기")

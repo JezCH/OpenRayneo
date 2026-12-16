@@ -8,6 +8,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import android.content.pm.PackageManager
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
+import kotlinx.coroutines.launch
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -180,6 +182,18 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
         }
     }
     val labels = listOf("auto" to "자동 감지", "en" to "영어", "ja" to "일본어", "zh" to "중국어", "ko" to "한국어")
+    // Keep the selected purpose and its next action together. These are request
+    // descriptions, never a claim that audio or the physical HUD has started.
+    val purpose = when (request) {
+        RealtimeCaptionRequest.AmbientOriginal -> "주변 대화를 들리는 언어 그대로 보기"
+        RealtimeCaptionRequest.AmbientKorean -> "주변 외국어 대화를 한국어로 이해하기"
+        is RealtimeCaptionRequest.AmbientTranslation -> "한국어와 영어로 대화하기"
+        is RealtimeCaptionRequest.Media -> if (request.options.translateToKorean)
+            "휴대폰 영상·강연의 소리를 한국어 자막으로 보기"
+        else "휴대폰 영상·강연의 소리를 원문으로 보기"
+    }
+    val settingsList = rememberLazyListState()
+    val settingsScope = rememberCoroutineScope()
     val startLabel = when (request) {
         is RealtimeCaptionRequest.Media -> if (translated) "재생음 한국어 자막 시작" else "재생음 원문 자막 시작"
         RealtimeCaptionRequest.AmbientKorean -> "주변 대화 한국어 자막 시작"
@@ -189,7 +203,7 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
     // The draft selection is not a live session. Present it only while idle.
     // An active session always uses observed service state, not these controls.
     Column(Modifier.fillMaxSize().imePadding()) {
-    LazyColumn(modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+    LazyColumn(state = settingsList, modifier = Modifier.weight(1f), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item(key = "caption-session") { OpticalHeroPanel {
             if (active) {
@@ -235,10 +249,21 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                Text(purpose, style = MaterialTheme.typography.titleSmall)
+                Note(if (ambient) "안경 마이크 → 안경 자막" else
+                    "휴대폰 재생음 → 안경 자막 · 원문 언어: " + (labels.firstOrNull { it.first == sourceLanguage }?.second ?: sourceLanguage))
+                if (request is RealtimeCaptionRequest.AmbientTranslation) {
+                    if (engine == "cloud") Note("외부 AI 서비스에 발화 전송 · 비용이 발생할 수 있습니다.")
+                    else if (engine == "external") Note("선택한 로컬 서버를 사용합니다. 외부 전송 여부를 확인하세요.")
+                }
                 if (capture.phase == MediaCapturePhase.ERROR) Text("최근 미디어 종료: " + capture.detail,
                     color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
                 else if (capture.peerInterruptedReason != null) Note(capture.detail + " · 다시 시작할 수 있는지 확인하세요.")
-                problem?.let { Text("시작 조건: " + it, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium) }
+                if (mt.preparing || pending != null) OpticalStateLine("번역 준비 중 · 아직 시작되지 않음", OpticalStatusTone.WAITING)
+                else if (problem != null) {
+                    OpticalStateLine("시작 전 해결 필요", OpticalStatusTone.ACTION)
+                    Text(problem, color = MaterialTheme.colorScheme.tertiary, style = MaterialTheme.typography.bodyMedium)
+                } else if (editable) OpticalStateLine("시작 요청 가능 · 실제 자막 표시 전", OpticalStatusTone.NEUTRAL)
                 if (!linked) ToolOutlinedButton(onClick = connect) { Text("안경 연결 확인") }
                 if (needsTaggedAsr && (!taggedAsr.installed(context) || taggedDownloading)) {
                     ToolOutlinedButton(onClick = { taggedAsr.download(context.applicationContext) },
@@ -247,6 +272,30 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                             else "SenseVoice 언어 감지 모델 받기 (${taggedAsr.size})")
                     }
                     taggedAsr.message?.let { Note(it) }
+                }
+                // Offer the required model's existing download action beside the
+                // disabled start button, not only in the advanced settings below.
+                if (mediaOptions != null && unmetPreparation?.kind == MediaCaptionStartPolicy.Kind.MODEL_INSTALL) {
+                    if (needsTaggedAsr && !taggedAsr.installed(context)) {
+                        // The required SenseVoice action is already visible above.
+                    } else if (selectedTrial != null && !selectedTrial.installed(context)) {
+                        ToolOutlinedButton(onClick = { selectedTrial.download(context.applicationContext) },
+                            enabled = editable && !selectedTrial.downloading, modifier = Modifier.fillMaxWidth()) {
+                            Text("선택한 한국어 모델 받기 (${selectedTrial.size})")
+                        }
+                        selectedTrial.message?.let { Note(it) }
+                    } else if (mediaOptions.twoPass && !LocalModels.nemotron.installed(context)) {
+                        val local = LocalModels.nemotron
+                        ToolOutlinedButton(onClick = { local.download(context.applicationContext) },
+                            enabled = editable && !local.downloading, modifier = Modifier.fillMaxWidth()) {
+                            Text("2단계 인식 모델 받기 (${local.size})")
+                        }
+                        local.message?.let { Note(it) }
+                    }
+                }
+                if (unmetPreparation?.kind == MediaCaptionStartPolicy.Kind.LOCAL_TRANSLATION) {
+                    ToolOutlinedButton(onClick = { settingsScope.launch { settingsList.scrollToItem(1) } },
+                        enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("로컬 번역 모델 연결 설정") }
                 }
                 releasablePrompt?.let { ticket ->
                     ToolOutlinedButton(onClick = { model.attempt { model.service().releasePromptForCaption(request, ticket) } },
@@ -281,6 +330,8 @@ internal fun RealtimeCaptionScreen(model: AppModel, startMedia: (MediaCaptionOpt
                     enabled = editable && linked && problem == null, modifier = Modifier.fillMaxWidth()) {
                     Text(if (mt.preparing) "자막 준비 중…" else startLabel)
                 }
+                ToolOutlinedButton(onClick = { settingsScope.launch { settingsList.scrollToItem(1) } },
+                    enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("인식 언어·번역 방식 변경") }
             }
         } }
         if (active) item(key = "caption-active-preview") {
