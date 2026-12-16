@@ -20,7 +20,7 @@ internal object AutomaticMemoryPolicy {
     // A context-dependent command is not a topic to look up in recorded speech.
     // Match the entire utterance; named topics and explicit manual searches keep their behavior.
     private val continuationOnly = Regex(
-        """^(?:(?:그래|좋아|응|네)[, \t]+)?(?:(?:더|이어서|계속|다음[ \t]+단계)[ \t]+)?(?:(?:조사|개발|작업|진행|저장|적용)(?:하고|해서)[, \t]+)*(?:해(?:[ \t]*(?:줘|주세요))?|(?:조사|개발|작업|진행|저장|적용|계속)[ \t]*해(?:[ \t]*(?:줘|주세요))?)[ \t.!?]*$"""
+        """^(?:(?:그래|좋아|응|네)(?:[, \t]+|[.!][ \t\r\n]*|[\r\n]+))?(?:(?:더|이어서|계속|다음[ \t]+단계)[ \t]+)?(?:(?:조사|개발|작업|진행|저장|적용)(?:하고|해서)[, \t]+)*(?:해(?:[ \t]*(?:줘|주세요))?|(?:조사|개발|작업|진행|저장|적용|계속)[ \t]*해(?:[ \t]*(?:줘|주세요))?)[ \t.!?]*$"""
     )
     private fun normalize(text: String) = KoreanLanguage.normalize(text).trim().lowercase(Locale.ROOT)
     private fun stem(term: String): String {
@@ -52,6 +52,37 @@ internal object AutomaticMemoryPolicy {
         val split = term.flexible?.find(text) ?: return null
         return Match(split.range.first, 1, term.root.length)
     }
+    /** Rank only already-consented shared-chat turns; record auto-attachment admission is unchanged. */
+    fun continuityScore(question: String, previousQuestion: String, previousAnswer: String): Int {
+        if (continuationOnly.matches(question.trim())) return 0
+        val queryTerms = terms(question).filter { it.root.length >= 3 || it.root.all { ch -> ch in '가'..'힣' } }
+        if (queryTerms.isEmpty()) return 0
+        val texts = listOf(previousQuestion, previousAnswer).map { value ->
+            val text = normalize(value)
+            text to tokenPattern.findAll(text).toList()
+        }
+        val matched = queryTerms.filter { term -> texts.any { (text, words) -> match(term, text, words) != null } }
+            .mapTo(mutableSetOf()) { it.root }
+        // A Korean ASR compound may be written as two adjacent short words in the query
+        // but as one word in history. Count both terms only on a whole-token/stem match.
+        // Never join across punctuation, line breaks, stop words, or a first-word particle.
+        val query = normalize(question)
+        val shortRoots = queryTerms.map { it.root }.filter { it.length == 2 && it.all { ch -> ch in '가'..'힣' } }.toSet()
+        for ((first, second) in tokenPattern.findAll(query).zipWithNext()) {
+            val left = first.value
+            val right = stem(second.value)
+            if (left !in shortRoots || right !in shortRoots) continue
+            val gap = query.substring(first.range.last + 1, second.range.first)
+            if (gap.isEmpty() || gap.any { it != ' ' && it != '\t' }) continue
+            val joined = left + right
+            if (texts.any { (_, words) -> words.any { it.value == joined || stem(it.value) == joined } }) {
+                matched += left
+                matched += right
+            }
+        }
+        return matched.size
+    }
+
     private data class Candidate(val hit: MemoryReferencePolicy.Hit, val key: String, val coverage: Int) {
         fun recencyRank() = MemoryRecencyPolicy.Rank(coverage, hit.score, hit.source.start)
     }
