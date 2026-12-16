@@ -80,6 +80,16 @@
           },
           "icon": "delete"
         }
+      ],
+      "session.actions": [
+        {
+          "id": "session-work",
+          "label": {
+            "zh": "EDITH 任务",
+            "en": "EDITH task"
+          },
+          "icon": "info"
+        }
       ]
     }
   }
