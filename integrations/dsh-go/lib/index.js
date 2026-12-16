@@ -54,6 +54,7 @@ async function currentRelayWork(scope, api, signal) {
   if (!Array.isArray(list.items)) throw new Error('EDITH 업무 목록 조회 결과 미확인')
   const ids = new Set()
   const matches = []
+  let unboundQueued = false
   for (const row of list.items) {
     if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id) ||
         ids.has(row.id) || typeof row.sessionId !== 'string' ||
@@ -61,10 +62,14 @@ async function currentRelayWork(scope, api, signal) {
         !['queued', 'running', 'unknown', 'completed', 'failed', 'cancelled'].includes(row.state))
       throw new Error('EDITH 업무 목록 형식 미확인')
     ids.add(row.id)
+    // A newly queued phone task has no DSH session until the agent claims it.
+    if (row.kind === 'task' && !row.backfill && row.sessionId === '' && row.state === 'queued') unboundQueued = true
     if (row.kind === 'task' && !row.backfill && row.sessionId === sessionId &&
         ['queued', 'running', 'unknown'].includes(row.state)) matches.push(row)
   }
-  if (!matches.length) return '이 대화의 진행 중 업무 연결 보고 없음'
+  if (!matches.length) return unboundQueued
+    ? '대화 미지정 대기 업무 있음 · 현재 대화 연결 미확인'
+    : '이 대화의 진행 중 업무 연결 보고 없음'
   if (matches.length !== 1) return '이 대화에 복수 미종료 업무 기록 · 직접 대조'
   const task = matches[0]
   if (task.state === 'queued') return '이 대화의 EDITH 업무 대기 중 · 실행 turn 미확인'
@@ -72,7 +77,9 @@ async function currentRelayWork(scope, api, signal) {
   const observed = await api('/v1/harness/requests/' + encodeURIComponent(task.id), {signal, timeoutMs: 3_000})
   if (observed.id !== task.id || observed.sessionId !== sessionId || observed.state !== 'running')
     return '업무 상태 변경 또는 연결 미확인 · 다시 조회'
-  return '이 대화 EDITH 업무 연결 보고 · 현재 turn 확인'
+  return unboundQueued
+    ? '이 대화 업무 연결 보고 · 미지정 대기 있음 · turn 확인'
+    : '이 대화 EDITH 업무 연결 보고 · 현재 turn 확인'
 }
 
 export async function apply(ctx, config) {
