@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-from recorded_csv_reconcile import read_profile
+from recorded_csv_reconcile import read_profile_snapshot
 
 
 def select_run(root, dialogs, messages):
@@ -17,7 +17,7 @@ def select_run(root, dialogs, messages):
     profile_path = choose("저장된 업무 프로필 선택", "json")
     if not profile_path:
         return None
-    profile = read_profile(Path(profile_path))
+    profile, profile_digest = read_profile_snapshot(Path(profile_path))
     left_format, right_format = profile["formats"]
     left_id, right_id = profile["file_ids"]
     candidate = choose("프로필에 대응하는 스킬 후보 선택", "json")
@@ -49,6 +49,9 @@ def select_run(root, dialogs, messages):
     mapping = "\n".join(options["key"] + options["amount"])
     detail = (f"프로필: {profile_path}\n스킬 후보: {candidate}\n기준: {left}\n대상: {right}\n"
               f"결과: {output}\n" + (f"PDF 템플릿: {template}\n" if template else "") +
+              f"형식: {left_format} → {right_format}\n"
+              f"시트: {options['expected_sheet'] or '-'} → {options['actual_sheet'] or '-'}\n"
+              f"인코딩: {options['expected_encoding']} → {options['actual_encoding']}\n"
               f"\n열 매핑:\n{mapping}\n금액 소수 자릿수: {options['scale']}\n\n"
               "선택 자료를 읽고 새 로컬 결과만 생성합니다. ERP 입력·외부 전송 없음.")
     if not messages.askokcancel("선택한 업무 실행", detail, parent=root):
@@ -56,7 +59,8 @@ def select_run(root, dialogs, messages):
     # Fixed local executable and argument vector, no shell or Codex invocation.
     engine = Path(__file__).with_name("recorded_csv_reconcile.py").resolve()
     args = [sys.executable, str(engine), "--reconcile-candidate", candidate,
-            "--use-profile", profile_path, "--expected", left_id + "=" + left,
+            "--use-profile", profile_path, "--profile-sha256", profile_digest,
+            "--expected", left_id + "=" + left,
             "--actual", right_id + "=" + right, "--result-output", output]
     if template:
         args += ["--expected-pdf-template", template]

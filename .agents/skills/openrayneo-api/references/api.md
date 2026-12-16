@@ -14,6 +14,27 @@
 - 常见失败：`400` 参数错误，`401` 令牌错误，`403` 权限或所有权限制，`409` 会话冲突，`413` 数据过大，`503`/`504` 连接或传输失败。
 - 没有 HTTP 配对、断开、重启服务、原生导航或视频上传接口；导航/字符视频由调用方生成文本帧，走字幕接口。Mac 的当前位置天气使用系统定位，但没有通用 GPS 或路线 API。恢复出厂现有独立破坏性接口（见维护节），官方账号解绑仍无 HTTP 接口。
 
+## PC 本机重复业务：文档候选与已保存对照配置
+
+这是现有仓库 checkout 的本机 CLI 路径，不是 HTTP 路由或 Android MCP tool。仅在用户明确选择本地资料、对应候选、既有配置和新结果位置，并要求比较时执行；不得凭自然语言规则自动授权文件读取、跨目录搜索或 ERP 写入。配置是可编辑数据，不是批准凭据。
+
+- 用户明确选择一个本地目录和字面检索词时，可用 `uv run python .agents/skills/openrayneo-api/scripts/document_lookup.py --root /private/local/selected --term 정산 --result-output /private/results/lookup.json`。结果是候选文件路径/元数据，不是内容、业务有效性或最新版本证明。用户选择具体输入后再比较；不自动打开候选。
+- 已保存的对照配置可用 `uv run python scripts/recorded_reconcile_gui.py` 在有 Tk 的 PC 选择文件。首次候选转换及配置生成沿用 `scripts/phone-codex.py --recorded-plan` 与 `--reconcile-candidate ... --save-profile` 的本机模式（不启动 Codex）。精确参数先读对应脚本的 `--help`。不安装依赖、不启动模型或新服务。
+- 无 GUI 的本机 Agent 仅复用用户确认的 profile：读取同一份本地配置字节并验证其映射、格式、工作表、编码及精度，计算该份字节的 SHA-256 后向用户确认本次选定的配置与文件。不能把散列或匹配结果当作审批。实际命令使用参数数组，避免 shell 插值；以下是占位符（角色 ID 也须替换为配置声明值）。
+
+```sh
+uv run python scripts/recorded_csv_reconcile.py \
+  --reconcile-candidate /private/local/candidate.json \
+  --use-profile /private/local/profile.json \
+  --profile-sha256 REVIEWED_PROFILE_SHA256 \
+  --expected source=/private/local/source.csv \
+  --actual export=/private/local/export.csv \
+  --result-output /private/local/new-result.json \
+  --agent-summary
+```
+
+PDF 仍需显式指定原配置对应的 `--expected-pdf-template`；税务 XML 仍限既有配置支持的范围。配置变更或候选/模板不一致立即停止并重新确认，不自动修改配置或重试。退出码 0 + JSON `matched` 表示所选字段相同；1 + JSON `differences` 表示发现差异，不是执行失败；2 或无合法完成摘要则未确认完成。成功保存完整本地报告后才返回单行 JSON（schema_version/status/counts/result_saved/scope），不含文件名、标识值、金额、列名或完整记录；错误诊断在 stderr。数量也可能敏感，只有用户授权的当前会话才可传递最少摘要，使用下节的现有 replyTarget/session 检查，不能自动把旧结果发到新会话。详细报告留在用户指定的私有本地位置，不能默认上传、回写、提交 Git 或送给模型。结果只是选定文件对照，不证明 ERP 在线状态、税务真实性或物理 HUD 显示。此路径不增加自动自然语言触发或远程 PC 执行权限。
+
 ## 外部 Agent 语音事件
 
 默认助手会话采集、ASR 并交付整句；完整性、等待／提示／任务分支与通用回复由本机 Agent 处理。助手页保留显式“模型实验模式”。HTTP 事件接口读取已发布的输入，不会自行启动采集或 ASR；GUI 助手会话启用基础 ASR 后发布最终整句，纯 API 工作流也可自行消费原生事件／PCM。
