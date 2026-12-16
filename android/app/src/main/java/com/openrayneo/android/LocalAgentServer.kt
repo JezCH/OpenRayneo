@@ -68,6 +68,17 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val ownerAllowed: () -> Boolean = { true }, val completion: ((Result<JSONObject>) -> Unit)? = null)
     private val tasks = linkedMapOf<String, Task>() // Main-thread owned.
     private val selectedTurns = SelectedTurnWork.Index()
+    private val selectedTurnStore by lazy { settings.selectedTurnCheckpointStore() }
+    private val selectedTurnCheckpoint = SelectedTurnWork.Checkpoint(
+        load = {
+            val stored = selectedTurnStore.readStored()
+            if (!stored.keys().hasNext()) "" else {
+                check(stored.opt("checkpoint") is String)
+                stored.getString("checkpoint")
+            }
+        },
+        save = { selectedTurnStore.save(JSONObject().put("checkpoint", it)) }
+    )
     fun bindPcTurn(id: String, reference: String): Boolean = taskReceipts.bindPcTurn(id, reference)
     fun hasCompletedPcTurn(reference: String): Boolean = taskReceipts.hasCompletedPcTurn(reference)
     fun recoverPcTurn(reference: String, status: String) {
@@ -317,8 +328,15 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
     // Lookup only the exact admitted operation IDs. Never substitute the
     // globally newest receipt or recover a mutation from the summary.
     fun selectedTurnStatus(turnId: String? = null): String? {
-        val turn = if (turnId == null) selectedTurns.latest() else selectedTurns.find(turnId)
-        turn ?: return null
+        val current = if (turnId == null) selectedTurns.latest() else selectedTurns.find(turnId)
+        val turn = current ?: selectedTurnCheckpoint.restore(turnId) { op ->
+            taskReceipts.selectedTurnReference(op.id, op.name) == op.receiptKey
+        } ?: return null
+        if (turn.restored) return SelectedTurnWork.summary(turn) { id ->
+            val op = turn.operations.single { it.id == id }
+            if (taskReceipts.selectedTurnReference(id, op.name) != op.receiptKey) null
+            else taskReceipts.row(id)?.takeIf { it.name == op.name }?.let(::durableReceiptStatus)
+        }
         val visible = receipts.associateBy { it.id }
         val pending = reviews.mapTo(mutableSetOf()) { it.id }
         return SelectedTurnWork.summary(turn) { id ->
@@ -327,14 +345,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 visible[id] != null -> visible[id]?.status
                 tasks[id]?.let { it.state == "running" && it.phase == SelectedWorkAuthority.AWAITING_APPROVAL } == true ->
                     "승인 유효성 확인 필요"
-                else -> taskReceipts.row(id)?.let { row ->
-                    if (row.name == "native_navigation_start" && row.screen == TaskReceiptBook.Screen.COMPLETED)
-                        "요청 반환 · 현재 길 안내 상태 별도 확인"
-                    else if (row.delivery == TaskReceiptBook.Delivery.FAILED) "전송 안 됨"
-                    else if (row.verification == TaskReceiptBook.Verification.UNKNOWN) "효과 미확인"
-                    else if (row.verification == TaskReceiptBook.Verification.FAILED) "효과 실패"
-                    else statusOf(row.screen)
-                } ?: tasks[id]?.let { task ->
+                else -> taskReceipts.row(id)?.let(::durableReceiptStatus) ?: tasks[id]?.let { task ->
                     when (task.phase) {
                         "returned" -> "조회 응답 반환"
                         "failed" -> "실패"
@@ -347,6 +358,14 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             }
         }
     }
+
+    private fun durableReceiptStatus(row: ToolTaskReceipts.Row): String =
+        if (row.name == "native_navigation_start" && row.screen == TaskReceiptBook.Screen.COMPLETED)
+            "요청 반환 · 현재 길 안내 상태 별도 확인"
+        else if (row.delivery == TaskReceiptBook.Delivery.FAILED) "전송 안 됨"
+        else if (row.verification == TaskReceiptBook.Verification.UNKNOWN) "효과 미확인"
+        else if (row.verification == TaskReceiptBook.Verification.FAILED) "효과 실패"
+        else statusOf(row.screen)
 
     private fun canCancelRemaining(task: Task): Boolean =
         AiWorkQueuePolicy.canCancel(task.approval ||
@@ -605,8 +624,11 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val task = Task(name, JSONObject(args.toString()), approval, channel = channel, id = identity.id,
             ownerAllowed = ownerAllowed, completion = completion, receiptId = receiptId)
         tasks[task.id] = task
-        if (channel == ToolTaskReceipts.Channel.SELECTED_MODEL && origin != null)
-            selectedTurns.admit(origin, task.id, name)
+        if (channel == ToolTaskReceipts.Channel.SELECTED_MODEL && origin != null) {
+            val key = receiptId?.let { taskReceipts.selectedTurnReference(it, name) }
+            val turn = selectedTurns.admit(origin, task.id, name, key)
+            if (key != null && turn != null) selectedTurnCheckpoint.remember(turn)
+        }
         main.postDelayed({ expire(task) }, reviewMs)
         main.postDelayed({ expire(task) }, taskMs)
         if (approval) changed() else executeTask(task)
