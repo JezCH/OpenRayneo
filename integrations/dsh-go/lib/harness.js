@@ -6,7 +6,7 @@ import { createHintPreview } from './hint-preview.js'
 import { selectHintRoute, modelRouteMetadata } from './ambient-model.js'
 import { ApiError } from './api.js'
 import {nativeScope, nativeSession} from './native-sessions.js'
-import { abortable, awaitTurnOrAbort, drainAgentAfterFailure, waitForCancellationCleanup } from './harness-liveness.js'
+import { abortable, awaitTurnOrAbort, drainAgentAfterFailure, waitForCancellationCleanup, createScopeReservations } from './harness-liveness.js'
 import modePrompts from './voice-modes.json' with {type: 'json'}
 
 const MAX_ACTIVE = 2
@@ -20,16 +20,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
   const active = new Map()
   const seen = new Set()
   const results = new Map()
-  const queues = new Map()
-  function reserve(key) {
-    const previous = queues.get(key) ?? Promise.resolve()
-    const ready = previous.catch(() => {})
-    const slot = Promise.withResolvers()
-    const tail = ready.then(() => slot.promise)
-    queues.set(key, tail)
-    tail.finally(() => { if (queues.get(key) === tail) queues.delete(key) })
-    return {ready, release: slot.resolve}
-  }
+  const reserve = createScopeReservations()
   ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
     const result = results.get(agent.id)
     if (!result) return
@@ -184,7 +175,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       const scope = nativeScope(ctx, config, request)
       if (scope) {
         reservation = reserve(scope.key)
-        await abortable(reservation.ready, signal)
+        await reservation.wait(signal)
         sessionId = await nativeSession(ctx, opening, scope, signal)
       } else sessionId = (await ctx.sessionController.create(config.agentPreset ? {agentPreset: config.agentPreset} : {})).sessionId
       signal.throwIfAborted()
@@ -259,7 +250,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (cleanupSettled) reservation?.release()
       else {
         ctx.logger?.warn?.('DSH 취소 회신 대기시간을 초과했습니다. 같은 대화의 다음 업무는 기존 취소 처리 후 진행됩니다')
-        // Keep the same-scope reservation until the outstanding SDK operation settles.
+        // Reject waiting and new same-scope requests until the old SDK operation settles.
+        reservation?.quarantine()
         cancelWork.then(() => reservation?.release(), () => reservation?.release())
       }
     }
