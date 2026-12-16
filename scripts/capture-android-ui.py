@@ -1024,19 +1024,33 @@ def nexus_tap(root, token, size, direction=1):
 
 def enter_nexus_observed(root, size, out, case):
     def on_observed(tree_root):
-        return (nexus_tag(tree_root,"nexus-evidence-title",size) is not None
-                or nexus_tag(tree_root,"nexus-evidence-section-boundary",size) is not None)
+        if (nexus_tag(tree_root,"nexus-evidence-title",size) is not None
+                or nexus_tag(tree_root,"nexus-evidence-section-boundary",size) is not None):
+            return True
+        return (nexus_tag(tree_root,"nexus-to-observed",size,action=False) is None
+                and nexus_tag(tree_root,"nexus-boundary-map-LINK",size,action=False) is not None)
     node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
     x1,y1,x2,y2 = bounds(node)
-    print(f"NEXUS_OBSERVED_TAP {case} attempt=1 bounds={[x1,y1,x2,y2]} tap={((x1+x2)//2,(y1+y2)//2)}")
+    cx,cy = (x1+x2)//2,(y1+y2)//2
+    print(f"NEXUS_OBSERVED_TAP {case} attempt=1 method=tap bounds={[x1,y1,x2,y2]} tap={(cx,cy)}")
     save_check(out,case+"-nexus-before-observed",tree()[0])
     tap_node(node)
     _,root = tree()
     if not on_observed(root) and nexus_tag(root,"nexus-to-observed",size,action=False) is not None:
         node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
         x1,y1,x2,y2 = bounds(node)
-        print(f"NEXUS_OBSERVED_TAP {case} attempt=2 bounds={[x1,y1,x2,y2]} tap={((x1+x2)//2,(y1+y2)//2)}")
-        tap_node(node)
+        cx,cy = (x1+x2)//2,(y1+y2)//2
+        print(f"NEXUS_OBSERVED_TAP {case} attempt=2 method=swipe150 bounds={[x1,y1,x2,y2]} tap={(cx,cy)}")
+        adb("shell","input","swipe",str(cx),str(cy),str(cx),str(cy),"150")
+        time.sleep(.8)
+        _,root = tree()
+    if not on_observed(root) and nexus_tag(root,"nexus-to-observed",size,action=False) is not None:
+        node,root = nexus_seek(root,["nexus-to-observed"],size,1,action=True)
+        x1,y1,x2,y2 = bounds(node)
+        lx,cy = min(x2-20, x1+80),(y1+y2)//2
+        print(f"NEXUS_OBSERVED_TAP {case} attempt=3 method=left_swipe150 bounds={[x1,y1,x2,y2]} tap={(lx,cy)}")
+        adb("shell","input","swipe",str(lx),str(cy),str(lx),str(cy),"150")
+        time.sleep(.8)
         _,root = tree()
     save_check(out,case+"-nexus-after-observed",tree()[0])
     if not on_observed(root):
