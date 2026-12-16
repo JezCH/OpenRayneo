@@ -51,6 +51,31 @@ internal object MuseReadbackPolicy {
             runCatching { UUID.fromString(session).toString() }.getOrNull() == session
     }
 
+    /** A bounded, labelled server report for explicit local HUD preview, not a tool call. */
+    fun hudPreview(endpoint: String, tool: String, status: Int?, state: String, session: String,
+                   effectVerified: Any?, text: String?, truncated: Any?): String? {
+        if (route(endpoint, tool) == null && repeatRoute(endpoint, tool) == null) return null
+        if (effectVerified != false || truncated !is Boolean ||
+            runCatching { UUID.fromString(session).toString() }.getOrNull() != session) return null
+        val label = when (tool) {
+            "muse_delegate", "muse_delegate_report" -> when {
+                status == 200 && state == "reply_received" -> "Muse 위임 답변"
+                status == 202 && state == "partial_reply" -> "Muse 위임 부분 답변"
+                else -> return null
+            }
+            "muse_history" -> if (status == 200 && state == "history_reply_observed") "Muse 조회 답변" else return null
+            "muse_report" -> if (status == 200 && state == "report_preview_observed") "Muse 보고서 미리보기" else return null
+            else -> return null
+        }
+        // The bridge limits replies to 1,500 Unicode characters; UTF-16 may take twice that.
+        val content = text?.takeIf { it.length in 1..3000 }?.map {
+            if (it.isISOControl() && it !in "\n\t") ' ' else it
+        }?.joinToString("")?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        // The share screen and glasses initially expose only the first 100-character page.
+        val completeness = if (truncated) " · 본문 일부만 표시" else ""
+        return "$label · 실제 효과 미확인$completeness\n$content"
+    }
+
     fun accepts(route: Route, status: Int?, state: String, session: String, effectVerified: Any?,
                 ticket: String, reportPath: String?): Boolean {
         val accepted = when (status) {

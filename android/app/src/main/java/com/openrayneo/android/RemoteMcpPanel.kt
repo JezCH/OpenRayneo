@@ -310,6 +310,29 @@ internal fun RemoteMcpPanel(model: AppModel) {
                         }
                     }
                     if (text.length > 8192) Note("응답 원문이 길어 화면에는 처음 8,192자만 표시합니다.")
+
+                    // Reuse the existing share-preview flow; never send a page or raw receipt here.
+                    val hudPreview = if (AppUpdate.supported) museHudPreview(row) else null
+                    if (hudPreview != null && !taskRunning) {
+                        ToolOutlinedButton(onClick = {
+                            model.attempt {
+                                check(AppUpdate.supported && model.service().agentServer === agent) {
+                                    "외부 업무 연결이 변경되었습니다."
+                                }
+                                check(model.externalHudIncoming == null && !model.reviewedHudBusy) {
+                                    "이전 공유 또는 HUD 전송을 먼저 확인하세요."
+                                }
+                                val live = checkNotNull(agent.remoteMcpTask()) { "원래 업무가 만료되었습니다." }
+                                check(live.optString("id") == id && museHudPreview(live) == hudPreview) {
+                                    "업무 결과가 변경되었습니다. 다시 확인하세요."
+                                }
+                                require(ExternalHudText.pages(hudPreview).isNotEmpty())
+                                model.externalHudIncoming = hudPreview
+                                model.externalHudOpen = true
+                            }
+                        }, enabled = model.externalHudIncoming == null && !model.reviewedHudBusy,
+                            modifier = Modifier.fillMaxWidth()) { Text("Muse 본문 안경 미리보기") }
+                    }
                     val muse = museReadbackCandidate(row, workspace.connections)
                     if (muse != null && !taskRunning) {
                         ToolOutlinedButton(onClick = {
@@ -332,7 +355,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                                     org.json.JSONObject().put("ticket", fresh.ticket))
                             }
                         }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text(muse.route.label) }
-                        Note("조회 승인 요청만 만듭니다. 아직 결과가 없다면 같은 연결에서 다시 조회할 수 있습니다. 원래 업무는 다시 실행하지 않습니다.")
+                        Note("승인 전에는 전송하지 않습니다. 아직 결과가 없다면 같은 연결에서 다시 조회할 수 있으며, 원래 업무는 다시 실행하지 않습니다. 앱 재시작 후에는 기존 조회 티켓을 직접 확인해야 합니다.")
                     }
                 }
                 if (taskRunning && !approval) ToolOutlinedButton(onClick = {
@@ -390,4 +413,27 @@ private fun museReadbackCandidate(row: org.json.JSONObject,
         ticket, row.optString("targetConnectionId"), target.state.id)
     if (!accepted) return null
     return MuseReadbackCandidate(target, route, ticket)
+}
+
+/** Only the selected local reviewed webhook result is eligible. Ignore all receipt
+ * metadata except the typed state; never pass tickets, IDs or raw JSON into HUD. */
+private fun museHudPreview(row: org.json.JSONObject): String? {
+    if (row.opt("state") != "completed" || row.opt("phase") != "returned" ||
+        row.opt("targetTransport") != "webhook-post") return null
+    val endpoint = row.opt("targetEndpoint") as? String ?: return null
+    val tool = row.opt("targetTool") as? String ?: return null
+    val result = row.optJSONObject("result") ?: return null
+    if (result.opt("remoteToolError") != false || result.opt("readBack") != false) return null
+    val remote = result.optJSONObject("remoteResponse") ?: return null
+    if (remote.opt("isError") != false) return null
+    val envelope = remote.optJSONObject("structuredContent") ?: return null
+    if (envelope.opt("isError") != false || envelope.opt("bodyTruncated") != false) return null
+    val body = envelope.opt("body") as? String ?: return null
+    val receipt = runCatching { RemoteMcpClient.objectJson(body) }.getOrNull() ?: return null
+    val field = if (tool == "muse_report") "preview" else "reply"
+    return MuseReadbackPolicy.hudPreview(endpoint, tool, envelope.opt("httpStatus") as? Int,
+        receipt.opt("state") as? String ?: return null,
+        receipt.opt("session_id") as? String ?: return null,
+        receipt.opt("effect_verified"), receipt.opt(field) as? String,
+        receipt.opt(field + "_truncated"))
 }

@@ -96,6 +96,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         return tasks[id]?.takeIf { it.name == RemoteMcpWorkspace.TASK }?.let {
             // Local reviewed workspace only. The external task API still excludes this task.
             taskJSON(it).put("targetEndpoint", it.args.optString("endpoint")).put("targetTool", it.args.optString("tool"))
+                .put("targetTransport", it.args.optString("transport"))
                 .apply {
                     // A repeated read uses the prior approved local arguments, never a ticket
                     // returned by the remote readback. This view is not exposed via HTTP or model.
