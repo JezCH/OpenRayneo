@@ -5397,35 +5397,37 @@ internal class BridgeService : Service() {
                 }
                 val decision = NativeExplicitVoicePolicy.decode(raw, routeTools)
                 if (decision == null) { respond("AI 응답 형식을 확인하지 못했습니다. 다시 질문해 주세요."); return@submit }
-                if (decision.agent) {
-                    // Model chooses whether the explicit utterance needs tools.
-                    // Recheck live authorization and current model before any task.
-                    if (!routeTools || taskInput == null || !current() ||
-                        !AiModelSelection.legacy(settings.read()) || !aiReady() ||
-                        ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) == 0L) {
-                        respond("요청이 만료되었거나 도구 연결이 변경됐습니다. 다시 요청해 주세요.")
+                val reply = when (decision) {
+                    NativeExplicitVoicePolicy.Decision.Agent -> {
+                        // Model chooses whether the explicit utterance needs tools.
+                        // Recheck live authorization and current model before any task.
+                        if (!routeTools || taskInput == null || !current() ||
+                            !AiModelSelection.legacy(settings.read()) || !aiReady() ||
+                            ProactiveHintPolicy.remainingForSpeech(System.currentTimeMillis(), request.lastSpeechAt) == 0L) {
+                            respond("요청이 만료되었거나 도구 연결이 변경됐습니다. 다시 요청해 주세요.")
+                            return@submit
+                        }
+                        try {
+                            agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
+                                conversations.modePolicy.agentPrompt + "\n현재 사용자가 명시한 요청만 처리하세요. 일반 질문이면 도구 없이 답하세요. 조회는 현재 요청에 필요한 범위만 사용하고, 쓰기·외부 실행은 기존 사용자 승인 절차를 따르세요. 과거 대화나 추정 의도는 새 승인이 아닙니다. 실제 결과를 확인하지 못했다면 완료라고 답하지 마세요." +
+                                    limit, cfg.optString("answerLanguage")), input = taskInput) { taskResult ->
+                                taskResult.fold({ answer ->
+                                    if (answer.isNotBlank()) deliverExternalVoice(request.text, answer, taskInput)
+                                    else if (current()) respond("AI 작업 응답을 확인하지 못했습니다.")
+                                }, { error ->
+                                    conversations.report(error.message ?: "외부 Agent 작업이 완료되지 않음")
+                                    if (current()) respond("AI 작업 결과를 확인하지 못했습니다.")
+                                })
+                            }
+                            // A native reply advances the wake ID. Do not send a
+                            // premature final reply and discard the actual task result.
+                            onLog("자연어 AI 요청 전달 · 실제 응답/기존 승인 대기")
+                        } catch (error: Exception) { respond("AI 요청 전송 실패") }
+                        notifyUI()
                         return@submit
                     }
-                    try {
-                        agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
-                            conversations.modePolicy.agentPrompt + "\n현재 사용자가 명시한 요청만 처리하세요. 일반 질문이면 도구 없이 답하세요. 조회는 현재 요청에 필요한 범위만 사용하고, 쓰기·외부 실행은 기존 사용자 승인 절차를 따르세요. 과거 대화나 추정 의도는 새 승인이 아닙니다. 실제 결과를 확인하지 못했다면 완료라고 답하지 마세요." +
-                                limit, cfg.optString("answerLanguage")), input = taskInput) { taskResult ->
-                            taskResult.fold({ answer ->
-                                if (answer.isNotBlank()) deliverExternalVoice(request.text, answer, taskInput)
-                                else if (current()) respond("AI 작업 응답을 확인하지 못했습니다.")
-                            }, { error ->
-                                conversations.report(error.message ?: "외부 Agent 작업이 완료되지 않음")
-                                if (current()) respond("AI 작업 결과를 확인하지 못했습니다.")
-                            })
-                        }
-                        // A native reply advances the wake ID. Do not send a
-                        // premature final reply and discard the actual task result.
-                        onLog("자연어 AI 요청 전달 · 실제 응답/기존 승인 대기")
-                    } catch (error: Exception) { respond("AI 요청 전송 실패") }
-                    notifyUI()
-                    return@submit
+                    is NativeExplicitVoicePolicy.Decision.Answer -> decision.text
                 }
-                val reply = checkNotNull(decision.answer)
                 if (ChatContinuity.reusable(unmixed, false, auto?.mayIncludeMemory == true)) {
                     chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
                     if (!chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {

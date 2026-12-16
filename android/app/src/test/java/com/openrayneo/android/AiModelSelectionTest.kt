@@ -70,10 +70,10 @@ class AiModelSelectionTest {
 
     @Test fun nativeExplicitVoiceRequiresStructuredToolRouteAndDoesNotRequirePrefix() {
         val p = NativeExplicitVoicePolicy
-        assertEquals("안녕하세요", p.decode("안녕하세요", true)?.answer)
-        assertEquals("안녕하세요", p.decode("{\"route\":\"answer\",\"answer\":\"안녕하세요\"}", true)?.answer)
-        assertTrue(p.decode("{\"route\":\"agent\"}", true)?.agent == true)
-        assertFalse(p.decode("{\"route\":\"agent\"}", false)?.agent == true)
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("안녕하세요"), p.decode("안녕하세요", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("안녕하세요"), p.decode("{\"route\":\"answer\",\"answer\":\"안녕하세요\"}", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Agent, p.decode("{\"route\":\"agent\"}", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("{\"route\":\"agent\"}"), p.decode("{\"route\":\"agent\"}", false))
         assertNull(p.decode("{\"route\":\"agent\",\"text\":\"다른 작업\"}", true))
         assertNull(p.decode("{\"route\":\"unknown\"}", true))
         assertNull(p.decode("[PASS]", true))
