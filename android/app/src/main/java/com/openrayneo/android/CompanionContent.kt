@@ -481,9 +481,12 @@ internal class CompanionContent(private val context: Context, private val reques
             val pending = TodoHudItem.snapshot(events(1, target))
             val unknown = synchronized(todoStateLock) {
                 requireContentTarget(target)
+                // A newer device observation may supersede the raw wire snapshot.
+                // Never describe a stale pending item as the next action.
+                check(TodoHudItem.snapshot(state.todos) == pending) { "할 일 목록이 변경되었습니다." }
                 state.todos.count { it.optString("syncState") == "outcome_unknown" }
             }
-            pending.size to unknown
+            pending to unknown
         } catch (failure: Exception) {
             if (failure is InterruptedException || failure is java.util.concurrent.CancellationException) throw failure
             requireContentTarget(target)
@@ -491,7 +494,8 @@ internal class CompanionContent(private val context: Context, private val reques
         }
         requireContentTarget(target)
         return JSONObject().put("readBack", schedule != null && todoSummary != null)
-            .put("message", LocalScheduleRead.briefingAnswer(schedule, todoSummary?.first, todoSummary?.second))
+            .put("message", LocalScheduleRead.briefingAnswer(schedule, todoSummary?.first?.size, todoSummary?.second,
+                todoSummary?.first?.map { LocalScheduleRead.PendingTodo(it.title, it.important) }.orEmpty()))
     }
     private fun retainedTodoCursor(rows: List<JSONObject>): TodoHudPages.Cursor? =
         state.todoCursor?.takeIf { it.revision == linkRevision &&
