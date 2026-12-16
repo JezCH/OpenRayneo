@@ -26,6 +26,19 @@ internal object ScopedHudKeys {
         fun capture(device: Int, code: Int, time: Long) { held[device to code] = time }
         fun clear() { held.clear() }
     }
+    /** A display request commits only on the matching uncancelled release.
+     * The caller discards this object when the reviewed target or readiness changes. */
+    class ShowPress {
+        private data class Token(val device: Int, val code: Int, val time: Long)
+        private var pending: Token? = null
+        fun begin(device: Int, code: Int, time: Long) { pending = Token(device, code, time) }
+        fun finish(device: Int, code: Int, time: Long, allowed: Boolean): Boolean {
+            if (pending != Token(device, code, time)) return false
+            pending = null
+            return allowed
+        }
+        fun clear() { pending = null }
+    }
     fun decide(command: Command?, scope: Scope, physical: Boolean, unmodified: Boolean,
                down: Boolean, repeated: Boolean, cancelled: Boolean): Result {
         if (command == null || !scope.armed || !scope.focused || !scope.windowFocused ||

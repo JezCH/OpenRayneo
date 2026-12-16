@@ -150,6 +150,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                 scopeKey = listOf(draft, incoming, problem), mode = HudKeyMode.PAGES,
                 eligible = incoming == null && problem == null, busy = transfer.busy,
                 canShow = canSend, hasPrevious = page > 0, hasNext = page < pages.lastIndex,
+                showTarget = page,
                 previous = { previous() }, next = { next() }, show = { send() },
             )
         }
