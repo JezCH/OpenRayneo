@@ -363,6 +363,17 @@ internal class ToolTaskReceipts(
         return changed
     }
 
+    /** A local readback key for the exact admitted selected-model receipt.
+     * No prompt, arguments, results or permission can be recovered from this key. */
+    fun selectedTurnReference(id: String, name: String): String? {
+        if (!book.durable || book.broken) return null
+        val receipt = book.receipt(id) ?: return null
+        if (book.broken || receipt.executor != EXECUTOR || receipt.contextId != "model:$name" ||
+            TaskReceiptBook.expiresAt(receipt) <= clock()) return null
+        return TaskReceiptBook.fingerprint("selected-turn/1", receipt.taskId, receipt.contextId,
+            receipt.executor, receipt.fingerprint, receipt.createdAt.toString())
+    }
+
     fun row(id: String): Row? {
         val rows = book.receipts()
         val receipt = rows.firstOrNull { it.taskId == id } ?: return null

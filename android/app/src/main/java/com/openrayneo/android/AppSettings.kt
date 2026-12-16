@@ -14,7 +14,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 internal class AppSettings(context: Context, private val namespace: String = "settings") {
+    private val localContext = context.applicationContext
     private val preferences = context.getSharedPreferences(namespace, Context.MODE_PRIVATE)
+    // Local-only opaque receipt references; not part of the exported general settings.
+    fun selectedTurnCheckpointStore() = AppSettings(localContext, "selected-turn-checkpoint")
     private val alias = "openrayneo.$namespace"
     // Local presentation preference only. Never changes the authoritative receipt or its proof.
     private val receiptAttention = context.getSharedPreferences("agent_receipt_attention", Context.MODE_PRIVATE)
