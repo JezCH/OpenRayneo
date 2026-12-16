@@ -10,6 +10,7 @@ import java.time.format.DateTimeFormatter
 internal object LocalScheduleRead {
     enum class Day(val label: String, val offset: Long) { TODAY("오늘", 0), TOMORROW("내일", 1) }
     data class Entry(val title: String, val start: Long, val end: Long)
+    data class PendingTodo(val title: String, val important: Boolean)
     private val endings = setOf("일정알려줘", "일정알려주세요", "일정보여줘", "일정보여주세요",
         "일정확인해줘", "일정확인해주세요", "일정뭐있어", "일정있어", "일정목록",
         "일정목록알려줘", "일정목록보여줘")
@@ -25,11 +26,24 @@ internal object LocalScheduleRead {
             "오늘업무브리핑해줘", "오늘업무브리핑해주세요")
     }
     /** A missing section is not a successfully observed empty list. */
-    fun briefingAnswer(schedule: String?, pendingTodos: Int?, unknownTodos: Int?): String {
+    fun briefingAnswer(schedule: String?, pendingTodos: Int?, unknownTodos: Int?,
+                       pendingItems: List<PendingTodo> = emptyList()): String {
         val todos = pendingTodos?.let { "기기 미완료 할 일 ${it}개" } ?: "기기 할 일 조회 미완료"
         val unknown = if (pendingTodos != null && unknownTodos != null && unknownTodos > 0)
             " · 변경 결과 미확인 ${unknownTodos}개" else ""
-        return (schedule ?: "오늘 안경 일정 조회 미완료") + "\n" + todos + unknown
+        val base = (schedule ?: "오늘 안경 일정 조회 미완료") + "\n" + todos + unknown
+        // Only a complete, verified list can supply concrete next-action titles.
+        // User-marked importance is a display preference, not permission to execute.
+        if (unknownTodos != 0 || pendingTodos == null || pendingItems.size != pendingTodos || pendingItems.isEmpty()) return base
+        val preview = pendingItems.sortedByDescending { it.important }.take(2).map { item ->
+            val normalized = item.title.map { if (it.isISOControl()) ' ' else it }.joinToString("")
+                .replace(Regex("\\s+"), " ").trim().ifBlank { "(제목 없음)" }
+            val points = normalized.codePoints().limit(16).toArray()
+            val title = String(points, 0, points.size) + if (normalized.codePointCount(0, normalized.length) > points.size) "…" else ""
+            (if (item.important) "중요 · " else "") + title
+        }
+        return base + "\n" + preview.joinToString("\n") +
+            if (pendingItems.size > preview.size) "\n외 ${pendingItems.size - preview.size}개" else ""
     }
     fun parse(text: String): Day? {
         if (text.length > 120 || text.any { it.isISOControl() }) return null
