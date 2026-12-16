@@ -152,17 +152,20 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     /** Publish a terminal report only after its outbox snapshot is saved. Retain the
      * prior state on failure so the same Agent report can be accepted again, not the task. */
-    private fun commitTerminalReport(request: Request, state: String, answer: String? = request.answer) {
+    private fun commitTerminalReport(request: Request, state: String, answer: String? = request.answer, session: String = request.session) {
         check(!request.persistedRow || !recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없습니다 · 완료 보고를 다시 전달하세요" }
         val beforeState = request.state
         val beforeAnswer = request.answer
+        val beforeSession = request.session
         request.state = state
         request.answer = answer
+        request.session = session
         try {
             persist(writeOutbox = request.persistedRow)
         } catch (error: Exception) {
             request.state = beforeState
             request.answer = beforeAnswer
+            request.session = beforeSession
             throw error
         }
     }
@@ -674,12 +677,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             return status(id) // Preview is never stored or a terminal update.
         }
-        if (request.state == "completed" && body.optString("state") == "completed") return status(id)
-        check(RelayOutboxPolicy.acceptsUpdate(request.state, body.optString("state"))) { "DSH 요청이 종료되었거나 취소됨" }
-        // A heartbeat for a claim that outlived the phone process says the Agent is still at
-        // work; the end is still unknown, so the outbox does not move.
-        if (request.state == RelayOutboxPolicy.UNKNOWN && body.optString("state") == "running") return status(id)
-        if (body.has("sessionId")) request.session = body.getString("sessionId")
+        val reported = body.optString("state")
+        // An unknown claim cannot be revived by a heartbeat.
+        if (request.state == RelayOutboxPolicy.UNKNOWN && reported == "running") return status(id)
+        // Once a task has a session, require the same session at the receiving write
+        // boundary, not only in the sender's earlier GET. Unbound legacy reports remain valid.
+        val session = if (request.kind == "task")
+            relayReportSession(request.session, body.has("sessionId"), body.opt("sessionId"))
+        else if (body.has("sessionId")) body.getString("sessionId") else request.session
+        if (request.state == "completed" && reported == "completed") return status(id)
+        check(RelayOutboxPolicy.acceptsUpdate(request.state, reported)) { "DSH 요청이 종료되었거나 취소됨" }
         if (request.kind == "hint" && request.input?.optString("purpose") == "agent_probe" &&
             body.optString("state") in setOf("completed", "failed")) {
             body.optJSONObject("modelRoute")?.let {
@@ -687,23 +694,33 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
         }
         when (body.getString("state")) {
-            "running" -> main.post { progress(body.optString("message", "DSH Go 작업 처리 중")) }
+            "running" -> {
+                check(!request.persistedRow || !recovery.writeBlocked) { "AI 작업 대기열을 저장할 수 없습니다" }
+                val beforeSession = request.session
+                request.session = session
+                try {
+                    persist(writeOutbox = request.persistedRow)
+                } catch (error: Exception) {
+                    request.session = beforeSession
+                    throw error
+                }
+                main.post { progress(body.optString("message", "DSH Go 작업 처리 중")) }
+            }
             "completed" -> {
                 val answer = body.getString("answer").trim()
-                commitTerminalReport(request, RelayOutboxPolicy.COMPLETED, answer)
+                commitTerminalReport(request, RelayOutboxPolicy.COMPLETED, answer, session)
                 // The saved answer is now recoverable; settle the receipt and deliver it.
                 // If the save failed, the same report can be retried without re-running work.
                 receipts().completed(request.id)
                 deliver(request)
             }
             "failed" -> {
-                commitTerminalReport(request, RelayOutboxPolicy.FAILED)
+                commitTerminalReport(request, RelayOutboxPolicy.FAILED, session = session)
                 receipts().failed(request.id)
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
             else -> error("알 수 없는 DSH 작업 상태")
         }
-        if (request.state == "running") persist(writeOutbox = request.persistedRow)
         status(id)
     }
     /**
@@ -820,4 +837,14 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         stopped.forEach { stop(it, IllegalStateException("DSH 작업이 취소됨. 이미 실행된 작업은 유지됨")) }
         persist(writeOutbox = stopped.any { it.persistedRow }); lock.notifyAll()
     }
+}
+
+private fun relayReportSession(bound: String, present: Boolean, value: Any?): String {
+    if (!present) {
+        check(bound.isBlank()) { "이미 연결된 DSH 업무의 세션 ID가 필요합니다" }
+        return bound
+    }
+    require(value is String && value.isNotBlank()) { "DSH 세션 ID가 올바르지 않습니다" }
+    check(bound.isBlank() || value == bound) { "다른 DSH 실행 세션의 업무 보고입니다" }
+    return value
 }
