@@ -47,6 +47,11 @@ internal object PickleBridgeProtocol {
         else -> null
     }
 
+    // Sheets can return Boolean cells for Reply/Result. Preserve their meaning,
+    // without relaxing exact task identity matching or accepting arbitrary objects.
+    private fun outcomeText(field: String, value: Any?): String? =
+        if (field != "task" && value is Boolean) value.toString() else sheetText(value)
+
     data class TaskReference(val id: String, val endpointDigest: String, val taskDigest: String) {
         val encoded: String get() = "pkl1_${id}_${endpointDigest}_${taskDigest}"
         fun matchesEndpoint(endpoint: String): Boolean = matches(endpoint) &&
@@ -299,7 +304,7 @@ internal object PickleBridgeProtocol {
                 else "작업함 상태 조회 · ID만 대조 · 실제 업무 효과 미확인")
         val truncated = JSONArray()
         for ((field, limit) in listOf("task" to 2000, "reply" to 2000, "result" to 4000)) {
-            val value = sheetText(row.opt(field)) ?: continue
+            val value = outcomeText(field, row.opt(field)) ?: continue
             val bounded = value.take(limit).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
             data.put(field, bounded)
             if (bounded.length < value.length) truncated.put(field)
