@@ -140,9 +140,8 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         val recent = turns.takeLast(CONTEXT_TURNS - 1)
         val older = turns.dropLast(recent.size)
         // At most one older lexical match replaces the oldest of the four recent turns.
-        val keys = AutomaticMemoryPolicy.keywords(question).filter { it.length >= 3 }
         val relevant = older.asReversed().map { item ->
-            item to keys.count { key -> item.question.contains(key, ignoreCase = true) || item.answer.contains(key, ignoreCase = true) }
+            item to AutomaticMemoryPolicy.continuityScore(question, item.question, item.answer)
         }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
         return Ticket(owner, epoch, question, listOfNotNull(relevant) + recent)
     }

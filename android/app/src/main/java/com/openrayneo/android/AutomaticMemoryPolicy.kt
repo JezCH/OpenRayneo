@@ -52,6 +52,18 @@ internal object AutomaticMemoryPolicy {
         val split = term.flexible?.find(text) ?: return null
         return Match(split.range.first, 1, term.root.length)
     }
+    /** Rank only already-consented shared-chat turns; record auto-attachment admission is unchanged. */
+    fun continuityScore(question: String, previousQuestion: String, previousAnswer: String): Int {
+        if (continuationOnly.matches(question.trim())) return 0
+        val queryTerms = terms(question).filter { it.root.length >= 3 || it.root.all { ch -> ch in '가'..'힣' } }
+        if (queryTerms.isEmpty()) return 0
+        val texts = listOf(previousQuestion, previousAnswer).map { value ->
+            val text = normalize(value)
+            text to tokenPattern.findAll(text).toList()
+        }
+        return queryTerms.count { term -> texts.any { (text, words) -> match(term, text, words) != null } }
+    }
+
     private data class Candidate(val hit: MemoryReferencePolicy.Hit, val key: String, val coverage: Int) {
         fun recencyRank() = MemoryRecencyPolicy.Rank(coverage, hit.score, hit.source.start)
     }
