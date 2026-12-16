@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 from zipfile import ZipFile, BadZipFile
 
 MAX_BYTES = 16 * 1024 * 1024
@@ -217,8 +218,16 @@ PROFILE_OPTIONS = ("map_tool", "key", "amount", "scale", "expected_encoding",
                    "actual_encoding", "expected_sheet", "actual_sheet", "expected_tax_xml")
 
 
-def read_profile(path):
-    return validate_profile(json.loads(local_bytes(path, 64 * 1024)))
+def read_profile_snapshot(path):
+    raw = local_bytes(path, 64 * 1024)
+    return validate_profile(json.loads(raw)), hashlib.sha256(raw).hexdigest()
+
+
+def read_profile(path, expected_sha256=None):
+    profile, digest = read_profile_snapshot(path)
+    if expected_sha256 is not None and expected_sha256 != digest:
+        raise ReconcileError("Selected profile changed after review")
+    return profile
 
 
 def validate_profile(obj):
@@ -280,14 +289,20 @@ def main(argv=None):
     p.add_argument("--expected-pdf-template", type=Path, help="Explicit fixed-form JSON template for expected PDF")
     p.add_argument("--save-profile", type=Path, help="Save mapping only after a matched local trial; no activation")
     p.add_argument("--use-profile", type=Path, help="Reuse mapping with newly selected files and output")
+    p.add_argument("--profile-sha256", help="Exact SHA-256 of the reviewed profile bytes")
+    p.add_argument("--agent-summary", action="store_true", help="Return only counts and status; requires reviewed profile digest")
     p.add_argument("--result-output", required=True, type=Path)
     a = p.parse_args(argv)
     try:
         profile = None
+        if a.profile_sha256 is not None and (a.use_profile is None or not re.fullmatch(r"[a-f0-9]{64}", a.profile_sha256)):
+            raise ReconcileError("A reviewed profile digest requires --use-profile and lowercase SHA-256")
+        if a.agent_summary and a.profile_sha256 is None:
+            raise ReconcileError("Agent summary requires an explicitly reviewed profile digest")
         if a.use_profile is not None:
             if a.save_profile is not None or any(getattr(a, k) is not None for k in PROFILE_OPTIONS):
                 raise ReconcileError("Do not override a saved profile; run an explicit comparison to create a new one")
-            profile = read_profile(a.use_profile.expanduser())
+            profile = read_profile(a.use_profile.expanduser(), a.profile_sha256)
             for key, value in profile["options"].items():
                 setattr(a, key, value)
         else:
@@ -394,7 +409,13 @@ def main(argv=None):
                 item["expected_file"] = xml_names[item["expected_record"] - 2]
         # No input edits, external transmission, model call, or automatic activation.
         write_new_json(a.result_output, report)
-        print("Local reconciliation: " + report["status"])
+        if a.agent_summary:
+            print(json.dumps({"schema_version": 1, "status": report["status"],
+                              "counts": report["counts"], "result_saved": True,
+                              "scope": "selected file comparison only; not ERP verification or skill activation"},
+                             separators=(",", ":")))
+        else:
+            print("Local reconciliation: " + report["status"])
         if a.save_profile is not None:
             if report["status"] != "matched":
                 print("Profile not saved: comparison has differences")
@@ -410,11 +431,12 @@ def main(argv=None):
                 print("Local mapping profile saved; not an activated or verified skill")
         return 0 if report["status"] == "matched" else 1
     except ReconcileError as error:
-        print("Reconciliation refused: " + str(error))
+        print("Reconciliation refused: " + str(error), file=sys.stderr if a.agent_summary else sys.stdout)
         return 2
     except (OSError, ValueError, csv.Error) as error:
         # No raw rows, paths, keys, or amounts on stdout/stderr.
-        print("Reconciliation refused (" + type(error).__name__ + "); check candidate, mappings, CSV data and new output path.")
+        print("Reconciliation refused (" + type(error).__name__ + "); check candidate, mappings, CSV data and new output path.",
+              file=sys.stderr if a.agent_summary else sys.stdout)
         return 2
 
 
