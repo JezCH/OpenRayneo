@@ -94,7 +94,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     importJson = it.take(RemoteMcpClient.MAX_IMPORT_CHARS + 1); imported = emptyList(); importMenu = false
                 }, label = { Text("MCP 서버 설정 JSON") }, visualTransformation = PasswordVisualTransformation(),
                     minLines = 2, maxLines = 4, modifier = Modifier.fillMaxWidth())
-                Note("배열 또는 mcpServers 형식 · HTTPS/로컬 HTTP 및 Bearer 인증만 지원. 설정은 저장하거나 자동 연결하지 않습니다. 주소에 비밀값을 넣지 마세요.")
+                Note("배열 또는 mcpServers 형식 · HTTPS/로컬 HTTP, Bearer 인증 및 Tavily 무료 모드 지원. 설정은 저장하거나 자동 연결하지 않습니다. 주소에 비밀값을 넣지 마세요.")
                 ToolButton(onClick = {
                     model.attempt {
                         imported = RemoteMcpClient.importServers(importJson)
@@ -140,6 +140,12 @@ internal fun RemoteMcpPanel(model: AppModel) {
                     }
                 }, enabled = webhookJson.isNotBlank() && !taskRunning, modifier = Modifier.fillMaxWidth()) { Text("검토용 등록") }
             }
+            if (!importing && !webhookImport) {
+                ToolOutlinedButton(onClick = {
+                    address = RemoteMcpClient.TAVILY_KEYLESS_URL; token = ""
+                }, enabled = !taskRunning && connections.size < RemoteMcpWorkspace.MAX_CONNECTIONS,
+                    modifier = Modifier.fillMaxWidth()) { Text("Tavily 무료 웹 검색 선택") }
+            }
             OutlinedTextField(address, {
                 val next = it.take(2048)
                 if (next != address) token = ""
@@ -149,6 +155,10 @@ internal fun RemoteMcpPanel(model: AppModel) {
             OutlinedTextField(token, { token = it.take(4096) }, label = { Text(if (pickle) "피클 브리지 토큰" else "Bearer 토큰 (필요할 때)") },
                 visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
             Note("연결 시 지정한 서버에 인증 정보와 도구 목록 요청을 보냅니다. 주소를 수정하면 토큰을 지우며 설정은 저장하지 않습니다. 비용과 외부 변경은 서버 정책을 따릅니다.")
+            if (runCatching { RemoteMcpClient.endpoint(address) }.getOrNull() == RemoteMcpClient.TAVILY_KEYLESS_URL) {
+                Note(if (token.isEmpty()) "무료 모드 · API 키 불필요. 공개 검색어와 공개 URL만 보내세요. 한도 초과 시 중지합니다."
+                    else "Bearer 계정 모드 · 계정 사용량 및 요금 정책이 적용됩니다. 무료 모드는 토큰을 비우세요.")
+            }
             if (pickle) Note("별도 피클 브리지 작업함의 Apps Script /exec 주소와 토큰이 필요합니다. 접수·상태 조회·ID 복구를 지원하며 자동 조회하지 않습니다. 요청·답변은 Google Sheets에 남고, 접수 ID와 주소·원문 지문은 기존 휴대폰 영수증에 보관됩니다.")
             ToolButton(onClick = {
                 model.attempt {

@@ -36,6 +36,10 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
         }
         fun objectJson(text: String): JSONObject = StrictCommandJson.objectValue(text, 16_384)
 
+        const val TAVILY_KEYLESS_URL = "https://mcp.tavily.com/mcp/"
+        private const val TAVILY_KEYLESS_HEADER = "X-Tavily-Access-Mode"
+        private val TAVILY_KEYLESS_TOOLS = setOf("tavily-search", "tavily-extract")
+
         const val MAX_IMPORT_CHARS = 32_768
         // Imported definitions are RAM-only connection drafts, not grants or executable skills.
         // Never include credentials or a raw parse exception in a displayed error.
@@ -90,22 +94,28 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
                         require(credential.isNotEmpty())
                         credentials += credential
                     }
+                    var keylessHeader = false
                     if (row.has("headers")) {
                         val headers = row.optJSONObject("headers") ?: error("헤더 형식 오류")
                         for (key in headers.keys()) {
-                            require(key.equals("Authorization", ignoreCase = true))
                             val value = headers.opt(key) as? String ?: error("인증 형식 오류")
-                            require(value.startsWith("Bearer ") && value.length > 7)
-                            credentials += value.removePrefix("Bearer ")
+                            if (key.equals(TAVILY_KEYLESS_HEADER, ignoreCase = true)) {
+                                require(!keylessHeader && url == TAVILY_KEYLESS_URL && value == "keyless")
+                                keylessHeader = true
+                            } else {
+                                require(key.equals("Authorization", ignoreCase = true))
+                                require(value.startsWith("Bearer ") && value.length > 7)
+                                credentials += value.removePrefix("Bearer ")
+                            }
                         }
                     }
-                    require(credentials.size <= 1)
+                    require(credentials.size <= 1 && (!keylessHeader || credentials.isEmpty()))
                     val token = credentials.singleOrNull().orEmpty()
                     validateBearer(token)
                     require(!token.contains("$"+"{") && !token.contains("{{"))
                     ImportedServer(name, url, token)
                 } catch (_: Exception) {
-                    throw IllegalArgumentException("MCP 설정 ${index + 1}번: 지원하는 HTTP 주소·Bearer 인증·이름 형식을 확인하세요. 임의 헤더, 명령 실행, 중복 설정은 지원하지 않습니다.")
+                    throw IllegalArgumentException("MCP 설정 ${index + 1}번: 지원하는 HTTP 주소·Bearer 인증 또는 Tavily 무료 모드·이름 형식을 확인하세요. 임의 헤더, 명령 실행, 중복 설정은 지원하지 않습니다.")
                 }
             }.also { require(it.isNotEmpty()) { "사용 가능한 활성 MCP 서버가 없습니다." } }
         }
@@ -188,6 +198,8 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
     val isWebhook: Boolean get() = webhook != null
     val url = endpoint(address)
     private val pickleBridge = !isWebhook && PickleBridgeProtocol.matches(url)
+    // Keyless is confined to the exact documented endpoint; never combine with account credentials.
+    private val tavilyKeyless = !isWebhook && url == TAVILY_KEYLESS_URL && bearer.isEmpty()
     init { validateBearer(bearer) }
     private val http = OkHttpClient.Builder().proxy(Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(8, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
@@ -242,7 +254,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
                             .equals("application/json", ignoreCase = true)) { "피클 JSON 응답 미확인" }
                         val source = checkNotNull(response.body).source()
                         check(!source.request(MAX_BYTES + 1)) { "피클 응답 길이 초과" }
-                        return StrictCommandJson.objectValue(source.readUtf8(), MAX_BYTES.toInt())
+                        return StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_BYTES.toInt())
                     }
                 }
             } finally { finished(call) }
@@ -257,7 +269,8 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
         val request = Request.Builder().url(url).header("Accept", "application/json, text/event-stream")
             .tag(AtomicBoolean::class.java, AtomicBoolean(false))
             .apply {
-                if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer")
+                if (tavilyKeyless) header(TAVILY_KEYLESS_HEADER, "keyless")
+                else if (bearer.isNotEmpty()) header("Authorization", "Bearer $bearer")
                 protocol?.let { header("MCP-Protocol-Version", it) }
                 session?.let { header("Mcp-Session-Id", it) }
             }.post(body.toString().toRequestBody(JSON)).build()
@@ -286,16 +299,16 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
                 }
                 if (type == "application/json") {
                     check(!source.request(MAX_BYTES + 1)) { "MCP 응답 길이 초과" }
-                    return result(StrictCommandJson.objectValue(source.readUtf8(), MAX_BYTES.toInt())) ?: error("MCP 응답 없음")
+                    return result(StrictCommandJson.objectValue(StrictCommandJson.decodeUtf8(source.readByteArray()), MAX_BYTES.toInt())) ?: error("MCP 응답 없음")
                 }
                 check(type == "text/event-stream") { "지원되지 않는 MCP 응답 형식" }
                 var remaining = MAX_BYTES
                 val data = StringBuilder()
                 while (!source.exhausted()) {
                     check(remaining > 0) { "MCP 스트림 길이 초과" }
-                    val line = source.readUtf8LineStrict(remaining)
-                    remaining -= line.toByteArray(Charsets.UTF_8).size + 2L
-                    check(remaining >= 0) { "MCP 스트림 길이 초과" }
+                    val wire = StrictCommandJson.readWireLine(source, remaining)
+                    remaining -= wire.bytes
+                    val line = wire.text
                     if (line.isEmpty()) {
                         if (data.isNotEmpty()) {
                             val message = StrictCommandJson.objectValue(data.toString(), MAX_BYTES.toInt())
@@ -346,6 +359,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
                 val row = rows.getJSONObject(i)
                 val name = row.getString("name")
                 require(name.length in 1..128 && name.none { it.isWhitespace() || it.isISOControl() } && name !in found) { "MCP 도구 이름 중복 또는 형식 오류" }
+                if (tavilyKeyless && name !in TAVILY_KEYLESS_TOOLS) continue
                 val schema = row.getJSONObject("inputSchema")
                 require(schema.optString("type") == "object" && schema.toString().length <= 8192) { "지원하지 않는 MCP 도구 규격" }
                 check(found.size < MAX_TOOLS) { "MCP 도구 목록 상한 초과" }
@@ -353,6 +367,7 @@ internal class RemoteMcpClient(address: String, private val bearer: String, priv
             }
             cursor = if (response.has("nextCursor") && !response.isNull("nextCursor")) response.getString("nextCursor") else null
             if (cursor == null) {
+                check(!tavilyKeyless || found.isNotEmpty()) { "Tavily 무료 검색 도구 미확인" }
                 catalog = found.toMap()
                 return found.values.toList()
             }
