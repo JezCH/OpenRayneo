@@ -15,6 +15,7 @@ ANDROID_ONLY = {
     b"android/gradlew", b"android/gradlew.bat", b"scripts/prepare-android-bundled-speech.py",
     b"scripts/prepare-android-bundled-translation.py", b"scripts/prepare-android-mozilla.py",
     b"scripts/capture-android-ui.py", b".github/workflows/android-apk.yml",
+    b"scripts/ui-evidence-scope.py", b"scripts/ui-evidence-plan-test.py",
     b".github/workflows/android-ui-evidence.yml",
 }
 MAC_ONLY = {
