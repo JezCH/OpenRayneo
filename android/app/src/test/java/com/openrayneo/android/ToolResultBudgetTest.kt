@@ -133,4 +133,56 @@ class ToolResultBudgetTest {
         assertEquals(60, meta.getJSONObject("records").getInt("totalCount"))
         assertFalse("a list that kept everything is not reported as trimmed", meta.has("days"))
     }
+
+    @Test fun preservesAllListEntriesAcrossMultipleArraysWhenTextAbbreviationFits() {
+        val records = JSONArray()
+        val notes = JSONArray()
+        for (index in 0 until 5) {
+            records.put(JSONObject().put("id", "rec-" + index).put("text", "가".repeat(1_000)))
+            notes.put(JSONObject().put("id", "note-" + index).put("text", "나".repeat(1_000)))
+        }
+        val value = JSONObject().put("isError", false).put("records", records).put("notes", notes)
+        val fitted = ToolResultBudget.fit(value, 1_000) { chars(it) }
+        assertFalse(fitted.overflow)
+        assertTrue(fitted.trimmed)
+        assertTrue("all list entries stay when text abbreviation suffices", fitted.arrays.isEmpty())
+        assertEquals(5, fitted.result.getJSONArray("records").length())
+        assertEquals(5, fitted.result.getJSONArray("notes").length())
+        assertEquals(10, fitted.abbreviated)
+        assertTrue(fitted.result.getJSONArray("records").getJSONObject(0).getString("text").endsWith("\u2026"))
+        assertTrue(fitted.result.getJSONArray("notes").getJSONObject(0).getString("text").endsWith("\u2026"))
+    }
+
+    @Test fun preservesAllListEntriesWhenTopLevelTextAlsoNeedsAbbreviation() {
+        val records = JSONArray()
+        for (index in 0 until 3) {
+            records.put(JSONObject().put("id", "rec-" + index).put("text", "다".repeat(500)))
+        }
+        val value = JSONObject().put("isError", false).put("summary", "라".repeat(2_000))
+            .put("records", records)
+        val fitted = ToolResultBudget.fit(value, 600) { chars(it) }
+        assertFalse(fitted.overflow)
+        assertTrue(fitted.trimmed)
+        assertTrue(fitted.arrays.isEmpty())
+        assertEquals(3, fitted.result.getJSONArray("records").length())
+        val summary = fitted.result.getString("summary")
+        assertTrue(summary.length < 2_000)
+        assertTrue(summary.endsWith("\u2026"))
+        assertTrue(fitted.abbreviated >= 4)
+    }
+
+    @Test fun dropsListHeadsOnlyAfterEvenEmptyTextCannotFit() {
+        val records = JSONArray()
+        for (index in 0 until 20) {
+            records.put(JSONObject().put("id", "record-identifier-" + index).put("text", "마".repeat(300)))
+        }
+        val value = JSONObject().put("isError", false).put("records", records)
+        val fitted = ToolResultBudget.fit(value, 400) { chars(it) }
+        assertFalse(fitted.overflow)
+        assertTrue(fitted.trimmed)
+        val kept = fitted.result.getJSONArray("records")
+        assertTrue("some entries had to be dropped once empty text still exceeded budget", kept.length() in 1 until 20)
+        assertTrue(fitted.arrays.isNotEmpty())
+        assertTrue(fitted.abbreviated >= 1)
+    }
 }
