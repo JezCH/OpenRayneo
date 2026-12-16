@@ -114,10 +114,10 @@ class NavigationIntentPolicyTest {
         }
         // The model can propose a route, but only an unambiguous, complete object can select it.
         val route = NativeExplicitVoicePolicy
-        assertTrue(requireNotNull(route.decode("""{"route":"agent"}""", true)).agent)
-        assertEquals("답변", route.decode("""{"route":"answer","answer":"답변"}""", true)?.answer)
-        assertEquals("일반 답변", route.decode("일반 답변", true)?.answer)
-        assertFalse(requireNotNull(route.decode("""{"route":"agent"}""", false)).agent)
+        assertEquals(NativeExplicitVoicePolicy.Decision.Agent, route.decode("""{"route":"agent"}""", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("답변"), route.decode("""{"route":"answer","answer":"답변"}""", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("일반 답변"), route.decode("일반 답변", true))
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("""{"route":"agent"}"""), route.decode("""{"route":"agent"}""", false))
         for (raw in listOf(
             """{"route":"answer","route":"agent"}""",
             """{"route":"agent","route":"answer","answer":"답변"}""",

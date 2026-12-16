@@ -438,7 +438,7 @@ class NaverNavigationRegressionTest {
         }
         assertNull(p.decode("""{"route":"native_navigation","destination":"버거킹","extra":1}""", command))
         assertNull(p.decode("""{"route":"native_navigation","destination":"여기"}""", "여기까지 길 안내 해줘"))
-        assertEquals("평소 답변", NativeExplicitVoicePolicy.decode("평소 답변", false)?.answer)
+        assertEquals(NativeExplicitVoicePolicy.Decision.Answer("평소 답변"), NativeExplicitVoicePolicy.decode("평소 답변", false))
     }
 
     @Test fun liveSessionUsesPeerSidAndNeverRefreshesStaleGuidance() {
