@@ -45,6 +45,35 @@ function boundedResult(value) {
   return result
 }
 
+// Session-scoped, user-triggered observation. A phone binding is not a live turn.
+async function currentRelayWork(scope, api, signal) {
+  const sessionId = scope?.sessionId
+  if (typeof sessionId !== 'string' || !sessionId.trim() || sessionId.length > 256)
+    return 'DSH 대화를 먼저 선택하세요'
+  const list = await api('/v1/harness/requests', {signal, timeoutMs: 3_000})
+  if (!Array.isArray(list.items)) throw new Error('EDITH 업무 목록 조회 결과 미확인')
+  const ids = new Set()
+  const matches = []
+  for (const row of list.items) {
+    if (!row || typeof row.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(row.id) ||
+        ids.has(row.id) || typeof row.sessionId !== 'string' ||
+        !['task', 'hint', 'route'].includes(row.kind) || typeof row.backfill !== 'boolean' ||
+        !['queued', 'running', 'unknown', 'completed', 'failed', 'cancelled'].includes(row.state))
+      throw new Error('EDITH 업무 목록 형식 미확인')
+    ids.add(row.id)
+    if (row.kind === 'task' && !row.backfill && row.sessionId === sessionId &&
+        ['running', 'unknown'].includes(row.state)) matches.push(row)
+  }
+  if (!matches.length) return '이 대화의 진행 중 업무 연결 보고 없음'
+  if (matches.length !== 1) return '이 대화에 복수 미종료 업무 기록 · 직접 대조'
+  const task = matches[0]
+  if (task.state === 'unknown') return '이 대화의 EDITH 업무 결과 미확인 · 재실행 금지'
+  const observed = await api('/v1/harness/requests/' + encodeURIComponent(task.id), {signal, timeoutMs: 3_000})
+  if (observed.id !== task.id || observed.sessionId !== sessionId || observed.state !== 'running')
+    return '업무 상태 변경 또는 연결 미확인 · 다시 조회'
+  return '이 대화 EDITH 업무 연결 보고 · 현재 turn 확인'
+}
+
 export async function apply(ctx, config) {
   const lifetime = new AbortController()
   const {api, base, tokenRef} = createApi(ctx, config, lifetime.signal)
@@ -191,6 +220,8 @@ export async function apply(ctx, config) {
         SCANNING: '스캔 중', CONNECTING: '연결 중', RETRY_WAIT: '재연결 대기', CLOSING: '연결 해제 중'}[state.link] ?? '상태 알 수 없음'
       return toast(`OpenRayneo 온라인 · 안경 ${link} · ${state.conversationRunning ? '음성 실행 중' : '음성 대기'}`)
     }, 10_000))
+    scoped.dshGo.on('session-work', action('EDITH 업무 확인', async (scope, signal) =>
+      toast(await currentRelayWork(scope, api, signal)), 10_000))
     scoped.dshGo.on('send-glasses', action('안경으로 보내기', async (scope, signal) => {
       const text = typeof scope.message === 'string' ? scope.message : ''
       if (!text.trim()) return toast('보낼 답변 본문이 없습니다')
