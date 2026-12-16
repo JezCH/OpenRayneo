@@ -6,7 +6,7 @@ import { createHintPreview } from './hint-preview.js'
 import { selectHintRoute, modelRouteMetadata } from './ambient-model.js'
 import { ApiError } from './api.js'
 import {nativeScope, nativeSession} from './native-sessions.js'
-import { abortable, awaitTurnOrAbort, drainAgentAfterFailure } from './harness-liveness.js'
+import { abortable, awaitTurnOrAbort, drainAgentAfterFailure, waitForCancellationCleanup, createScopeReservations } from './harness-liveness.js'
 import modePrompts from './voice-modes.json' with {type: 'json'}
 
 const MAX_ACTIVE = 2
@@ -20,16 +20,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
   const active = new Map()
   const seen = new Set()
   const results = new Map()
-  const queues = new Map()
-  function reserve(key) {
-    const previous = queues.get(key) ?? Promise.resolve()
-    const ready = previous.catch(() => {})
-    const slot = Promise.withResolvers()
-    const tail = ready.then(() => slot.promise)
-    queues.set(key, tail)
-    tail.finally(() => { if (queues.get(key) === tail) queues.delete(key) })
-    return {ready, release: slot.resolve}
-  }
+  const reserve = createScopeReservations()
   ctx.on('agent/inbox/claimed', ({agent, message, turn}) => {
     const result = results.get(agent.id)
     if (!result) return
@@ -86,6 +77,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       if (!sessionId || cancellationSent || !result) return
       cancellationSent = true
       const cancelOwnedTurn = () => {
+        if (results.get(sessionId) !== result) return
         if (result.ownedTurn != null && result.activeTurn === result.ownedTurn && !result.reason) {
           if (result.sharedTurns.has(result.ownedTurn)) {
             ctx.logger?.warn?.('로컬 요청의 회신이 취소되었습니다. DSH 같은 라운드에 수동 입력이 있어 공유 실행은 유지합니다')
@@ -183,7 +175,7 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       const scope = nativeScope(ctx, config, request)
       if (scope) {
         reservation = reserve(scope.key)
-        await abortable(reservation.ready, signal)
+        await reservation.wait(signal)
         sessionId = await nativeSession(ctx, opening, scope, signal)
       } else sessionId = (await ctx.sessionController.create(config.agentPreset ? {agentPreset: config.agentPreset} : {})).sessionId
       signal.throwIfAborted()
@@ -253,9 +245,15 @@ export function startHarness(ctx, config, api, lifetime, opening) {
       monitorController.abort()
       await watching
       signal.removeEventListener('abort', cancel)
-      await cancelWork
+      const cleanupSettled = await waitForCancellationCleanup(cancelWork)
       if (results.get(sessionId) === result) results.delete(sessionId)
-      reservation?.release()
+      if (cleanupSettled) reservation?.release()
+      else {
+        ctx.logger?.warn?.('DSH 취소 회신 대기시간을 초과했습니다. 같은 대화의 다음 업무는 기존 취소 처리 후 진행됩니다')
+        // Reject waiting and new same-scope requests until the old SDK operation settles.
+        reservation?.quarantine()
+        cancelWork.then(() => reservation?.release(), () => reservation?.release())
+      }
     }
   }
 
