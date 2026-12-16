@@ -76,6 +76,82 @@ internal object RemoteMcpTurn {
         return Decision.Call(Proposal(name, JSONObject(arguments.toString())))
     }
 
+    private data class SourceRow(val title: String, val url: String, val excerpt: String)
+
+    private fun singleLine(raw: String, limit: Int): String {
+        val clean = raw.map { c ->
+            if (c.isWhitespace() || c.isISOControl() || Character.getType(c) == Character.FORMAT.toInt()) ' ' else c
+        }.joinToString("").trim().replace(Regex(" +"), " ")
+        if (clean.length <= limit) return clean
+        val cut = clean.take(limit - 1)
+        return (if (cut.lastOrNull()?.isHighSurrogate() == true) cut.dropLast(1) else cut) + "…"
+    }
+
+    private fun sourceRow(title: Any?, rawUrl: Any?, excerpt: Any?): SourceRow? {
+        val url = rawUrl as? String ?: return null
+        if (url.length !in 1..220 || url.any {
+                it.isWhitespace() || it.isISOControl() || Character.getType(it) == Character.FORMAT.toInt()
+            }) return null
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return null
+        if ((!uri.scheme.equals("https", true) && !uri.scheme.equals("http", true)) ||
+            uri.host.isNullOrBlank() || uri.rawUserInfo != null) return null
+        // Do not promote credential-bearing query/fragment strings into new displayed links.
+        if (uri.rawQuery != null || uri.rawFragment != null) return null
+        return SourceRow(singleLine(title as? String ?: "", 70).ifBlank { uri.host },
+            url, singleLine(excerpt as? String ?: "", 120))
+    }
+
+    /** Local display only. Server-provided references are not validated citations.
+     * No resource read, link opening, tool call, or additional inference is permitted here. */
+    private fun sourcePreview(response: JSONObject, rawText: String): String? {
+        val rows = linkedMapOf<String, SourceRow>()
+        fun add(row: SourceRow?) {
+            if (row != null && rows.size < 3) rows.putIfAbsent(row.url, row)
+        }
+        val structured = response.optJSONObject("structuredContent")?.optJSONArray("results")
+        for (i in 0 until (structured?.length() ?: 0)) {
+            val item = structured?.optJSONObject(i) ?: continue
+            add(sourceRow(item.opt("title"), item.opt("url"), item.opt("content") ?: item.opt("raw_content")))
+            if (rows.size == 3) break
+        }
+        // The older protocol also permits typed resource links alongside text.
+        val content = response.optJSONArray("content")
+        for (i in 0 until (content?.length() ?: 0)) {
+            val item = content?.optJSONObject(i) ?: continue
+            if (item.opt("type") != "resource_link") continue
+            add(sourceRow(item.opt("title") ?: item.opt("name"), item.opt("uri"), item.opt("description")))
+            if (rows.size == 3) break
+        }
+        // Tavily's published text formatter uses these labels, rather than structuredContent.
+        // They are only presentation hints from untrusted text, never proof of provenance.
+        val marker = "Detailed Results:"
+        val at = rawText.indexOf(marker)
+        val formatted = at == 0 || (at > 0 && rawText.startsWith("Answer: ") && rawText[at - 1] == '\n')
+        if (rows.isEmpty()) {
+            if (formatted) {
+                val pattern = Regex("(?m)^Title: ([^\\r\\n]*)\\r?\\n(?:ID: [^\\r\\n]*\\r?\\n)?URL: ([^\\r\\n]*)\\r?\\nContent: ([^\\r\\n]*)")
+                for (match in pattern.findAll(rawText.substring(at + marker.length))) {
+                    add(sourceRow(match.groupValues[1], match.groupValues[2], match.groupValues[3]))
+                    if (rows.size == 3) break
+                }
+            }
+        }
+        if (rows.isEmpty()) return null
+        val out = StringBuilder("서버 제공 자료 · 내용 및 출처 검증 전")
+        // Preserve the leading response when reference links supplement an ordinary answer.
+        val reported = response.optJSONObject("structuredContent")?.opt("answer") as? String
+        val summary = singleLine(reported ?: if (formatted) rawText.substring(0, at).removePrefix("Answer: ")
+            else rawText, 200)
+        if (summary.isNotBlank()) out.append("\n서버 응답 일부: ").append(summary)
+        for ((index, row) in rows.values.withIndex()) {
+            val block = "\n" + (index + 1) + ". " + row.title + "\n" + row.url +
+                if (row.excerpt.isEmpty()) "" else "\n" + row.excerpt
+            if (out.length + block.length > 1000) break
+            out.append(block)
+        }
+        return out.toString()
+    }
+
     /** Never send untrusted server responses back into the inference loop. A returned
      * value is a server report, not verification of the effect; the full response is
      * available in the reviewed phone workspace while the live task remains. */
@@ -91,12 +167,17 @@ internal object RemoteMcpTurn {
             return "$label · HTTP $status · 실제 효과 미확인\n응답: 휴대폰 외부 도구 화면"
         }
         val server = value.optInt("server_number", 0).takeIf { it in 1..4 }?.let { "서버 $it · " }.orEmpty()
-        val headline = server + if (value.optBoolean("remoteToolError"))
+        val failed = value.optBoolean("remoteToolError") || response.optBoolean("isError")
+        val headline = server + if (failed)
             "외부 MCP 오류 응답 · 실제 효과 미확인" else "외부 MCP 응답 수신 · 실제 효과 미확인"
         val items = response.optJSONArray("content")
-        val text = (0 until (items?.length() ?: 0)).mapNotNull { i ->
+        val rawText = (0 until (items?.length() ?: 0)).mapNotNull { i ->
             items?.optJSONObject(i)?.takeIf { it.optString("type") == "text" }?.opt("text") as? String
-        }.joinToString("\n").map { if (it.isISOControl() && it != '\n') ' ' else it }.joinToString("").trim()
+        }.joinToString("\n").trim()
+        if (!failed) sourcePreview(response, rawText)?.let {
+            return headline + "\n" + it + "\n전체 응답: 휴대폰 외부 MCP 도구 화면"
+        }
+        val text = rawText.map { if (it.isISOControl() && it != '\n') ' ' else it }.joinToString("").trim()
         val excerpt = text.take(1000).let { if (it.lastOrNull()?.isHighSurrogate() == true) it.dropLast(1) else it }
         return headline + (if (excerpt.isBlank()) "" else "\n" + excerpt) +
             if (text.length > excerpt.length || response.has("structuredContent") || excerpt.isBlank()) "\n전체 응답: 휴대폰 외부 MCP 도구 화면" else ""
