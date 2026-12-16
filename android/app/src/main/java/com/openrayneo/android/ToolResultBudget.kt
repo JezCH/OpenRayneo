@@ -76,6 +76,7 @@ internal object ToolResultBudget {
     private class Plan(private val counts: List<Int>) {
         private var index = 0
         fun next(fallback: Int): Int = counts.getOrElse(index++) { fallback }
+        fun skip(count: Int) { index += count }
     }
 
     fun fit(value: JSONObject, budget: Int?, measure: (JSONObject) -> Int): Fitted {
@@ -94,29 +95,41 @@ internal object ToolResultBudget {
         // returned 240 records and 3 hits keeps the hits. Its head is never dropped while the
         // text inside it can still be shortened instead - one long record is worth more kept
         // whole than every record kept with no text at all.
-        fun trimLists(minKeep: Int) {
+        fun trimLists(minKeep: Int, cap: Int? = null, allText: Boolean = false) {
+            fun fitsCounts(counts: List<Int>) = fits(built(counts, cap, allText).result)
             for (index in lists.indices.sortedByDescending { lists[it].array.length() }) {
-                if (fits(built().result)) return
+                if (fitsCounts(kept)) return
                 val low = minKeep.coerceAtMost(kept[index])
                 var high = kept[index]
                 if (low >= high) continue
-                if (!fits(built(counts = kept.toMutableList().also { it[index] = low }).result)) continue
+                if (!fitsCounts(kept.toMutableList().also { it[index] = low })) {
+                    // Several large arrays may have to shrink together. Preserve this
+                    // reduction so the next array is measured against the smaller result.
+                    kept[index] = low
+                    continue
+                }
                 var current = low
                 while (current < high) {
                     val middle = (current + high + 1) / 2
                     val trial = kept.toMutableList().also { it[index] = middle }
-                    if (fits(built(counts = trial).result)) current = middle else high = middle - 1
+                    if (fitsCounts(trial)) current = middle else high = middle - 1
                 }
                 kept[index] = current
             }
         }
 
+        val fullCounts = kept.toList()
         trimLists(1)
-        // Then the text itself: the longest cap that still fits keeps the most words. A text at
-        // the top level of the result is only given up when every nested text already was.
+        // If reducing lists without shortening text cannot fit, prefer retaining all
+        // entries with abbreviated text when possible. A failed reduction is provisional,
+        // not permission to drop otherwise affordable results.
         var cap: Int? = null
         var allText = false
         if (!fits(built().result)) {
+            if (fits(built(fullCounts, cap = 0).result) ||
+                fits(built(fullCounts, cap = 0, allText = true).result)) {
+                fullCounts.forEachIndexed { index, count -> kept[index] = count }
+            }
             val counts = kept.toList()
             if (fits(built(counts, cap = 0).result)) {
                 cap = capAt(counts, allText = false)
@@ -126,7 +139,16 @@ internal object ToolResultBudget {
             }
         }
         // Only when even an empty text cannot fit does a list give up its head as well.
-        if (!fits(built(kept.toList(), cap, allText).result)) trimLists(0)
+        if (!fits(built(kept.toList(), cap, allText).result)) {
+            // Even the shortest text could not fit with every list head retained.
+            // Measure further list reductions with that same shortest-text candidate.
+            allText = true
+            cap = 0
+            trimLists(0, cap, allText)
+            if (fits(built(kept.toList(), cap, allText).result)) {
+                cap = capAt(kept.toList(), allText)
+            }
+        }
         val last = built(kept.toList(), cap, allText)
         return Fitted(last.result, last.arrays, last.abbreviated, overflow = !fits(last.result))
     }
@@ -172,10 +194,15 @@ internal object ToolResultBudget {
                 is JSONArray -> {
                     val total = value.length()
                     val keep = plan.next(total)
-                    while (value.length() > keep) value.remove(value.length() - 1)
                     if (keep < total) trims += ArrayTrim(path, keep, total)
-                    for (index in 0 until value.length())
-                        (value.opt(index) as? JSONObject)?.let { trim(it, plan, path + "[]", trims) }
+                    // Consume plan entries for omitted subtrees too. Otherwise the next
+                    // sibling list receives the removed child's entry count.
+                    for (index in 0 until total) {
+                        val child = value.opt(index) as? JSONObject ?: continue
+                        if (index < keep) trim(child, plan, path + "[" + index + "]", trims)
+                        else plan.skip(listsOf(child).size)
+                    }
+                    while (value.length() > keep) value.remove(value.length() - 1)
                 }
                 is JSONObject -> trim(value, plan, path, trims)
             }
