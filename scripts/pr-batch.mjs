@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 function fail(message){throw new Error(message)}
 
 function candidatePin(body){
-  const lines=(body??"").split(/\r?\n/).filter(line=>line.startsWith("Candidate:"));
+  const lines=(body??"").split(/\r?\n/).map(line=>line.trim()).filter(line=>line.startsWith("Candidate:"));
   if(lines.length!==1)return null;
   const match=/^Candidate: ([a-f0-9]{40})$/.exec(lines[0]);
   return match?match[1]:null;
@@ -22,7 +22,11 @@ function assertFrozenCandidate(p){
 function normalize(p){
   if(!Number.isSafeInteger(p.number)||p.number<1||!["open","closed"].includes(p.state)||!/^([a-f0-9]{40}|[a-f0-9]{64})$/.test(p.head?.sha??"")||typeof p.base?.ref!=="string")fail("Incomplete PR record: "+p.number);
   if(p.state==="open"&&p.merged_at)fail("Inconsistent PR state: "+p.number);
-  return {number:p.number,state:p.state,draft:!!p.draft,mergedAt:p.merged_at??null,head:p.head.sha,headRef:p.head.ref,base:p.base.ref,title:p.title??"",batch:(p.body??"").includes("<!-- wearable-pr-batch:v1 -->"),frozenHead:candidatePin(p.body)};
+  // batch/* is the reserved integration namespace. A hand-written PR may omit
+  // the HTML marker; it must still block a second candidate and require a pin.
+  const batch=(p.body??"").includes("<!-- wearable-pr-batch:v1 -->")||
+    (p.base.ref==="main"&&typeof p.head.ref==="string"&&p.head.ref.startsWith("batch/"));
+  return {number:p.number,state:p.state,draft:!!p.draft,mergedAt:p.merged_at??null,head:p.head.sha,headRef:p.head.ref,base:p.base.ref,title:p.title??"",batch,frozenHead:candidatePin(p.body)};
 }
 
 function normalizePages(pages){
