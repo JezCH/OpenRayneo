@@ -23,9 +23,15 @@ internal object FocusPolicy {
     }
     /** For separately authorized one-shot UI sessions, never ambient records. */
     fun parseExplicit(text: String): Command? {
-        val clean = KoreanLanguage.normalize(text).trim().trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
+        val normalized = KoreanLanguage.normalize(text).trim()
+        val clean = normalized.trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
         val body = when { clean.startsWith("안경") -> clean.removePrefix("안경"); clean.startsWith("레이네오") -> clean.removePrefix("레이네오"); else -> return null }
-        return commands[body]
+        val command = commands[body] ?: return null
+        // Match the explicit media-command boundary: ambiguous questions may
+        // read current state, but must not change focus or notification delivery.
+        if (normalized.any { it == '?' || it == '？' } &&
+            command != Command.FOCUS_READ && command != Command.NOTIFICATIONS_READ) return null
+        return command
     }
     class State {
         var focused = false; private set
