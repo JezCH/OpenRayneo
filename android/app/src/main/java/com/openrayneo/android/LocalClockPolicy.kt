@@ -17,7 +17,7 @@ internal object LocalClockPolicy {
         name == name.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
     private const val numeral = KoreanCommandNumbers.TOKEN
     private val duration = "(?:($numeral)시간)?(?:($numeral)분)?(?:($numeral)초)?"
-    private val before = Regex("^타이머(?:를)?${duration}(?:로)?(?:시작해줘|설정해줘|맞춰줘)$")
+    private val before = Regex("^타이머(?:를)?${duration}(?:으?로)?(?:시작해줘|설정해줘|맞춰줘)$")
     private val after = Regex("^${duration}타이머(?:를)?(?:시작해줘|설정해줘|맞춰줘)$")
     private val commands = mapOf(
         "타이머남은시간알려줘" to Kind.TIMER_READ, "타이머남은시간얼마야" to Kind.TIMER_READ,
