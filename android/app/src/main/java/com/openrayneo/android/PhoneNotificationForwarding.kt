@@ -31,14 +31,11 @@ internal object PhoneNotificationForwarding {
 
     data class Preview(val title: String, val body: String)
     var deliver: ((Preview) -> Boolean)? = null
-    private val recent = linkedMapOf<String, Pair<Int, Long>>()
-    private var lastSent: Long? = null
-    private const val MIN_INTERVAL = 3_000L
-    private const val REPEAT_WINDOW = 60_000L
+    private val deliveryGate = NotificationDeliveryGate()
     private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|verification|passcode|password|one.time|\\botp\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
-    fun reset() { recent.clear(); lastSent = null }
-    fun removed(key: String) { recent.remove(key) }
+    fun reset() = deliveryGate.reset()
+    fun removed(key: String) = deliveryGate.removed(key)
     fun onPosted(context: Context, item: StatusBarNotification) {
         val sink = deliver ?: return
         val pkg = item.packageName
@@ -53,8 +50,7 @@ internal object PhoneNotificationForwarding {
             context.getSystemService(PowerManager::class.java).isInteractive
         if (!unlocked && !lockedMetadata(context)) return
         val now = SystemClock.elapsedRealtime()
-        val previousSend = lastSent
-        if (previousSend != null && now - previousSend < MIN_INTERVAL) return
+        if (!deliveryGate.canAttempt(now)) return
         val appName = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
         val message = if (unlocked && pkg in previews(context) && notification.category != Notification.CATEGORY_CALL) {
             val extras = notification.extras
@@ -63,14 +59,10 @@ internal object PhoneNotificationForwarding {
             if (sensitive.containsMatchIn(title + " " + body)) "새 알림"
             else listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "새 알림" }
         } else "새 알림"
-        val fingerprint = if (message == "새 알림") item.postTime.hashCode() else message.hashCode()
-        val prior = recent[item.key]
-        if (prior != null && prior.first == fingerprint && now - prior.second < REPEAT_WINDOW) return
-        // Bound metadata and payload; do not retain notification text, even on failure.
-        val sent = sink(Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100)))
-        if (!sent) return
-        lastSent = now
-        recent[item.key] = fingerprint to now
-        while (recent.size > 64) recent.remove(recent.keys.first())
+        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100))
+        // Only digest text already permitted for display, never hidden extras.
+        val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
+            item.postTime, NotificationDeliveryGate.digest(preview.body))
+        deliveryGate.deliverIfNew(event, now) { sink(preview) }
     }
 }
