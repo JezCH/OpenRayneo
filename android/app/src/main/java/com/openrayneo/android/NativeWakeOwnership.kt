@@ -150,6 +150,14 @@ internal class NativeWakeOwnership(
         return id
     }
 
+    /** Only a local page close or record drain may use the generic resume
+     * path. In-flight record opening and dedicated handoff continuations
+     * own their own completion; a stopped callback must not replay them. */
+    @Synchronized fun deferredForLocalDrain(now: Long): String? {
+        if (reason != "page-in-use" && reason != "record-saving") return null
+        return deferred(now)
+    }
+
     /** Why that wake is waiting, so the flow that owns the blocker can be the one to resume it. */
     @Synchronized fun deferredReason(now: Long): String? {
         if (phase != Phase.DEFERRED || now >= deadline) return null
