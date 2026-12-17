@@ -8,6 +8,9 @@ import android.content.pm.PackageManager
 import android.location.Location
 import android.location.LocationManager
 import android.location.LocationRequest
+import android.os.Handler
+import android.os.Looper
+import android.os.PowerManager
 import android.os.SystemClock
 import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
@@ -135,12 +138,83 @@ internal object OfflineRouteLocation {
         val closed = AtomicBoolean(false)
         val registered = mutableListOf<android.location.LocationListener>()
         val registeredProviders = mutableListOf<String>()
+        // The location FGS grants ongoing access, but does not keep our own
+        // matcher, raster worker and Bluetooth guidance pump awake between
+        // callbacks. Keep a bounded lease only for this user-requested route.
+        // Never turn on the display or override the system location policy.
+        val power = context.getSystemService(PowerManager::class.java)
+        val healthHandler = Handler(Looper.getMainLooper())
+        val lease = runCatching {
+            power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EDITH:Navigation")
+                ?.apply { setReferenceCounted(false) }
+        }.getOrElse {
+            diagnostic("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
+            null
+        }
+        val leaseGuard = Any()
+        var lastCallbackAt = -1L
+        var lastAcceptedAt = -1L
+        var rawCount = 0
+        var rejectedCount = 0
+        var lastHealth: String? = null
+        var previousElapsed = SystemClock.elapsedRealtime()
+        var previousUptime = SystemClock.uptimeMillis()
+        fun renewLease() {
+            synchronized(leaseGuard) {
+                if (!closed.get() && lease != null) {
+                    runCatching { lease.acquire(60_000L) }.onFailure {
+                        diagnostic("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
+        val healthTick = object : Runnable {
+            override fun run() {
+                if (closed.get()) return
+                renewLease()
+                val now = SystemClock.elapsedRealtime()
+                val uptime = SystemClock.uptimeMillis()
+                val suspendedMs = (now - previousElapsed - (uptime - previousUptime)).coerceAtLeast(0L)
+                val callbackAge = if (lastCallbackAt < 0) -1L else now - lastCallbackAt
+                val fixAge = if (lastAcceptedAt < 0) -1L else now - lastAcceptedAt
+                val status = when {
+                    !precise(context) || !manager.isLocationEnabled -> "permission-or-disabled"
+                    callbackAge < 0 || callbackAge >= 15_000L -> "no-callback"
+                    fixAge < 0 || fixAge >= NativePhoneGuidance.VALID_FOR_MS -> "no-fresh-fix"
+                    else -> "healthy"
+                }
+                val policy = "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} " +
+                    "locationMode=${power?.locationPowerSaveMode} idle=${power?.isDeviceIdleMode} " +
+                    "wakeHeld=${lease?.isHeld == true}"
+                val key = "$status $policy"
+                if (lastHealth != key || status != "healthy" || suspendedMs >= 1_000L) {
+                    diagnostic("gps-watch-health $key callbackAgeMs=$callbackAge fixAgeMs=$fixAge " +
+                        "callbacks=$rawCount rejected=$rejectedCount suspendedMs=$suspendedMs")
+                }
+                lastHealth = key
+                previousElapsed = now
+                previousUptime = uptime
+                rawCount = 0
+                rejectedCount = 0
+                if (!closed.get()) healthHandler.postDelayed(this, 15_000L)
+            }
+        }
+        fun releaseWatchResources() {
+            healthHandler.removeCallbacks(healthTick)
+            synchronized(leaseGuard) {
+                runCatching { if (lease?.isHeld == true) lease.release() }
+            }
+            registered.forEach { runCatching { manager.removeUpdates(it) } }
+        }
         try {
             providers.forEach { provider ->
                 val listener = object : android.location.LocationListener {
                     override fun onLocationChanged(location: Location) {
                         if (closed.get()) return
+                        lastCallbackAt = SystemClock.elapsedRealtime()
+                        rawCount++
                         if (!precise(context) || !enabled(manager, provider)) {
+                            rejectedCount++
                             if (stream.invalidate(provider)) {
                                 diagnostic("gps-source-invalid provider=$provider reason=permission-or-disabled")
                                 receive(null, false)
@@ -151,6 +225,7 @@ internal object OfflineRouteLocation {
                         val stamp = location.elapsedRealtimeNanos / 1_000_000L
                         val reason = rejection(location, now)
                         if (reason != null) {
+                            rejectedCount++
                             if (stream.invalidate(provider, stamp)) {
                                 diagnostic("gps-source-invalid provider=$provider reason=$reason")
                                 receive(null, false)
@@ -159,8 +234,12 @@ internal object OfflineRouteLocation {
                         }
                         when (stream.accept(provider, stamp, now, location.accuracy.toDouble())) {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                            RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
+                            RouteLocationPolicy.Stream.Decision.ACCEPT -> {
+                                lastAcceptedAt = stamp
+                                receive(toFix(location), false)
+                            }
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                lastAcceptedAt = stamp
                                 diagnostic("gps-source-switch provider=$provider")
                                 receive(toFix(location), true) // Reset terminal/anchor evidence atomically.
                             }
@@ -182,6 +261,9 @@ internal object OfflineRouteLocation {
                 }
             }
             check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
+            diagnostic("gps-watch-registered providers=" + registeredProviders.joinToString(","))
+            renewLease()
+            healthHandler.postDelayed(healthTick, 15_000L)
             // Route calculation just acquired a real location, but a new
             // listener may wait several seconds for its first callback.
             // Seed from the newest still-valid framework observation once;
@@ -201,8 +283,12 @@ internal object OfflineRouteLocation {
                             rejection(location, now) == null) {
                             when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now, location.accuracy.toDouble())) {
                                 RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                                RouteLocationPolicy.Stream.Decision.ACCEPT -> receive(toFix(location), false)
+                                RouteLocationPolicy.Stream.Decision.ACCEPT -> {
+                                    lastAcceptedAt = location.elapsedRealtimeNanos / 1_000_000L
+                                    receive(toFix(location), false)
+                                }
                                 RouteLocationPolicy.Stream.Decision.SWITCH -> {
+                                    lastAcceptedAt = location.elapsedRealtimeNanos / 1_000_000L
                                     diagnostic("gps-source-switch provider=$provider")
                                     receive(toFix(location), true)
                                 }
@@ -213,12 +299,11 @@ internal object OfflineRouteLocation {
             }
         } catch (error: Exception) {
             closed.set(true)
-            registered.forEach { runCatching { manager.removeUpdates(it) } }
+            releaseWatchResources()
             throw error
         }
         return AutoCloseable {
-            if (closed.compareAndSet(false, true))
-                registered.forEach { runCatching { manager.removeUpdates(it) } }
+            if (closed.compareAndSet(false, true)) releaseWatchResources()
         }
     }
 
