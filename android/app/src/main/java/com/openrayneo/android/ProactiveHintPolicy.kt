@@ -39,21 +39,22 @@ internal object ProactiveHintPolicy {
             val normalized = java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFC)
                 .trim().lowercase(java.util.Locale.ROOT).replace('？', '?').trimEnd('.', '!', '。', '！')
                 .trim().replace(Regex("\\s+"), " ")
-            if (normalized.isBlank() || normalized in fillers || hesitationOnly(normalized)) return false
-            seen.entries.removeAll { now - it.value !in 0L until DUPLICATE_MS }
+            // Track observed IDs even when their text is filtered below.
             // A regrouped replay can contain the same committed segment IDs.
             // Only new observations can reopen a non-adjacent repeated utterance.
             val observation = segmentIds.takeIf { it.isNotEmpty() && it.all(String::isNotBlank) }
                 ?.distinct()
             seenSegments.entries.removeAll { now - it.value !in 0L until MAX_AGE_MS }
-            if (observation == null) {
-                if (normalized in seen) return false
-            } else {
+            if (observation != null) {
                 if (observation.all { it in seenSegments }) return false
                 observation.forEach { if (it !in seenSegments) seenSegments[it] = now }
                 while (seenSegments.size > 256) seenSegments.remove(seenSegments.keys.first())
-                if (normalized == lastAdmitted && normalized in seen) return false
             }
+            if (normalized.isBlank() || normalized in fillers || hesitationOnly(normalized)) return false
+            seen.entries.removeAll { now - it.value !in 0L until DUPLICATE_MS }
+            if (observation == null) {
+                if (normalized in seen) return false
+            } else if (normalized == lastAdmitted && normalized in seen) return false
             lastAdmitted = normalized
             seen[normalized] = now
             while (seen.size > 64) seen.remove(seen.keys.first())
