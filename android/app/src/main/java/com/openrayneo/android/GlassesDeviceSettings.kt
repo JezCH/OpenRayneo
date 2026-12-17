@@ -432,7 +432,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
     private fun readWakeupValues(): WakeupValues? = wakeupValues(
         readLauncherSnapshot(4, "request_general_settings", "generalSettings",
-            prefer = { wakeupValues(it) != null }))
+            requirePreferred = true, prefer = { wakeupValues(it) != null }))
     fun headup(enabled: Boolean) = updateWakeup(enabled, null, null)
     fun wakeup(enabled: Boolean, angle: Int, crown: Int) {
         require(angle in 0..90 && crown >= 0)
@@ -474,7 +474,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             return active to direction
         }
         fun readValues() = values(readLauncherSnapshot(4, "request_general_settings", "generalSettings",
-            prefer = { values(it) != null }))
+            requirePreferred = true, prefer = { values(it) != null }))
         perform {
             val target = enabled to mode
             val before = readValues() ?: error("머리 제스처 설정 전체 조회 실패 · 변경하지 않았습니다.")
@@ -524,8 +524,15 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
      * Require a fresh reported value; never treat an ACK or cached merged value as success. */
     fun assistantEnabled(enabled: Boolean) {
         check(state.loaded)
+        // The explicit switch is settled only by a correlated reply carrying
+        // its actual flag. A nonempty partial settings response is not enough.
+        fun readEnabled(): Boolean? =
+            readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                requirePreferred = true,
+                prefer = { it.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled") != null })
+                ?.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled")
         perform {
-            val before = readSettingsForVoice()?.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled")
+            val before = readEnabled()
                 ?: error("안경이 AI 활성화 상태를 보고하지 않았습니다. 변경하지 않았습니다.")
             if (before == enabled) return@perform "안경 AI가 이미 " + if (enabled) "켜져 있습니다." else "꺼져 있습니다."
             try {
@@ -534,7 +541,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                     type == 17 && body.optString("cmd") in setOf("set_ai_state", "sync_ai_settings")
                 }
             } catch (_: IllegalStateException) { /* A fresh full read is the confirmation. */ }
-            val actual = readSettingsForVoice()?.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled")
+            val actual = readEnabled()
             when (actual) {
                 enabled -> "안경 AI 활성화 설정 재조회 일치 · 실제 호출은 별도 확인하세요."
                 null -> "안경 AI 변경 후 새 상태를 확인하지 못했습니다."
