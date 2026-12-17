@@ -141,4 +141,33 @@ class NavigationHudFailureTest {
         assertTrue(failed.state.navigation.enabled)
         assertFalse(failed.effects.contains(GlassesEffect.StopFollowing))
     }
+
+    @Test fun linkLossDuringNavigationAnswerOverlayResumesNavigationWithoutReopeningStaleAnswer() {
+        val state = overlay()
+        val lost = GlassesCoordinator.reduce(state, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayIntent.Navigation, lost.state.intent)
+        assertEquals(DisplayOwnership.APP, lost.state.ownership)
+        assertNull(lost.state.session)
+        assertTrue(lost.state.navigation.enabled)
+        assertFalse(lost.effects.any { it is GlassesEffect.StartPage })
+        val reconnected = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Navigation, reconnected.state.intent)
+        assertEquals(PageMode.NAVIGATION, reconnected.state.session?.mode)
+        assertEquals("current direction", reconnected.state.session?.content?.text)
+        assertTrue(reconnected.effects.any { it is GlassesEffect.StartPage })
+    }
+
+    @Test fun linkLossDuringUnrelatedAnswerOverlayDoesNotResumeNavigation() {
+        val base = GlassesCoordinator.reduce(
+            GlassesState(link = LinkState(LinkPhase.FULL)),
+            GlassesEvent.RevealAnswer(content)).state
+        assertEquals(DisplayIntent.Answer(ref, ReturnTarget.IDLE), base.intent)
+        val lost = GlassesCoordinator.reduce(base, GlassesEvent.LinkChanged(LinkState(LinkPhase.CONNECTING)))
+        assertEquals(DisplayIntent.Idle, lost.state.intent)
+        assertFalse(lost.state.navigation.enabled)
+        val reconnected = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
+        assertEquals(DisplayIntent.Idle, reconnected.state.intent)
+        assertNull(reconnected.state.session)
+        assertFalse(reconnected.effects.any { it is GlassesEffect.StartPage })
+    }
 }
