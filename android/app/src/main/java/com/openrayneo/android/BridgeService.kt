@@ -1481,6 +1481,10 @@ internal class BridgeService : Service() {
         if (message.type !in setOf(2, 3, 4) &&
             (probe.live == null || message.type !in setOf(0x32, 0x36, 0x37, 0x38, 0x39))) return false
         if (probe.closing) {
+            if (probe.session.observeClosingStartupMode(message)) {
+                diagnosticEvent("navigation-start-wire", "closing: correlated default-mode startup response type=${message.type}")
+                return true
+            }
             val reason = probe.session.peerEndReason(message)
             if (reason != null) {
                 val replacement = probe.reroute
@@ -1855,6 +1859,11 @@ internal class BridgeService : Service() {
         }
         // A late END is evidence only for the exact retired 0x20 session, on the same link.
         val closeTicket = nativeCloseTicket
+        if (closeTicket != null && closeTicket.epoch == linkEpoch && state.nativeNavigationClosePending &&
+            !closeTicket.peerEnded && closeTicket.session.observeClosingStartupMode(message)) {
+            diagnosticEvent("navigation-start-wire", "retired: correlated default-mode startup response type=${message.type}")
+            return
+        }
         if (closeTicket != null && closeTicket.epoch == linkEpoch && state.nativeNavigationClosePending &&
             closeTicket.session.peerEndReason(message) != null) {
             closeTicket.peerEnded = true
@@ -2696,7 +2705,7 @@ internal class BridgeService : Service() {
             if (reconnectCapture.pending) tryResumeAlwaysOn()
             if (voiceAlwaysOnStart.expire(SystemClock.elapsedRealtime())) { onLog("종일 기록 음성 시작 요청 만료"); updateNotification() }
             pollLocalClock()
-            translator.captionClearSeconds = CaptionIdleClear.seconds(settings.read().optInt(CaptionIdleClear.KEY, 0))
+            if (::display.isInitialized) display.captionTimeout.desired = CaptionDisplayTimeout.seconds(settings.read().optInt(CaptionDisplayTimeout.KEY, 0))
             translator.poll(SystemClock.elapsedRealtime())
             if ((ambientWakeRequest != null || ambientWake.awaitingQuestion) && (!ambientWakeCurrent() || !settings.read().optBoolean("ambientWakeEnabled"))) resetAmbientWake()
             else if (ambientWake.expire(System.currentTimeMillis(), settings.read().optString("wakeFollowSeconds").toIntOrNull() ?: 12)) {

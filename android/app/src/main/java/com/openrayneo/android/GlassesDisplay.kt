@@ -100,6 +100,8 @@ internal class GlassesDisplay(
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
     private var nativePresentation = NativeCaptionPresentation()
+    /** Stock Auto-clear: device-owned display timer, see [CaptionDisplayTimeout]. */
+    val captionTimeout = CaptionDisplayTimeout()
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     // Main-owner flag: after dropping one obsolete partial, the next selected
@@ -133,18 +135,24 @@ internal class GlassesDisplay(
                 if (result.isFailure) { fail("안경 시작 응답 전송 실패"); return@send }
                 audioAccepted = true; accepted = true
                 report("안경 시작 응답 전송 · 실제 음성/표시 확인 대기")
+                // A matching pause may overtake the write completion. Do not
+                // start the decoder or display while that pause remains active.
+                if (nativePaused) {
+                    signal(next.id, PageSignal.NativePaused)
+                    return@send
+                }
                 signal(next.id, PageSignal.AudioAwaitingPeer(2))
-                if (generation != ownerGeneration) return@send
+                if (generation != ownerGeneration || nativePaused) return@send
                 // StartAudio has initialized the current decoder on the
                 // coordinator before delivering any early, matching packets.
-                while (generation == ownerGeneration && earlyAudio.isNotEmpty()) {
+                while (generation == ownerGeneration && !nativePaused && earlyAudio.isNotEmpty()) {
                     val audio = earlyAudio.removeFirst()
                     earlyAudioBytes -= audio.packet.size
                     deliverAudio(next.id, audio.packet, audio.sequence, audio.source)
                 }
-                if (generation != ownerGeneration) return@send
+                if (generation != ownerGeneration || nativePaused) return@send
                 signal(next.id, PageSignal.Settling)
-                if (generation == ownerGeneration) schedule(settle, 500)
+                if (generation == ownerGeneration && !nativePaused) schedule(settle, 500)
             }
             return
         }
@@ -252,6 +260,18 @@ internal class GlassesDisplay(
             // Limit the new behavior to already accepted device-originated
             // caption/hint pages; the phone-originated display path is unchanged.
             if (active.nativeSubtitle != null || active.nativeHint != null) {
+                // While our reply is outstanding, the exact SID can already
+                // report pause/resume. Latch it locally without admitting
+                // audio or publishing an accepted page before write success.
+                if (awaitingNativeReply && reason in setOf(8, 9, 12, 13)) {
+                    val paused = reason == 8 || reason == 12
+                    if (paused && !nativePaused) {
+                        earlyAudio.clear()
+                        earlyAudioBytes = 0
+                    }
+                    nativePaused = paused
+                    return
+                }
                 when (reason) {
                     8, 12 -> if (accepted) {
                         if (!nativePaused) {
@@ -268,6 +288,7 @@ internal class GlassesDisplay(
                                 pending.clear()
                                 lastWritten = null
                                 nativePresentation.pause()
+                                captionTimeout.reset()
                             } else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
@@ -318,7 +339,11 @@ internal class GlassesDisplay(
                 mediaPeerEndReason = mediaPeerInterruption))
             return
         }
-        if (accepted) return
+        // A device-originated page is admitted by our own START_REPLY write,
+        // not by a second inbound type 2. Keep its bounded early audio and
+        // timeout intact until that write completes. Terminal controls above
+        // still retire the exact SID, even while the reply is outstanding.
+        if (awaitingNativeReply || accepted) return
         if (!audioAccepted) {
             if (message.type != 2) return
             cancel(timeout)
@@ -393,6 +418,24 @@ internal class GlassesDisplay(
         val segmented = experimental && content.captionSegment != null
         val layout = NativeCaptionLayout.choose(active.nativeSubtitle?.captions == true, segmented,
             active.nativeSubtitle?.segmentedClassicTranslation == true)
+        val timeoutSeconds = if (experimental) captionTimeout.pending() else null
+        if (timeoutSeconds != null) {
+            // Timeout-only settings go out once per (session, value), before any content write.
+            val pauseEpoch = nativePauseEpoch
+            send(0x13, 10, CaptionDisplayTimeout.request(id, timeoutSeconds)) { result ->
+                if (!shouldCommitNativeSync(ownerGeneration, generation, id, sid,
+                        nativePaused, pauseEpoch, nativePauseEpoch, closingNativePage)) return@send
+                if (result.isSuccess) captionTimeout.written(timeoutSeconds)
+                diagnostic("caption display-timeout written=${result.isSuccess}; device apply unconfirmed")
+                writeLayoutThenContent(active, id, content, segmented, layout, experimental, ownerGeneration)
+            }
+            return
+        }
+        writeLayoutThenContent(active, id, content, segmented, layout, experimental, ownerGeneration)
+    }
+
+    private fun writeLayoutThenContent(active: PageSession, id: String, content: PageContent, segmented: Boolean,
+                                       layout: NativeCaptionLayout, experimental: Boolean, ownerGeneration: Int) {
         if (experimental && nativePresentation.needsSync(layout)) {
             val sync = nativePresentation.syncRequest(id, layout)
             val pauseEpoch = nativePauseEpoch
@@ -518,6 +561,7 @@ internal class GlassesDisplay(
         navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
         playbackReplacementUsed = false
         nativePresentation = NativeCaptionPresentation()
+        captionTimeout.reset()
         nativePaused = false; nativePauseEpoch = 0; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false

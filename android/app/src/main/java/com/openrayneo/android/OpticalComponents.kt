@@ -561,7 +561,7 @@ internal fun OpticalRecoveryLink(title: String, detail: String, onClick: () -> U
 }
 
 /** Original optical symbols for distinct commands; decorative, never telemetry. */
-internal enum class OpticalCommand { QUESTION, RECORD, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE, CAPTION, PROMPTER, TASKS, CLOCK, DISPLAY }
+internal enum class OpticalCommand { QUESTION, RECORD, MEETING, HINT, WAKE, VIDEO, INTERPRET, AMBIENT, TUNE, ROUTE, CAPTION, PROMPTER, TASKS, CLOCK, DISPLAY }
 
 @Composable
 internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: Modifier) {
@@ -594,6 +594,20 @@ internal fun OpticalCommandGlyph(command: OpticalCommand, ink: Color, modifier: 
             OpticalCommand.RECORD -> {
                 circle(.5f,.5f,.38f)
                 drawCircle(ink, u*.13f, p(.5f,.5f))
+            }
+            OpticalCommand.MEETING -> {
+                // Two people, not the recording-state dot: distinguish the
+                // meeting workspace from daily capture at the command level.
+                circle(.29f,.29f,.13f); circle(.71f,.29f,.13f)
+                val people = Path().apply {
+                    moveTo(u*.08f,u*.80f)
+                    quadraticTo(u*.08f,u*.52f,u*.29f,u*.52f)
+                    quadraticTo(u*.50f,u*.52f,u*.50f,u*.80f)
+                    quadraticTo(u*.50f,u*.52f,u*.71f,u*.52f)
+                    quadraticTo(u*.92f,u*.52f,u*.92f,u*.80f)
+                }
+                drawPath(people, ink, style = Stroke(stroke, cap = StrokeCap.Round,
+                    join = androidx.compose.ui.graphics.StrokeJoin.Round))
             }
             OpticalCommand.HINT -> {
                 // A single closed outline avoids eight overlapping end caps.

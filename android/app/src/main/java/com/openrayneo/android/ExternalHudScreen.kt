@@ -33,8 +33,20 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
         !s.available -> "연결 서비스 준비 중"
         else -> runCatching { model.service().checkExternalHudReady() }.fold({ null }, { it.message ?: "안경 전송 조건 미확인" })
     }
-    val ready = problem == null && incoming == null && !transfer.busy
-    val canSend = showingPreview && ready && pages.getOrNull(page)?.let(ExternalHudText::validPage) == true
+    // Match AppModel's cross-HUD transfer guard, not just this screen's transfer.
+    val hudBusy = model.reviewedHudBusy
+    val ready = problem == null && incoming == null && !hudBusy
+    val validPage = pages.getOrNull(page)?.let(ExternalHudText::validPage) == true
+    val canSend = showingPreview && ready && validPage
+    val (statusLabel, statusTone) = when {
+        transfer.busy -> "이 페이지 전송 중 · 결과 확인 대기" to OpticalStatusTone.WAITING
+        hudBusy -> "다른 HUD 전송 결과를 기다리세요." to OpticalStatusTone.WAITING
+        problem != null -> problem to OpticalStatusTone.ACTION
+        incoming != null -> "공유받은 텍스트를 사용하거나 취소하세요." to OpticalStatusTone.ACTION
+        !validPage -> "표시할 텍스트를 입력하세요." to OpticalStatusTone.ACTION
+        !showingPreview -> "전송 미리보기에서 페이지를 확인하세요." to OpticalStatusTone.NEUTRAL
+        else -> "전송 조건 확인됨 · 실제 안경 표시 미확인" to OpticalStatusTone.READY
+    }
     fun previous() { if (!transfer.busy && page > 0) page-- }
     fun next() { if (!transfer.busy && page < pages.lastIndex) page++ }
     fun send() {
@@ -47,8 +59,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                 modifier = Modifier.semantics { heading() })
             Note("일반 텍스트 · 추가 AI 요청 없음")
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
-            OpticalStateLine(problem ?: "전송 조건 확인됨 · 실제 안경 표시 미확인",
-                if (problem == null) OpticalStatusTone.READY else OpticalStatusTone.ACTION)
+            OpticalStateLine(statusLabel, statusTone)
         }
         incoming?.let { text ->
             OpticalPanel {

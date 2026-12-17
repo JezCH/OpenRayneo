@@ -52,6 +52,23 @@ class RecorderReadbackPolicyTest {
         assertTrue(unread.contains("다시 시도"))
     }
 
+    @Test fun markerRequestsKeepExplicitAndLegacyUuidSeparate() {
+        val id = "current-uuid"
+        assertTrue(NativeMarkerPolicy.ownsRequest(1, id, id, true))
+        assertTrue(NativeMarkerPolicy.ownsRequest(1, id, id, false)) // existing code3 path
+        for (missing in listOf(null, "")) {
+            assertTrue(NativeMarkerPolicy.ownsRequest(1, missing, id, true))
+            assertFalse(NativeMarkerPolicy.ownsRequest(1, missing, id, false))
+        }
+        for (malformed in listOf(" ", "other-uuid", 42, true, org.json.JSONObject.NULL)) {
+            assertFalse(NativeMarkerPolicy.ownsRequest(1, malformed, id, true))
+            assertFalse(NativeMarkerPolicy.ownsRequest(1, malformed, id, false))
+        }
+        for (action in listOf(null, 2, "1", 1.0)) {
+            assertFalse(NativeMarkerPolicy.ownsRequest(action, id, id, true))
+        }
+    }
+
     @Test fun aWaitingStartAsksAgainInsideItsOwnBudget() {
         // The automatic sequence for the connection may be spent; a waiting start has its own,
         // bounded budget, and it never turns into a poll.
