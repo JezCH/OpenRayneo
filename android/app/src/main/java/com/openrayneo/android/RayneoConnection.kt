@@ -853,6 +853,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         state("BLE  인증됨, 연결 중: SPP…", busy = true)
         if (!canStartRfcomm(target, session)) return
         log("클래식 블루투스 페어링 상태=${target.bondState}; RFCOMM 서비스 UUID=$SPP")
+        if (!canStartRfcomm(target, session)) return
         sppAttempt++
         evidence("link-spp", "event=connect-start bond=${target.bondState}")
         if (!canStartRfcomm(target, session)) return
