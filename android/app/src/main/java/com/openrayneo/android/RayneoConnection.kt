@@ -796,7 +796,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     /** Keep authenticated BLE on one failed SPP attempt per unstable interval,
      * including the first reconnect on an existing bond. Never
      * retry a new registration through this path or replay business traffic. */
-    private fun sppFailed(connection: BluetoothSocket, session: Int, reason: String, origin: String, metrics: String = "") {
+    private fun sppFailed(connection: BluetoothSocket?, session: Int, reason: String, origin: String, metrics: String = "") {
         if (session != generation || socket !== connection) return
         evidence("link-spp", "event=failure origin=$origin $metrics")
         environmentEvidence("spp-failure")
@@ -818,7 +818,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
         ready = false
         socket = null
-        runCatching { connection.close() }
+        runCatching { connection?.close() }
         main.removeCallbacks(timeout)
         log(reason)
         // Publish loss before opening the replacement so every higher-level
@@ -841,7 +841,16 @@ internal class RayneoConnection(private val context: Context, private val listen
         log("클래식 블루투스 페어링 상태=${target.bondState}; RFCOMM 서비스 UUID=$SPP")
         sppAttempt++
         evidence("link-spp", "event=connect-start bond=${target.bondState}")
-        val pending = target.createRfcommSocketToServiceRecord(SPP)
+        // Socket creation can fail before a socket exists. Route only IO failures
+        // through the same bounded recovery as connect(), retaining authenticated BLE
+        // for an existing registration. Permission and other exceptions keep the
+        // existing guarded failure path; no new pairing or business replay.
+        val pending = try {
+            target.createRfcommSocketToServiceRecord(SPP)
+        } catch (error: java.io.IOException) {
+            sppFailed(null, session, "SPP 소켓 생성 실패: ${error.message}", "socket-create", "error=${error.javaClass.simpleName}")
+            return
+        }
         socket = pending
         main.removeCallbacks(timeout)
         val deadline = Runnable {
