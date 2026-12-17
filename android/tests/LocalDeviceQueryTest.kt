@@ -27,8 +27,24 @@ fun main() {
         "휴대폰 밝기 올려줘" to null,
         "안경 밝기 50%로 바꿔줘" to null,
         "\"안경 밝기 올려줘\"" to null,
-        "안경 밝기 내리지 마" to null
+        "안경 밝기 내리지 마" to null,
+        "안경 밝기 올려줘?" to null,
+        "레이네오 밝기 내려줘？!" to null,
+        "안경 밝기 7단계로 설정해줘?!" to null,
+        "안경 화면 높이 4단계로 맞춰줘?" to null,
+        "안경 화면 거리 2단계로 바꿔줘？" to null,
+        "안경 자동 절전 시간 15초로 설정해줘?" to null,
+        "안경 자동 잠금 25초로 바꿔줘？！" to null,
+        "안경 화면 높이 4단계로 맞춰줘" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET, 4),
+        "안경 화면 거리 2단계로 바꿔줘" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_SET, 2),
+        "안경 자동 절전 시간 15초로 설정해줘" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.AUTO_LOCK_SET, 15),
+        "안경 화면 높이 몇 단계야?" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ),
+        "안경 화면 거리 알려줘？" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ),
+        "안경 자동 잠금 몇 초야?" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.AUTO_LOCK_READ),
+        "안경 화면 자동 밝기 켜져 있니?" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ),
+        "안경 표시등 자동 밝기 켜져 있어？" to LocalDeviceQuery.Command(LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ)
     )
+    for ((speech, expected) in cases) verify(LocalDeviceQuery.parseExplicit(speech) == expected)
     for ((speech, expected) in cases) for (source in ConversationSource.values()) for (backfill in listOf(false, true)) {
         verify(LocalDeviceQuery.parse(speech, source, backfill) == if (source == ConversationSource.NATIVE && !backfill) expected else null)
     }
