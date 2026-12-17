@@ -53,6 +53,13 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     @Volatile private var disconnected = false
     private var sequence = 0x5300
     @Volatile private var followGeneration = 0L
+    // Transport generation also guards writes in GlassesRequests. Keep local
+    // state commits atomic with link retirement, without holding this lock over I/O.
+    private val operationFence = Any()
+    private inline fun <T> withLiveOperation(token: Long, action: () -> T): T = synchronized(operationFence) {
+        check(token == followGeneration && !disconnected) { "프롬프터 연결이 변경되었습니다" }
+        action()
+    }
     private data class PlaybackSource(val id: String, val text: String)
     @Volatile private var playbackSource: PlaybackSource? = null
     private val main = Handler(Looper.getMainLooper())
@@ -101,7 +108,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val id = save(title, timeline.text)
         val cue = timeline.cueAt(current)
         val initial = TeleprompterReadingPosition(cue.byteOffset, cue.byteOffset)
-        val token = ++followGeneration
+        val token = synchronized(operationFence) { ++followGeneration }
         val session = TimedSession(id, timeline, clock, allowed, token)
         timed = session
         state = state.copy(timedLyrics = true, followStatus = "가사 원고 전송 중", followOffset = initial.highlight,
@@ -111,7 +118,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val launchAllowed = { timed === session && session.generation == followGeneration && allowed() &&
             (Looper.myLooper() != Looper.getMainLooper() || session.position() != null) }
         requests.withPermission(launchAllowed) {
-            operation({ play(id, 1, false, timeline.text, initial, manual = true) }) { result ->
+            operation({ play(id, 1, false, timeline.text, initial, token, manual = true) }) { result ->
                 if (token == followGeneration) startingDocument = null
                 if (timed === session && token == followGeneration) {
                     if (result.isSuccess && state.active == id) {
@@ -367,12 +374,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             check(state.active == null && followAllowed()) { "다른 표시 및 음성 기능을 먼저 종료하세요" }
             TeleprompterFollow.validate(context, followConfig, text)
         }
-        val token = ++followGeneration
+        val token = synchronized(operationFence) { ++followGeneration }
         playbackSource = null
         state = state.copy(smartFollow = followConfig != null, singingLyrics = singing != null, followStatus = "",
             followOffset = position.highlight, followTotal = if (singing != null) text.toByteArray(Charsets.UTF_8).size else 0)
         startingDocument = id
-        operation({ play(id, speed, followConfig != null, text, position) }) { result ->
+        operation({ play(id, speed, followConfig != null, text, position, token) }) { result ->
             if (token == followGeneration) startingDocument = null
             if (token != followGeneration) { completion(Result.failure(IllegalStateException("프롬프터 연결이 변경됨"))); return@operation }
             if (followConfig != null && result.isSuccess && state.active == id && state.smartFollow) {
@@ -388,7 +395,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
     }
     fun startText(title: String, text: String, speed: Int, completion: (Result<JSONObject>) -> Unit) = start(save(title, text), speed, completion)
     private fun play(id: String, speed: Int, smart: Boolean, expectedText: String, position: TeleprompterReadingPosition,
-                     manual: Boolean = false): JSONObject {
+                     token: Long, manual: Boolean = false): JSONObject {
         require(speed in 1..10)
         val document = state.documents.first { it.getString("did") == id }
         val text = document.getString("text")
@@ -396,13 +403,21 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val content = text.toByteArray(Charsets.UTF_8)
         // Type 6 STOP submission is not proof that the previous document ended.
         // Reuse the existing type 10 state readback before sending a new list/start.
-        if (state.active != null) {
-            val stopped = controlBlocking("stop")
+        val previous = synchronized(operationFence) {
+            check(token == followGeneration) { "프롬프터 연결이 변경되었습니다" }
+            state.active
+        }
+        if (previous != null) {
+            val stopped = controlBlocking("stop", token)
             check(stopped.optBoolean("readBack") && state.active == null && !disconnected) {
                 "이전 프롬프터 종료가 확인되지 않았습니다. 상태를 확인한 후 다시 시작하세요."
             }
         }
-        messages.clear(); transfer.clear(); disconnected = false
+        synchronized(operationFence) {
+            check(token == followGeneration && state.active == null) { "프롬프터 연결 또는 원고가 변경되었습니다" }
+            // Only this newly admitted launch can reset the retired link flag.
+            messages.clear(); transfer.clear(); disconnected = false
+        }
         val scroll = if (manual) 3 else if (smart) 1 else 2
         val settings = JSONObject().put("countdown", 3).put("scroll", scroll).put("speed", speed).put("gear", 1)
             .put("depth", 1).put("size", 18).put("width", 492).put("leading", 4)
@@ -412,8 +427,11 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         send(1, JSONObject().put("action", 2).put("type", 3).put("total", state.documents.size)
             .put("chunkinfo", JSONObject().put("chunkid", 1).put("total_items", 1).put("islast", true)).put("items", JSONArray().put(item)))
         send(2, JSONObject(settings.toString()).put("action", 1).put("did", id).put("total", content.size).put("pageOffset", position.page).put("highLightOffset", position.highlight))
-        state = state.copy(active = id, paused = true)
-        val taskId = "task_2_${System.currentTimeMillis()}"; task = taskId
+        val taskId = "task_2_${System.currentTimeMillis()}"
+        withLiveOperation(token) {
+            state = state.copy(active = id, paused = true)
+            task = taskId
+        }
         try {
             // MD5 and FNV are required wire fields, matching the official protocol.
             val md5 = MessageDigest.getInstance("MD5").digest(content).joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -422,9 +440,10 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             while (true) {
                 check(!disconnected) { "연결이 끊겨 프롬프터 전송이 취소됨" }
                 val field = checkNotNull(transfer.poll(30, TimeUnit.SECONDS)) { "안경이 파일 데이터를 요청하지 않아 전송 시간 초과" }
+                withLiveOperation(token) { Unit }
+                if (field.number == 6) error("안경이 프롬프터 파일 전송을 취소함")
                 val values = WireFields.parse(checkNotNull(field.bytes))
                 fun number(n: Int) = values.firstOrNull { it.number == n }?.integer
-                if (field.number == 6) error("안경이 프롬프터 파일 전송을 취소함")
                 if (field.number == 5) { check(number(2) == 0L) { "안경이 파일 전송을 거부함" }; break }
                 if (field.number != 3) continue
                 val offset = number(3) ?: 0; val size = minOf(checkNotNull(number(4)), content.size - offset)
@@ -440,9 +459,12 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             send(3, JSONObject(settings.toString()).put("action", 1).put("did", id).put("total", content.size)
                 .put("pageOffset", position.page).put("highLightOffset", position.highlight).put("code", 1).put("checksum", checksum.toString(16).padStart(8, '0')))
             accepted(3, id)
-            state = state.copy(active = id, paused = false)
+            withLiveOperation(token) {
+                check(state.active == id) { "프롬프터 원고가 변경되었습니다" }
+                state = state.copy(active = id, paused = false)
+            }
             return JSONObject().put("did", id).put("accepted", true).put("message", "안경이 프롬프터 재생을 확인함")
-        } finally { task = null }
+        } finally { synchronized(operationFence) { if (task == taskId) task = null } }
     }
     private fun accepted(type: Int, id: String) {
         val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15)
@@ -461,7 +483,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         if (wasTimed && action == "stop") timed = null
         val source = playbackSource
         if (smart && action in setOf("pause", "stop")) follow.pause()
-        operation({ controlBlocking(action) }) { result ->
+        operation({ controlBlocking(action, token) }) { result ->
             if (smart && token == followGeneration) {
                 if (result.getOrNull()?.optBoolean("readBack") == true) {
                     when (action) {
@@ -515,16 +537,20 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         follow.stepSinging(delta)
     }
     fun suspendFollow(reason: String) { if (state.smartFollow) follow.suspend(reason) }
-    private fun controlBlocking(action: String): JSONObject {
-        val id = checkNotNull(state.active) { "이 앱이 시작한 프롬프터가 없음" }
+    private fun controlBlocking(action: String, token: Long): JSONObject {
+        val id = withLiveOperation(token) { checkNotNull(state.active) { "이 앱이 시작한 프롬프터가 없음" } }
         val type = when (action) { "pause" -> 4; "resume" -> 5; "stop" -> 6; else -> error("프롬프터 동작은 다음 중 하나여야 함: pause/resume/stop") }
         messages.clear()
         send(type, JSONObject().put("action", 1).put("did", id).apply { if (type == 4) put("offset", if (state.smartFollow || state.timedLyrics) state.followOffset else 0).put("code", 1).put("isCompleted", false) })
         val actual = checkNotNull(requests.request(20, 10, JSONObject().put("action", 1).put("checksum", "").put("state", JSONObject.NULL).put("pageOffset", 0).put("highLightOffset", 0)) { reply, body -> reply == 10 && body.optInt("action") == 2 })
         check(!actual.has("code") || actual.optInt("code") == 1) { "안경이 프롬프터 상태 조회를 받아들이지 않음" }
         val expected = when (action) { "pause" -> 2; "resume" -> 1; else -> 3 }
-        val matched = actual.optInt("state") == expected && (expected == 3 || actual.optString("did") == id)
-        if (matched) state = state.copy(active = if (expected == 3) null else id, paused = expected == 2)
+        val matched = withLiveOperation(token) {
+            val owned = state.active == id || (expected == 3 && state.active == null)
+            val confirmed = owned && actual.optInt("state") == expected && (expected == 3 || actual.optString("did") == id)
+            if (confirmed) state = state.copy(active = if (expected == 3) null else id, paused = expected == 2)
+            confirmed
+        }
         return JSONObject().put("did", id).put("readBack", matched).put("deviceState", actual)
             .put("message", if (matched) "프롬프터 상태가 재조회로 확인됨" else "프롬프터 제어를 전송했지만 현재 재조회 값이 요청과 다름")
     }
@@ -533,7 +559,18 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         check(!state.busy) { "프롬프터 전송이 끝날 때까지 기다리세요" }; state = state.copy(busy = true, notice = "안경과 원고 동기화 중…"); changed()
         requests.perform(work) { result -> state = state.copy(busy = false, notice = result.fold({ it.optString("message").ifBlank { "기기에서 확인됨" } }, { it.message ?: "프롬프터 실패" })); changed(); completion(result) }
     }
-    fun disconnected() { timed = null; followGeneration++; playbackSource = null; follow.stop(); disconnected = true; startingDocument = null; task = null; transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
-        state = state.copy(active = null, paused = false, smartFollow = false, timedLyrics = false, singingLyrics = false, followStatus = "", notice = "안경 연결이 끊겼습니다. 원고는 휴대폰에 저장되어 있습니다"); changed() }
-    fun close() { timed = null; followGeneration++; playbackSource = null; startingDocument = null; follow.close() }
+    fun disconnected() {
+        synchronized(operationFence) {
+            timed = null; followGeneration++; playbackSource = null; disconnected = true; startingDocument = null; task = null
+            transfer.offer(WireFields.Value(6)); messages.offer(0 to JSONObject())
+            state = state.copy(active = null, paused = false, smartFollow = false, timedLyrics = false, singingLyrics = false, followStatus = "", notice = "안경 연결이 끊겼습니다. 원고는 휴대폰에 저장되어 있습니다")
+        }
+        follow.stop(); changed()
+    }
+    fun close() {
+        synchronized(operationFence) {
+            timed = null; followGeneration++; playbackSource = null; disconnected = true; startingDocument = null; task = null
+        }
+        follow.close()
+    }
 }
