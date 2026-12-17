@@ -137,6 +137,11 @@ internal class ConversationRepository(context: Context) {
         save(old.copy(memories = old.memories.map { if (it.id == memoryId) it.copy(subjectId = null, subject = subject, text = text,
             updatedAt = System.currentTimeMillis()) else it }, summaryStale = true))
     }
+    @Synchronized fun noteMarker(recordId: String, markerId: String, text: String) {
+        val old = records.firstOrNull { it.id == recordId } ?: return
+        val markers = MarkerNote.apply(old.nativeMarkers, markerId, text) ?: return
+        save(old.copy(nativeMarkers = markers, summaryStale = true, summaries = old.summaries.map { it.copy(stale = true) }))
+    }
     @Synchronized fun mergePeople(sourceIds: Set<String>, targetId: String, recordIds: Set<String>) {
         val target = people.first { it.id == targetId }
         val sources = people.filter { it.id in sourceIds && it.id != targetId }

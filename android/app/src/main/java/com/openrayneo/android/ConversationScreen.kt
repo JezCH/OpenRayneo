@@ -572,6 +572,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     val state = model.state.conversation
     var speakerEdit by remember { mutableStateOf<SpeechSegment?>(null) }
     var memoryEdit by remember { mutableStateOf<AttributedMemory?>(null) }
+    var markerEdit by remember { mutableStateOf<NativeRecordingMarker?>(null) }
     var filter by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -667,6 +668,9 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     Text("$time · " + if (marker.source == "glasses") "안경" else "휴대폰",
                         style = MaterialTheme.typography.bodyMedium)
                     if (marker.content.isNotBlank()) Text(marker.content)
+                    TextButton(onClick = { markerEdit = marker }, enabled = !state.running && !state.stopping) {
+                        Text(if (marker.content.isBlank()) "메모 추가" else "메모 수정")
+                    }
                     Note(when {
                         seconds > record.audioSamples / 16000 -> "녹음 범위 밖 · 위치 미확인"
                         marker.timeBasis == "received_contiguous_opus" -> "수신된 연속 음성 기준 · 추정 위치"
@@ -772,6 +776,18 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     Text(if (saving) "저장 중…" else "저장")
                 }
             }, dismissButton = { OpticalDialogDismiss(onClick = { if (!saving) memoEdit = null }) { Text("취소") } })
+    }
+    markerEdit?.let { marker ->
+        var text by remember(marker.id) { mutableStateOf(marker.content) }
+        OpticalDecisionDialog(onDismissRequest = { markerEdit = null }, title = { Text("마커 메모") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(text, { text = it.take(MarkerNote.MAX_CHARS) }, Modifier.fillMaxWidth(),
+                    label = { Text("이 지점에 대한 메모") }, shape = OpticalControlShape)
+                Note("메모는 해당 마커 시점에 연결되며 AI 요약에 함께 전달됩니다. 저장 후 요약을 다시 정리해야 합니다.")
+            }
+        }, confirmButton = { OpticalDialogConfirm(onClick = {
+            model.service().conversations.noteMarker(record.id, marker.id, text); markerEdit = null
+        }) { Text("저장") } }, dismissButton = { OpticalDialogDismiss(onClick = { markerEdit = null }) { Text("취소") } })
     }
     speakerEdit?.let { segment -> SpeakerBindingDialog(model, record, segment, actions) { speakerEdit = null } }
     memoryEdit?.let { memory ->

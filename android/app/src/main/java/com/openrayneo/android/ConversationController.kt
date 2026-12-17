@@ -961,6 +961,9 @@ internal class ConversationController(private val context: Context, private val 
     fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
         repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
     } }
+    fun noteMarker(recordId: String, markerId: String, text: String) { postRecordEdit {
+        repository.noteMarker(recordId, markerId, text); publish(state.copy(records = repository.records))
+    } }
     fun saveUserMemo(recordId: String, sourceRevision: Int, previous: RecordDerived?, text: String,
                      completion: (Result<Unit>) -> Unit) {
         check(!disposed) { "기록 서비스가 종료되었습니다." }
