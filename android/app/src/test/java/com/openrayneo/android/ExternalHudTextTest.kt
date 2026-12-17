@@ -168,6 +168,25 @@ class ExternalHudTextTest {
         }
         assertEquals(1, TodoHudPages.build(emptyList(), TodoHudPages.Display(TodoHudPages.Mode.FULL)).size)
     }
+    @Test fun longTodoContinuationKeepsVisibleIdentityAndCompleteText() {
+        val first = TodoHudItem(1L, "짧은 항목", 1L, 1L, false)
+        val title = "가".repeat(79) + "😀" + "한" + "나".repeat(170)
+        val second = TodoHudItem(2L, title, 1L, 1L, false)
+        for (mode in TodoHudPages.Mode.entries) {
+            val pages = TodoHudPages.build(listOf(first, second), TodoHudPages.Display(mode))
+            val parts = pages.filter { it.items == listOf(second) }
+            val anchor = "남은 2개 | 2. "
+            assertTrue(parts.size > 1)
+            assertTrue(parts.all { it.text.startsWith(anchor) && ExternalHudText.validPage(it.text) })
+            assertEquals(title, parts.joinToString("") { it.text.removePrefix(anchor) })
+            val fragments = parts.map { it.text.removePrefix(anchor) }
+            assertTrue(fragments.all { it == it.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) })
+            assertEquals(1, fragments.count { it.contains("한") })
+            assertEquals(listOf(first, second), pages.flatMap { it.items }.distinct())
+            assertEquals("남은 2개 | 1. 짧은 항목", pages.first().text)
+        }
+        assertEquals(ExternalHudText.pages(title), ExternalHudText.pages(title, ExternalHudText.PAGE_LENGTH))
+    }
     @Test fun reviewedTodoManuscriptPreservesOrderAndDistinguishesUncertainRows() {
         val first = TodoHudItem(4L, "현장 확인", 1L, 1L, true)
         val second = TodoHudItem(7L, "자료 정리\r\n보고", 2L, 2L, false)

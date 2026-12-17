@@ -145,7 +145,12 @@ internal object TodoHudPages {
             require(prefix.length + line.length <= ExternalHudText.MAX_INPUT) { "너무 긴 할 일 제목은 휴대폰에서 확인하세요." }
             if (prefix.length + line.length > ExternalHudText.PAGE_LENGTH) {
                 flush()
-                ExternalHudText.pages(prefix + line).forEach { fragment -> result += Page(fragment, listOf(item)) }
+                // Keep the visible list context and item number on every fragment,
+                // not only the first page. Reserve its space before splitting.
+                val anchor = prefix + "${index + 1}. "
+                ExternalHudText.pages(title, ExternalHudText.PAGE_LENGTH - anchor.length).forEach { fragment ->
+                    result += Page(anchor + fragment, listOf(item))
+                }
             } else {
                 val separator = if (batch.isEmpty()) "" else " / "
                 if (batch.size >= display.rowLimit || text.length + separator.length + line.length > ExternalHudText.PAGE_LENGTH) flush()
