@@ -318,7 +318,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         check(gatt != null) { "GATT 연결을 만들 수 없음" }
     }
 
-    private fun ensureBond(target: BluetoothDevice, continuation: () -> Unit) {
+    private fun ensureBond(target: BluetoothDevice, session: Int, continuation: () -> Unit) {
+        if (!canStartRfcomm(target, session)) return
         if (target.bondState == BluetoothDevice.BOND_BONDED) {
             log("클래식 블루투스 페어링됨")
             continuation()
@@ -326,13 +327,16 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
         check(!automaticConnection) { "기존 페어링이 없어 자동 연결하지 않음" }
         state("휴대폰에서 시스템 블루투스 페어링을 완료하세요…", busy = true)
+        if (!canStartRfcomm(target, session)) return
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
-                if (bondReceiver !== this || intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
+                if (bondReceiver !== this || !canStartRfcomm(target, session) ||
+                    intent.action != BluetoothDevice.ACTION_BOND_STATE_CHANGED) return
                 val device = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
                 if (device?.address != target.address) return
                 val bond = intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR)
                 log("클래식 블루투스 페어링 상태=$bond")
+                if (bondReceiver !== this || !canStartRfcomm(target, session)) return
                 when (bond) {
                     BluetoothDevice.BOND_BONDED -> {
                         stopObservingBond()
@@ -788,9 +792,18 @@ internal class RayneoConnection(private val context: Context, private val listen
         // Observation only: no socket creation, retry, or state transition.
     }
 
+    // Keep the originating authenticated BLE generation through bond and
+    // socket setup, including synchronous state/log observer callbacks.
+    private fun canStartRfcomm(target: BluetoothDevice, session: Int): Boolean =
+        session == generation && authenticationHandled && gatt != null && !bleOnly &&
+            !ready && socket == null && expectedAddress.equals(target.address, ignoreCase = true)
+
     private fun openRfcomm() {
-        val target = adapter.getRemoteDevice(checkNotNull(expectedAddress))
-        ensureBond(target) { connectRfcomm(target) }
+        val session = generation
+        val address = expectedAddress ?: return
+        val target = adapter.getRemoteDevice(address)
+        if (!canStartRfcomm(target, session)) return
+        ensureBond(target, session) { connectRfcomm(target, session) }
     }
 
     /** Keep authenticated BLE on one failed SPP attempt per unstable interval,
@@ -829,18 +842,21 @@ internal class RayneoConnection(private val context: Context, private val listen
             if (session == generation && gatt != null && authenticationHandled && socket == null) {
                 guarded {
                     check(peer.bondState == BluetoothDevice.BOND_BONDED) { "기존 페어링이 없어 데이터 연결 복구 중단" }
-                    connectRfcomm(peer)
+                    connectRfcomm(peer, session)
                 }
             }
         }, 750L)
     }
 
-    private fun connectRfcomm(target: BluetoothDevice) {
+    private fun connectRfcomm(target: BluetoothDevice, session: Int) {
+        if (!canStartRfcomm(target, session)) return
         state("BLE  인증됨, 연결 중: SPP…", busy = true)
-        val session = generation
+        if (!canStartRfcomm(target, session)) return
         log("클래식 블루투스 페어링 상태=${target.bondState}; RFCOMM 서비스 UUID=$SPP")
+        if (!canStartRfcomm(target, session)) return
         sppAttempt++
         evidence("link-spp", "event=connect-start bond=${target.bondState}")
+        if (!canStartRfcomm(target, session)) return
         // Socket creation can fail before a socket exists. Route only IO failures
         // through the same bounded recovery as connect(), retaining authenticated BLE
         // for an existing registration. Permission and other exceptions keep the
@@ -849,6 +865,10 @@ internal class RayneoConnection(private val context: Context, private val listen
             target.createRfcommSocketToServiceRecord(SPP)
         } catch (error: java.io.IOException) {
             sppFailed(null, session, "SPP 소켓 생성 실패: ${error.message}", "socket-create", "error=${error.javaClass.simpleName}")
+            return
+        }
+        if (!canStartRfcomm(target, session)) {
+            runCatching { pending.close() }
             return
         }
         socket = pending
@@ -877,7 +897,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
                     state("연결됨: BLE 인증과 RFCOMM 모두 정상", ready = true)
-                    if (session == generation) guarded { replyBleCapability() }
+                    if (session == generation && socket === pending && ready) guarded { replyBleCapability() }
                 }
             } catch (error: Exception) {
                 main.post {
