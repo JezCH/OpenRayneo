@@ -955,17 +955,23 @@ internal class RayneoConnection(private val context: Context, private val listen
         main.postDelayed({ if (ready) sendNotification("Test 3 (KO)", "한국어 테스트: 안녕하세요, RayNeo 안경.") }, 4_000)
     }
 
-    fun sendNotification(title: String, body: String, completion: ((Result<Unit>) -> Unit)? = null) {
+    fun sendNotification(title: String, body: String, completion: ((Result<Unit>) -> Unit)? = null) =
+        sendNotification(title, body, null, null, completion)
+
+    // Phone notifications carry the selected source and original post time.
+    // Locally generated EDITH notifications retain the existing bridge identity.
+    fun sendNotification(title: String, body: String, sourceAppId: String?, sourcePostedAt: Long?,
+                         completion: ((Result<Unit>) -> Unit)? = null) {
         check(ready) { "먼저 안경을 연결하세요" }
         val timestamp = System.currentTimeMillis().toString()
         val payload = JSONObject().apply {
             put("notificationUID", timestamp)
-            put("appId", "com.openrayneo.bridge")
-            put("appName", "OpenRayneo Android")
+            put("appId", sourceAppId ?: "com.openrayneo.bridge")
+            put("appName", if (sourceAppId == null) "OpenRayneo Android" else title)
             put("title", title)
             put("subtitle", JSONObject.NULL)
             put("content", body)
-            put("timestamp", timestamp)
+            put("timestamp", sourcePostedAt?.takeIf { it > 0 }?.toString() ?: timestamp)
             put("category", 0)
             put("reply", false)
             put("type", 1)

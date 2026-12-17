@@ -29,7 +29,7 @@ internal object PhoneNotificationForwarding {
         reset()
     }
 
-    data class Preview(val title: String, val body: String)
+    data class Preview(val title: String, val body: String, val sourceAppId: String, val sourcePostedAt: Long)
     var deliver: ((Preview) -> Boolean)? = null
     private val deliveryGate = NotificationDeliveryGate()
     private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|verification|passcode|password|one.time|\\botp\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
@@ -62,7 +62,7 @@ internal object PhoneNotificationForwarding {
             if (sensitive.containsMatchIn(title + " " + body)) "새 알림"
             else listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "새 알림" }
         } else "새 알림"
-        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100))
+        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100), pkg, item.postTime)
         // Only digest text already permitted for display, never hidden extras.
         val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
             item.postTime, NotificationDeliveryGate.digest(preview.body), packageName = pkg)

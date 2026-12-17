@@ -2966,7 +2966,7 @@ internal class BridgeService : Service() {
             if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting ||
                 state.intent != DisplayIntent.Idle || state.session != null || teleprompter.state.active != null ||
                 teleprompter.state.busy || conversations.state.running || translator.active || voiceTransport.nativeActive) false
-            else runCatching { sendCompanionNotification(preview.title, preview.body) }.getOrDefault(false)
+            else runCatching { sendCompanionNotification(preview.title, preview.body, phoneSource = preview) }.getOrDefault(false)
         }
         dispatch(GlassesEvent.NavigationChanged(navigationSnapshot()))
         NavigationNotifications.refresh(this)
@@ -4556,10 +4556,12 @@ internal class BridgeService : Service() {
     }
     private fun sendCompanionNotification(title: String, body: String,
                                           output: FocusPolicy.Output = FocusPolicy.Output.GENERAL_NOTIFICATION,
+                                          phoneSource: PhoneNotificationForwarding.Preview? = null,
                                           completion: ((Result<Unit>) -> Unit)? = null): Boolean {
         if (destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL || !focusPolicy.allows(output) ||
             prompterReserved || translator.active || voiceTransport.nativeActive || state.ownership != DisplayOwnership.APP) return false
-        connection.sendNotification(title, body, completion)
+        if (phoneSource == null) connection.sendNotification(title, body, completion)
+        else connection.sendNotification(title, body, phoneSource.sourceAppId, phoneSource.sourcePostedAt, completion)
         return true
     }
     fun clockReadout(): LocalClockPolicy.Readout {
