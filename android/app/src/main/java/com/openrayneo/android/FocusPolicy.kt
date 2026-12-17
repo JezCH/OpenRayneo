@@ -7,12 +7,16 @@ internal object FocusPolicy {
     enum class Output { PASSIVE_HINT, GENERAL_NOTIFICATION, TIMER_NOTIFICATION, DIRECT_ANSWER }
     private val commands = mapOf(
         "집중모드켜줘" to Command.FOCUS_ON, "집중모드시작해줘" to Command.FOCUS_ON,
-        "방해금지켜줘" to Command.FOCUS_ON, "집중모드꺼줘" to Command.FOCUS_OFF,
+        "방해금지켜줘" to Command.FOCUS_ON, "방해금지모드켜줘" to Command.FOCUS_ON,
+        "방해금지모드시작해줘" to Command.FOCUS_ON, "집중모드꺼줘" to Command.FOCUS_OFF,
         "집중모드종료해줘" to Command.FOCUS_OFF, "방해금지꺼줘" to Command.FOCUS_OFF,
-        "집중모드상태알려줘" to Command.FOCUS_READ,
+        "방해금지모드꺼줘" to Command.FOCUS_OFF, "방해금지모드종료해줘" to Command.FOCUS_OFF,
+        "집중모드상태알려줘" to Command.FOCUS_READ, "방해금지모드상태알려줘" to Command.FOCUS_READ,
         "알림켜줘" to Command.NOTIFICATIONS_ON, "알림전송켜줘" to Command.NOTIFICATIONS_ON,
+        "알림전송활성화해줘" to Command.NOTIFICATIONS_ON, "알림전송시작해줘" to Command.NOTIFICATIONS_ON,
         "알림꺼줘" to Command.NOTIFICATIONS_OFF, "알림전송꺼줘" to Command.NOTIFICATIONS_OFF,
-        "알림상태알려줘" to Command.NOTIFICATIONS_READ)
+        "알림전송비활성화해줘" to Command.NOTIFICATIONS_OFF, "알림전송중지해줘" to Command.NOTIFICATIONS_OFF,
+        "알림상태알려줘" to Command.NOTIFICATIONS_READ, "알림전송상태알려줘" to Command.NOTIFICATIONS_READ)
     fun parse(text: String, source: ConversationSource, backfill: Boolean): Command? {
         if (source != ConversationSource.NATIVE || backfill) return null
         return parseExplicit(text)
