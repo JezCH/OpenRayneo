@@ -58,9 +58,12 @@ internal class GlassesVoiceTransport(
     private val recoveryExitWrites = DisplayWriteFence()
     private var recoveryPeerWake: String? = null
     private var recoveryExitRequested = false
-    val canRequestUnclaimedPeerExit: Boolean get() =
-        peerVoiceOpen && !nativeActive && wakeId == null && source == null &&
-            recoveryPeerWake != null && !recoveryExitRequested
+    val unclaimedPeerExitOffer: String? get() =
+        recoveryPeerWake.takeIf {
+            peerVoiceOpen && !nativeActive && wakeId == null && source == null && !recoveryExitRequested
+        }
+    val canRequestUnclaimedPeerExit get() = unclaimedPeerExitOffer != null
+    val unclaimedPeerExitRequested get() = recoveryExitRequested
 
     fun invalidateUnclaimedPeerExit() {
         recoveryExitWrites.invalidateSession()
@@ -71,8 +74,9 @@ internal class GlassesVoiceTransport(
     /** Explicit user recovery only. Stock 1.0.30 classes4.dex z1.m
      * sends phone_exit type7; mm0/d.v uses rc1 for normal stop.
      * The write does not prove peer exit. Do not retry an uncertain write. */
-    fun requestUnclaimedPeerExit(completed: (Boolean) -> Unit): Boolean {
-        if (!canRequestUnclaimedPeerExit) return false
+    fun requestUnclaimedPeerExit(expectedWake: String? = unclaimedPeerExitOffer,
+                                 completed: (Boolean) -> Unit): Boolean {
+        if (expectedWake == null || expectedWake != unclaimedPeerExitOffer) return false
         recoveryExitRequested = true
         val current = recoveryExitWrites.ticket(content = false)
         val deadline = System.nanoTime() + 5_000_000_000L

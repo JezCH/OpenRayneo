@@ -2458,13 +2458,13 @@ internal class BridgeService : Service() {
             navigationVoiceHandoff == null && navigationSwitch == null &&
             pendingPresetHandoff == null && earlyNativeMenu == null
 
-    val canRequestUnclaimedPeerVoiceExit get() =
-        unclaimedPeerExitContextSafe() && voiceTransport.canRequestUnclaimedPeerExit
+    val unclaimedPeerVoiceExitOffer: String? get() =
+        if (unclaimedPeerExitContextSafe()) voiceTransport.unclaimedPeerExitOffer else null
 
-    fun requestUnclaimedPeerVoiceExit() {
-        check(canRequestUnclaimedPeerVoiceExit) { "현재 안경 음성 종료를 요청할 수 없습니다" }
+    fun requestUnclaimedPeerVoiceExit(expectedWake: String) {
+        check(expectedWake == unclaimedPeerVoiceExitOffer) { "안경 음성 상태가 변경되었습니다. 다시 확인하세요" }
         nativeWakeStatus = "안경 AI 종료 요청 중 · 실제 종료 회신 대기"
-        check(voiceTransport.requestUnclaimedPeerExit { written ->
+        check(voiceTransport.requestUnclaimedPeerExit(expectedWake) { written ->
             nativeWakeStatus = if (written) "안경 AI 종료 요청 전송 완료 · 실제 종료 회신 대기"
                 else "안경 AI 종료 요청 전송 미확인 · 안경에서 종료하거나 다시 연결하세요"
             notifyUI()
@@ -3067,7 +3067,7 @@ internal class BridgeService : Service() {
                     currentEvent == GlassesEvent.Disconnect ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)) {
                     nativeCloseTicket = null
-                    voiceTransport.invalidateUnclaimedPeerExit()
+                    if (::voiceTransport.isInitialized) voiceTransport.invalidateUnclaimedPeerExit()
                 }
                 if ((phoneNavigationHandoff != null || phoneCapabilityWait != null) && (currentEvent == GlassesEvent.StopNavigation ||
                     currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
@@ -3149,7 +3149,8 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
-                if (state.intent != DisplayIntent.Idle || state.session != null || state.navigation.enabled)
+                if (::voiceTransport.isInitialized &&
+                    (state.intent != DisplayIntent.Idle || state.session != null || state.navigation.enabled))
                     voiceTransport.invalidateUnclaimedPeerExit()
                 if ((previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) ||
                     (!previous.disconnecting && state.disconnecting) ||
@@ -8672,6 +8673,8 @@ internal class BridgeService : Service() {
     private fun notifyUI() {
         if (Looper.myLooper() != Looper.getMainLooper()) { main.post { notifyUI() }; return }
         if (initialized && !destroyed) {
+            if (voiceTransport.unclaimedPeerExitRequested && !unclaimedPeerExitContextSafe())
+                voiceTransport.invalidateUnclaimedPeerExit()
             refreshPhoneNavigationContext()
             refreshOwnedPhoneNavigationAnswer()
             collectFeatureDiagnostics()

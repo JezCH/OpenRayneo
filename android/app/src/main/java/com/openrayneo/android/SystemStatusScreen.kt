@@ -2877,9 +2877,10 @@ internal fun SystemStatusStrip(model: AppModel, phoneInput: String?) {
                     ToolOutlinedButton(onClick = { model.attempt { model.service().stopConversation() } }, enabled = !s.conversation.stopping) { Text(if(s.conversation.reprocessing) "재전사 중지" else "기록 중지") }
                 if(s.realtimeCaptionActive) ToolOutlinedButton(onClick = { model.attempt { model.service().stopRealtimeCaption() } }, enabled = s.captionStopEnabled) { Text(s.captionStopLabel) }
                 if(s.wakeActive || s.wakePending) ToolOutlinedButton(onClick = { model.attempt { model.service().cancelKoreanWake() } }) { Text("호출 중지") }
-                if (s.available && runCatching { model.service().canRequestUnclaimedPeerVoiceExit }.getOrDefault(false))
-                    ToolOutlinedButton(onClick = { model.attempt { model.service().requestUnclaimedPeerVoiceExit() } },
+                s.unclaimedPeerVoiceExitOffer?.let { offer ->
+                    ToolOutlinedButton(onClick = { model.attempt { model.service().requestUnclaimedPeerVoiceExit(offer) } },
                         modifier = Modifier.fillMaxWidth()) { Text("안경 AI 종료 요청") }
+                }
                 if(s.speechPlaying) ToolOutlinedButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 출력 중지") }
                 UiDetails("상태 표시 기준", "켜짐은 사용 허용 또는 연결 설정, 작동 중은 관측된 세션입니다. 꺼짐은 오류가 아닙니다.")
             }

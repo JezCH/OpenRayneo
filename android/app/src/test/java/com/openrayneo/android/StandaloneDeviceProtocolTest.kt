@@ -276,6 +276,30 @@ class StandaloneDeviceProtocolTest {
         }
     }
 
+    @Test fun recoveryRejectsStaleOfferAndDoesNotRetryUncertainWrite() {
+        var writes = 0
+        val transport = GlassesVoiceTransport({ _, claim, done ->
+            assertTrue(claim()); writes++
+            done(Result.failure(IllegalStateException("uncertain write")))
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+            assertTrue(transport.releaseUnclaimedWake())
+        }
+        wake()
+        val old = checkNotNull(transport.unclaimedPeerExitOffer)
+        wake()
+        val current = checkNotNull(transport.unclaimedPeerExitOffer)
+        assertNotEquals(old, current)
+        assertFalse(transport.requestUnclaimedPeerExit(old) { fail("stale offer") })
+        assertTrue(transport.requestUnclaimedPeerExit(current) { assertFalse(it) })
+        assertEquals(1, writes)
+        assertTrue(transport.peerVoiceOpen)
+        assertNull(transport.unclaimedPeerExitOffer)
+        assertFalse(transport.requestUnclaimedPeerExit(current) { fail("retry") })
+    }
+
     @Test fun stockSharedCaptionWakeDoesNotReplaceOrdinaryAssistantOrMatchingHeldMenu() {
         fun request(code: Int, mode: Int) = StockAssistantWake.decode(
             ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 1,
