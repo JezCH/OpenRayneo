@@ -457,6 +457,16 @@ internal class LiveTranslator(
         }
         status = listening()
         openASR()
+        // A microphone subtitle/translation page must not open after a failed
+        // initial ASR submission. active alone includes the recovery window.
+        // Retire that attempt and its scheduled retry before the caller can
+        // dispatch a HUD start. This is submission, not engine-ready evidence.
+        if (mediaId == null && wakeOptions == null && !keywordWake &&
+            (!active || !diagnosticRoundStarted)) {
+            val reason = "자막·번역 ASR 시작 요청 실패"
+            stop(reason)
+            error(reason)
+        }
         changed()
     }
 
