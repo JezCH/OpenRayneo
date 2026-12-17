@@ -25,11 +25,13 @@ internal object LocalMediaPolicy {
 
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
     private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생상태확인", "재생상태알려줘", "지금뭐듣고있어", "지금무슨곡이야")
+    private val explicitPlay = setOf("재생재개", "재생재개해줘", "재생계속해줘")
+    private val explicitPause = setOf("재생일시정지", "재생일시정지해줘")
     private val actions = mapOf(
-        Action.PLAY to setOf("재생", "재생해줘", "재생해주세요", "계속재생해줘", "다시재생해줘", "재생재개"),
-        Action.PAUSE to setOf("일시정지", "일시정지해줘", "일시정지해주세요", "멈춰", "멈춰줘", "멈춰주세요"),
-        Action.NEXT to setOf("다음곡", "다음곡으로", "다음곡재생해줘", "다음곡으로넘겨줘", "다음곡틀어줘"),
-        Action.PREVIOUS to setOf("이전곡", "이전곡으로", "이전곡재생해줘", "이전곡으로돌려줘", "이전곡틀어줘"))
+        Action.PLAY to setOf("재생", "재생해줘", "재생해주세요", "계속재생해줘", "다시재생해줘") + explicitPlay,
+        Action.PAUSE to setOf("일시정지", "일시정지해줘", "일시정지해주세요", "멈춰", "멈춰줘", "멈춰주세요") + explicitPause,
+        Action.NEXT to setOf("다음곡", "다음곡으로", "다음곡재생해줘", "다음곡으로넘겨줘", "다음곡틀어줘", "다음노래", "다음노래틀어줘", "다음노래재생해줘"),
+        Action.PREVIOUS to setOf("이전곡", "이전곡으로", "이전곡재생해줘", "이전곡으로돌려줘", "이전곡틀어줘", "이전노래", "이전노래틀어줘", "이전노래재생해줘"))
     // A named search uses an explicit prefix and keeps the actual query intact.
     // Do not turn a general question, a quote or a compound command into playback.
     private val searchPrefix = Regex("^(?:휴대폰\\s*)?음악\\s*검색\\s*재생(?:\\s*[:：]\\s*|\\s+)(.+)$")
@@ -89,10 +91,8 @@ internal object LocalMediaPolicy {
             return when {
                 command in actions.getValue(Action.NEXT) -> Action.NEXT
                 command in actions.getValue(Action.PREVIOUS) -> Action.PREVIOUS
-                command in setOf("다음노래", "다음노래틀어줘", "다음노래재생해줘") -> Action.NEXT
-                command in setOf("이전노래", "이전노래틀어줘", "이전노래재생해줘") -> Action.PREVIOUS
-                command in setOf("재생재개", "재생재개해줘", "재생계속해줘") -> Action.PLAY
-                command in setOf("재생일시정지", "재생일시정지해줘") -> Action.PAUSE
+                command in explicitPlay -> Action.PLAY
+                command in explicitPause -> Action.PAUSE
                 else -> null
             }
         }
