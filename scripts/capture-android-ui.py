@@ -1523,7 +1523,23 @@ def check_lyrics_input(root, size, out, case):
         assert_disabled_action(root, start, size)
         _, root = seek_label(root, "가사 HUD", size, direction=-1, steps=24)
         root = type_field(root, size, field, "[00:01]", prepend=True)
-        _, root = seek_label(root, "[00:01]NoTimestamp", size, direction=-1, steps=24)
+        # IME dismissal can restore the viewport above OR below the editor.
+        # Locate the actual labeled EditText in both directions; never accept
+        # a substring elsewhere or bypass the exact retained-draft assertion.
+        for _, root, _, _ in scan_scroll_content(root, size):
+            editor = next((node for node in root.iter("node")
+                           if node.get("class", "").endswith("EditText")
+                           and node.get("package") == PACKAGE
+                           and node.get("enabled") == "true"
+                           and any(field in child.get("text", "") or field in child.get("content-desc", "")
+                                   for child in node.iter())
+                           and bounds(node)[2] > bounds(node)[0]
+                           and bounds(node)[3] > bounds(node)[1]), None)
+            if editor is not None:
+                assert editor.get("text") == "[00:01]NoTimestamp", "corrected LRC draft not retained"
+                break
+        else:
+            raise RuntimeError("corrected LRC editor not reachable after IME dismissal")
         _, root = seek_label(root, "줄마다 시간표 입력", size, steps=24)
         assert not matching_nodes(root, "시간표가 없는 LRC 줄"), "stale field error after correction"
         save_check(out, case + "-lyrics-corrected", tree()[0])
