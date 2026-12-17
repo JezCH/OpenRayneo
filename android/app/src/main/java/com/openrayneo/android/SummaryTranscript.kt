@@ -20,7 +20,7 @@ import org.json.JSONObject
  */
 internal object SummaryTranscript {
     /** The transcript one request carries, in record order. */
-    fun payload(segments: List<SpeechSegment>): JSONArray = JSONArray().apply {
+    fun payload(segments: List<SpeechSegment>, flagged: Set<String> = emptySet()): JSONArray = JSONArray().apply {
         segments.forEach { segment ->
             put(JSONObject()
                 .put("id", segment.id)
@@ -32,7 +32,9 @@ internal object SummaryTranscript {
                 // How the speaker was decided (`voiceprint`, `manual`, `mixed`, `unknown`): the
                 // answer must not upgrade a guessed identity to a fact, and this is the only
                 // recognition detail that changes what it may say.
-                .put("identityBasis", segment.identityBasis))
+                .put("identityBasis", segment.identityBasis)
+                // Said around a moment the user flagged while recording ([SummaryMarkerFocus]).
+                .apply { if (segment.id in flagged) put("userFlagged", true) })
         }
     }
 }

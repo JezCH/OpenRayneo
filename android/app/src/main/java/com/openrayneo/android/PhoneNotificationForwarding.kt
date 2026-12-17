@@ -52,7 +52,10 @@ internal object PhoneNotificationForwarding {
         val now = SystemClock.elapsedRealtime()
         if (!deliveryGate.canAttempt(now)) return
         val appName = runCatching { context.packageManager.getApplicationLabel(context.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
-        val message = if (unlocked && pkg in previews(context) && notification.category != Notification.CATEGORY_CALL) {
+        // Stock Android recognizes additional call-state signals even when CATEGORY_CALL is absent.
+        // A hint is sufficient to redact the preview, but never grants forwarding permission.
+        val callSignal = CallNotificationSignal.matches(notification.category, pkg, notification.channelId)
+        val message = if (unlocked && pkg in previews(context) && !callSignal) {
             val extras = notification.extras
             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             val body = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
@@ -62,7 +65,7 @@ internal object PhoneNotificationForwarding {
         val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100))
         // Only digest text already permitted for display, never hidden extras.
         val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
-            item.postTime, NotificationDeliveryGate.digest(preview.body))
+            item.postTime, NotificationDeliveryGate.digest(preview.body), packageName = pkg)
         deliveryGate.deliverIfNew(event, now) { sink(preview) }
     }
 }
