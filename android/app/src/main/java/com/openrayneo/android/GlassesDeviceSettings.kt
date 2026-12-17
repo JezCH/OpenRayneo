@@ -59,10 +59,46 @@ internal fun JSONObject.deviceFlag(key: String): Boolean? = when (val value = op
     is Number -> when (value.toDouble()) { 0.0 -> false; 1.0 -> true; else -> null }
     else -> null
 }
+/** Exact numeric readback: do not accept fractional numbers, strings, or missing values. */
+internal fun exactDeviceInt(value: Any?): Int? {
+    val number = (value as? Number)?.toDouble() ?: return null
+    return number.toInt().takeIf { number == it.toDouble() }
+}
+
+/** All requested fields must be present in the same raw reply, not a merged cache. */
+internal fun settingIntsMatch(snapshot: JSONObject?, expected: Map<String, Int>): Boolean? {
+    val actual = expected.keys.associateWith { key -> exactDeviceInt(snapshot?.opt(key)) }
+    if (actual.values.any { it == null }) return null
+    return expected.all { (key, value) -> actual[key] == value }
+}
+
+/** The stock privacy command writes all four numeric fields. LED is a level (1..6),
+ * not a Boolean. Read the whole group before changing one of its fields. */
+internal data class PrivacyWireSnapshot(val mic: Boolean, val led: Int, val autoLed: Boolean, val log: Boolean) {
+    fun updated(flags: Map<String, Boolean>, ledLevel: Int?): PrivacyWireSnapshot {
+        require(flags.keys.all { it in setOf("mic_switch", "led_auto_light", "log_switch") })
+        require(ledLevel == null || ledLevel in 1..6)
+        return copy(mic = flags["mic_switch"] ?: mic, led = ledLevel ?: led,
+            autoLed = flags["led_auto_light"] ?: autoLed, log = flags["log_switch"] ?: log)
+    }
+    fun json(): JSONObject = JSONObject().put("mic_switch", if (mic) 1 else 0)
+        .put("led_light", led).put("led_auto_light", if (autoLed) 1 else 0)
+        .put("log_switch", if (log) 1 else 0)
+    companion object {
+        fun read(group: JSONObject?): PrivacyWireSnapshot? {
+            group ?: return null
+            val mic = group.deviceFlag("mic_switch") ?: return null
+            val led = exactDeviceInt(group.opt("led_light"))?.takeIf { it in 1..6 } ?: return null
+            val autoLed = group.deviceFlag("led_auto_light") ?: return null
+            val log = group.deviceFlag("log_switch") ?: return null
+            return PrivacyWireSnapshot(mic, led, autoLed, log)
+        }
+    }
+}
+
 internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit,
     private val rewindReady: () -> Boolean = { false }) {
     @Volatile var state = DeviceSettingsState(); private set
-    private val reported = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val main = Handler(Looper.getMainLooper())
     private var revision = 0L
     // Facts belong to one authenticated connection. A settlement posted from the read worker must
@@ -349,7 +385,6 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         // cleaning a cancelled transfer. Keep its own state until its callback.
         state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
             offlineImportNotice = state.offlineImportNotice, nativeLive = state.nativeLive)
-        reported.clear()
         recorderAttempts = 0; recorderReadbackScheduled = false; startWaitReads = 0; recorderDemand.reset()
         main.removeCallbacksAndMessages(null)
         changed()
@@ -364,14 +399,14 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         val settings = checkNotNull(readSettingsForVoice()) { "안경 설정 회신 없음" }
         return status to settings
     }
-    fun brightness(value: Int) { require(value in 1..17); apply("brightness_change", 2, 3, payload(value), "brightness") { it.status.deviceInt("brightness") == value } }
+    fun brightness(value: Int) { require(value in 1..17); apply("brightness_change", 2, 3, payload(value), "brightness") { settingIntsMatch(it.status, mapOf("brightness" to value)) } }
     fun display(height: Int, distance: Int) {
         require(height in 1..6 && distance in 1..3)
         apply("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString()), "displayConfig") {
-            it.settings.optJSONObject("displayConfig")?.let { v -> v.deviceInt("height") == height && v.deviceInt("distance") == distance } == true
+            settingIntsMatch(it.settings.optJSONObject("displayConfig"), mapOf("height" to height, "distance" to distance))
         }
     }
-    fun autoLock(seconds: Int) { require(seconds in listOf(5,10,15,25,40,60,120)); apply("auto_lock_time", 5, 6, payload(seconds), "autoLockTime") { it.settings.deviceInt("autoLockTime") == seconds } }
+    fun autoLock(seconds: Int) { require(seconds in listOf(5,10,15,25,40,60,120)); apply("auto_lock_time", 5, 6, payload(seconds), "autoLockTime") { settingIntsMatch(it.settings, mapOf("autoLockTime" to seconds)) } }
     private data class WakeupValues(val enabled: Boolean, val angle: Int, val crown: Int)
     private fun wakeupValues(settings: JSONObject?): WakeupValues? {
         val wake = settings?.optJSONObject("wakeupConfig") ?: return null
@@ -442,16 +477,33 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun crown(direction: Int, double: Int, longPress: Int) {
         require(direction in 0..1 && double in 0..9 && longPress in 0..9 && longPress != 6)
         apply("crown_config", 5, 6, payload(value = direction, data = JSONObject().put("double", double).put("longPress", longPress).toString()), "crownConfig") { s ->
-            s.settings.optJSONObject("crownConfig")?.let { it.deviceInt("direction") == direction && it.deviceInt("double") == double && it.deviceInt("longPress") == longPress } == true }
+            settingIntsMatch(s.settings.optJSONObject("crownConfig"), mapOf("direction" to direction, "double" to double, "longPress" to longPress)) }
     }
     fun language(value: String) {
         require(state.settings.optJSONArray("supportedLanguages")?.let { a -> (0 until a.length()).any { a.getString(it) == value } } == true)
-        apply("language_change", 5, 6, payload(data = JSONObject().put("currentLang", value).toString()), "currentLang") { it.settings.optString("currentLang") == value }
+        apply("language_change", 5, 6, payload(data = JSONObject().put("currentLang", value).toString()), "currentLang") { (it.settings.opt("currentLang") as? String)?.takeIf(String::isNotBlank)?.let { actual -> actual == value } }
     }
-    fun privacy(values: Map<String, Boolean>) {
-        val data = JSONObject(checkNotNull(state.settings.optJSONObject("privacyConfig")).toString())
-        values.forEach { (key, value) -> require(key in setOf("mic_switch", "led_light", "led_auto_light", "log_switch")); data.put(key, if (value) 1 else 0) }
-        apply("privacy_config", 5, 6, payload(data = data.toString()), "privacyConfig") { s -> values.all { (key, value) -> s.settings.optJSONObject("privacyConfig")?.deviceFlag(key) == value } }
+    fun privacy(values: Map<String, Boolean>, ledLevel: Int? = null) {
+        check(state.loaded)
+        require(values.keys.all { it in setOf("mic_switch", "led_auto_light", "log_switch") })
+        require(ledLevel == null || (ledLevel in 1..6 && state.initialization.firmwareVersion == "1.0.7.15"))
+        val changes = values.toMap()
+        fun readPrivacy(): PrivacyWireSnapshot? = readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+            requirePreferred = true, prefer = { PrivacyWireSnapshot.read(it.optJSONObject("privacyConfig")) != null })
+            ?.let { PrivacyWireSnapshot.read(it.optJSONObject("privacyConfig")) }
+        perform {
+            val before = readPrivacy() ?: error("개인정보 설정 전체 회신 미확인 · 변경하지 않았습니다.")
+            val target = before.updated(changes, ledLevel)
+            if (target == before) return@perform "개인정보 설정이 이미 요청값과 일치합니다."
+            val missing = sendSettingChange("privacy_config", 5, 6, payload(data = target.json().toString()))
+            val actual = readPrivacy()
+            when {
+                actual == null -> "개인정보 설정 전송 · 전체 재조회 미확인"
+                actual == target -> "안경 재조회로 확인됨"
+                missing -> "변경 응답 미수신 · 개인정보 재조회 값이 요청과 다릅니다."
+                else -> "개인정보 재조회 값이 요청과 다릅니다."
+            }
+        }
     }
     /** Explicit device-side AI switch, independent of the phone's response setting.
      * Require a fresh reported value; never treat an ACK or cached merged value as success. */
@@ -493,37 +545,47 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
     fun voiceWake(enabled: Boolean) = apply("set_ai_voice_wakeup", 16, 17, payload(mode = if (enabled) 1 else 0), "voiceAssistantConfig") {
-        it.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup") == enabled
+        it.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("voiceWakeup")?.let { actual -> actual == enabled }
     }
     /** Firmware barge-in ("对话打断"): while the assistant answers, speaking cuts it off and starts a new turn. */
     fun interrupt(enabled: Boolean) = apply("set_ai_work_mode", 16, 17, payload(mode = if (enabled) 1 else 0), "voiceAssistantConfig") {
-        it.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("workMode") == enabled
+        it.settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("workMode")?.let { actual -> actual == enabled }
     }
     /** Firmware wake word: 1 = 小雷小雷 (Chinese), 2 = English wake word. */
     fun wakeWord(word: Int) {
         require(word in 1..2)
         apply("set_ai_wakeup_word", 16, 17, payload(mode = word), "voiceAssistantConfig") {
-            it.settings.optJSONObject("voiceAssistantConfig")?.deviceInt("wakeupWord") == word
+            settingIntsMatch(it.settings.optJSONObject("voiceAssistantConfig"), mapOf("wakeupWord" to word))
         }
     }
     fun units(time: Int, temperature: Int, measurement: Int) {
         require(listOf(time, temperature, measurement).all { it in 1..2 })
         val data = JSONObject(checkNotNull(state.settings.optJSONObject("systemUnitsConfig")).toString())
             .put("time_format", time).put("temp_unit", temperature).put("measurement", measurement)
-        apply("system_unints_config", 5, 6, payload(data = data.toString()), "systemUnitsConfig") { s -> s.settings.optJSONObject("systemUnitsConfig")?.let {
-            it.deviceInt("time_format") == time && it.deviceInt("temp_unit") == temperature && it.deviceInt("measurement") == measurement } == true }
+        apply("system_unints_config", 5, 6, payload(data = data.toString()), "systemUnitsConfig") { s -> settingIntsMatch(s.settings.optJSONObject("systemUnitsConfig"),
+            mapOf("time_format" to time, "temp_unit" to temperature, "measurement" to measurement)) }
     }
-    private fun apply(command: String, type: Int, reply: Int, payload: JSONObject, field: String, matches: (DeviceSettingsState) -> Boolean) {
+    private fun apply(command: String, type: Int, reply: Int, payload: JSONObject, field: String, matches: (DeviceSettingsState) -> Boolean?) {
         check(state.loaded)
         perform { applyBlocking(command, type, reply, payload, field, matches) }
     }
     private fun applyBlocking(command: String, type: Int, reply: Int, payload: JSONObject, field: String,
-                              matches: (DeviceSettingsState) -> Boolean): String {
-        val before = System.nanoTime()
+                              matches: (DeviceSettingsState) -> Boolean?): String {
         val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
-        readAll()
-        return if ((reported[field] ?: 0) < before) "전송됨, 기기가 아직 새 값을 보고하지 않음"
-            else if (matches(state)) "안경 재조회로 확인됨" else if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름" else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+        // A fresh group containing only other fields cannot confirm a requested value
+        // inherited from the merged UI cache. A write ACK cannot confirm it either.
+        val isStatus = field == "brightness"
+        fun snapshot(raw: JSONObject) = if (isStatus) DeviceSettingsState(status = raw) else DeviceSettingsState(settings = raw)
+        val raw = readLauncherSnapshot(if (isStatus) 1 else 4,
+            if (isStatus) "request_general_status" else "request_general_settings",
+            if (isStatus) "generalStatus" else "generalSettings",
+            requirePreferred = true, prefer = { matches(snapshot(it)) != null })
+        return when (raw?.let { matches(snapshot(it)) }) {
+            true -> "안경 재조회로 확인됨"
+            false -> if (acknowledgementMissing) "변경 응답을 받지 못했고 현재 재조회 값이 요청과 다름"
+                else "기기 재조회 값이 요청과 다릅니다. 현재 값을 확인하세요"
+            null -> "전송됨, 기기가 아직 새 값을 보고하지 않음"
+        }
     }
     private fun sendSettingChange(command: String, type: Int, reply: Int, payload: JSONObject): Boolean {
         return try {
@@ -609,10 +671,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             requirePreferred = true, prefer = ::preparationSnapshotComplete)
     private fun readSettingsForVoice(overBle: Boolean = false): JSONObject? =
         readLauncherSnapshot(4, "request_general_settings", "generalSettings", overBle)
-    private fun exactInt(value: Any?): Int? {
-        val number = (value as? Number)?.toDouble() ?: return null
-        return number.toInt().takeIf { number == it.toDouble() }
-    }
+    private fun exactInt(value: Any?): Int? = exactDeviceInt(value)
     private fun executeSettingVoice(command: LocalDeviceQuery.Command): String {
         val kind = command.kind
         val height = kind in setOf(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ, LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET)
@@ -734,14 +793,13 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
     fun observe(type: Int, body: JSONObject) {
-        val now = System.nanoTime()
         // Any report of a fact for this connection settles it, whatever read asked for it.
         body.optJSONObject("generalStatus")?.takeIf { it.length() > 0 }?.let { data ->
-            data.keys().forEach { reported[it] = now }; state = state.copy(status = merge(state.status, data))
+            state = state.copy(status = merge(state.status, data))
             report(InitializationFact.STATUS, FactOutcome.REPORTED)
         }
         body.optJSONObject("generalSettings")?.takeIf { it.length() > 0 }?.let { data ->
-            data.keys().forEach { reported[it] = now }; state = state.copy(settings = merge(state.settings, data), loaded = true)
+            state = state.copy(settings = merge(state.settings, data), loaded = true)
             report(InitializationFact.SETTINGS, FactOutcome.REPORTED)
         }
         val command = body.optString("cmd"); val payload = body.optJSONObject("payload")
@@ -753,7 +811,6 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                     val normalized = JSONObject()
                     listOf("ai_state" to "enabled", "ai_voice_wakeup" to "voiceWakeup", "ai_work_mode" to "workMode", "ai_wakeup_word" to "wakeupWord").forEach { (wire, key) -> if (data.has(wire)) normalized.put(key, data.opt(wire)) }
                     state = state.copy(settings = merge(state.settings, JSONObject().put("voiceAssistantConfig", normalized)))
-                    reported["voiceAssistantConfig"] = now
                 } else {
                     state = state.copy(settings = merge(state.settings, JSONObject().put("systemUnitsConfig", data)))
                     // A same-command payload may be an ACK echo; only full settings reads confirm unit writes.
