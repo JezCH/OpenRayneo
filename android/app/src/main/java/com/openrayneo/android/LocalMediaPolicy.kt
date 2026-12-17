@@ -77,11 +77,25 @@ internal object LocalMediaPolicy {
         if (text.length > 160 || text.any { it.isISOControl() }) return null
         if (searchTarget(text) != null) return Action.SEARCH
         val compact = Normalizer.normalize(text, Normalizer.Form.NFC).trim().filterNot(Char::isWhitespace)
-        val head = subject.find(compact) ?: return null
-        val tail = compact.substring(head.range.last + 1)
-        if (tail.trimEnd('?', '？', '.', '。', '!', '！') in queries) return Action.READ
+        val head = subject.find(compact)
+        val tail = if (head == null) compact else compact.substring(head.range.last + 1)
+        if (head != null && tail.trimEnd('?', '？', '.', '。', '!', '！') in queries) return Action.READ
         if (tail.endsWith('?') || tail.endsWith('？')) return null
         val command = tail.trimEnd('.', '。', '!', '！')
+        // Stock local music intents allow a track command without repeating the music subject.
+        // Keep exact Korean track/transport phrases only; never claim generic "stop",
+        // "next", or "play" outside the existing explicit music grammar.
+        if (head == null) {
+            return when {
+                command in actions.getValue(Action.NEXT) -> Action.NEXT
+                command in actions.getValue(Action.PREVIOUS) -> Action.PREVIOUS
+                command in setOf("다음노래", "다음노래틀어줘", "다음노래재생해줘") -> Action.NEXT
+                command in setOf("이전노래", "이전노래틀어줘", "이전노래재생해줘") -> Action.PREVIOUS
+                command in setOf("재생재개", "재생재개해줘", "재생계속해줘") -> Action.PLAY
+                command in setOf("재생일시정지", "재생일시정지해줘") -> Action.PAUSE
+                else -> null
+            }
+        }
         return actions.entries.firstOrNull { command in it.value }?.key
     }
 }
