@@ -54,7 +54,7 @@ class DiagnosticTimelineTest {
         val t = DiagnosticTimeline(limit = 12, categoryLimit = 3)
         t.add(1, "wire-0x20", "rx=SPP type=2 mode=0 version=1 code=0")
         t.add(2, "wire-0x20", "rx=SPP type=4 mode=0 version=1 ")
-        t.add(3, "wire-0x20", "rx=SPP type=50 mode=0 version=1 ")
+        t.add(3, "wire-0x20", "rx=SPP type=3 mode=0 version=1 reason_code=1")
         t.add(4, "voice-wire", "rx 0x0d type=8 rc=1")
         repeat(20) {
             t.add(5L + it * 2, "wire-0x20", "rx=SPP type=54 mode=0 version=1 code=$it")
@@ -63,7 +63,7 @@ class DiagnosticTimelineTest {
         val rows = t.entries()
         assertTrue(rows.contains("1 | wire-0x20 | rx=SPP type=2 mode=0 version=1 code=0"))
         assertTrue(rows.any { "type=4 " in it && "wire-0x20" in it })
-        assertTrue(rows.any { "type=50 " in it })
+        assertTrue(rows.any { "type=3 " in it && "reason_code=1" in it })
         assertTrue(rows.any { "rx 0x0d type=8 " in it })
         assertEquals(20, t.droppedByCategory().getValue("wire-0x20"))
         assertEquals(18, t.droppedByCategory().getValue("voice-wire"))
