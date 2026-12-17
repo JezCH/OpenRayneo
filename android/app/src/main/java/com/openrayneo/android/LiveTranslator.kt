@@ -153,8 +153,12 @@ internal class LiveTranslator(
     private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
     private fun emit(source: String, target: String, final: Boolean, segment: NativeCaptionSegment? = null) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
+        if (source.isNotBlank() || target.isNotBlank()) idleClear.shown(android.os.SystemClock.elapsedRealtime())
         show(source, target, final, segment, segment?.let(nativeSpeakerLabels::get))
     }
+    private val idleClear = CaptionIdleClear()
+    /** Stock Auto-clear seconds (0 keeps the last caption); refreshed by the owner's tick. */
+    @Volatile var captionClearSeconds = 0
     var diagnosticPartialSeen = false; private set
     var diagnosticFinalSeen = false; private set
     var diagnosticRoundStarted = false; private set
@@ -447,6 +451,7 @@ internal class LiveTranslator(
             resampler = ConversationAudio()
         }
         history.clear(); latestFinal = 0; sourceLine = ""; targetLine = ""; sourceFinal = false; failures = 0
+        idleClear.reset()
         autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
         if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
         conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
@@ -472,6 +477,12 @@ internal class LiveTranslator(
     /** Existing service tick; healthy silence is not a stalled ASR worker. */
     fun poll(now: Long) {
         if (wakeWindow?.expired(now) == true) { stop("한국어 호출 대기 종료"); gaveUp(); return }
+        if (active && !nativeAudioPaused && !wakeActive && idleClear.due(now, captionClearSeconds)) {
+            idleClear.fired()
+            sourceLine = ""; targetLine = ""; sourceFinal = false; nativeDisplaySegment = null
+            mediaFinalSource = ""; mediaFinalTarget = ""
+            show("", "", true, null, null)
+        }
         val fault = synchronized(this) {
             if (!active || nativeAudioPaused) return
             val round = asr ?: return

@@ -44,7 +44,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         4 to listOf("memorySuggestOnSend", "memorySuggestionDays", "memorySuggestionLimit"),
         5 to listOf("memoryPrompt", "memoryAutoSummary", "modelUrl", "modelName", "modelKey"),
         6 to listOf("voiceAlwaysOnStart", "fastRealtimeHints", ReplyCoachPolicy.KEY, ReplyCoachPolicy.SCENE_KEY, ReplyCoachPolicy.COUNT_KEY),
-        7 to listOf("answerClearSeconds", "answerMaxChars")
+        7 to listOf("answerClearSeconds", CaptionIdleClear.KEY, "answerMaxChars")
     )
     val vocabularyKey = SpeechEnginePolicy.NATIVE_VOCABULARY_KEY
     val vocabularyDraft = drafts[vocabularyKey].orEmpty()
@@ -369,6 +369,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         if (category == 7) {
         SectionLabel("안경 답변 표시")
         VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
+        VoiceField(model, CaptionIdleClear.KEY, "실시간 자막·통역에서 새 음성이 없을 때 화면 지우기까지 초 (0이면 유지, 순정 기본 30)", "0")
         VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
         UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
         }
@@ -430,6 +431,7 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
                 category == 7 && drafts["answerMaxChars"].orEmpty().isNotBlank() && drafts["answerMaxChars"]?.toIntOrNull() !in 0..1000 -> 7 to "답변 최대 글자 수는 0~1000이어야 함"
                 category == 3 && drafts["selfVoiceMarginDb"].orEmpty().isNotBlank() && drafts["selfVoiceMarginDb"]?.toDoubleOrNull()?.let { it in 0.0..30.0 } != true -> 3 to "본인 목소리 판단 기준은 0~30 dB여야 함"
                 category == 7 && drafts["answerClearSeconds"].orEmpty().isNotBlank() && drafts["answerClearSeconds"]?.toIntOrNull() !in 0..3600 -> 7 to "화면 지우기 지연은 0~3600초여야 함"
+                category == 7 && drafts[CaptionIdleClear.KEY].orEmpty().isNotBlank() && drafts[CaptionIdleClear.KEY]?.toIntOrNull() !in 0..CaptionIdleClear.MAX_SECONDS -> 7 to "자막 지우기 지연은 0~3600초여야 함"
                 else -> null
             }
             error = problem?.second
