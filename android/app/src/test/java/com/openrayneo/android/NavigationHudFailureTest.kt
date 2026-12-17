@@ -153,7 +153,7 @@ class NavigationHudFailureTest {
         val reconnected = GlassesCoordinator.reduce(lost.state, GlassesEvent.LinkChanged(LinkState(LinkPhase.FULL)))
         assertEquals(DisplayIntent.Navigation, reconnected.state.intent)
         assertEquals(PageMode.NAVIGATION, reconnected.state.session?.mode)
-        assertEquals("current direction", reconnected.state.session?.content?.primary)
+        assertEquals("current direction", reconnected.state.session?.content?.text)
         assertTrue(reconnected.effects.any { it is GlassesEffect.StartPage })
     }
 
