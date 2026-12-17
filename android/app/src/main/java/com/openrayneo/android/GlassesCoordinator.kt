@@ -52,12 +52,12 @@ internal object GlassesCoordinator {
             state = state.copy(session = null, audio = AudioState())
         }
         // Abandoning a navigation-dependent display must also retire its feed.
-        // A normal answer overlay still restores navigation; only the error
-        // paths below cancel it. An unrelated page failure does not stop it.
-        fun stopFailedNavigation(page: PageSession) {
+        // A normal answer overlay still restores navigation; abandonment
+        // cancels it. An unrelated page does not stop the feed.
+        fun stopAbandonedNavigation(page: PageSession?) {
             val answer = state.intent as? DisplayIntent.Answer
             if ((state.navigation.enabled || state.navigation.frame != null) &&
-                (page.mode == PageMode.NAVIGATION || state.intent == DisplayIntent.Navigation ||
+                (page?.mode == PageMode.NAVIGATION || state.intent == DisplayIntent.Navigation ||
                     answer?.returnTo == ReturnTarget.NAVIGATION)) {
                 state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
                 effects += GlassesEffect.StopFollowing
@@ -264,7 +264,7 @@ internal object GlassesCoordinator {
                         if (closeError != null) {
                             // A thrown executor close can still own its local SID.
                             // Retire that executor as well; never transfer an unconfirmed lease.
-                            stopFailedNavigation(session)
+                            stopAbandonedNavigation(session)
                             resetSession()
                             setIntent(DisplayIntent.Idle)
                             state = state.copy(error = closeError, blockedRevision = state.revision,
@@ -284,6 +284,9 @@ internal object GlassesCoordinator {
                         setIntent(DisplayIntent.Idle)
                     }
                     is PageSignal.Ended -> {
+                        // Matched terminal page control abandons its return target.
+                        // Keeping the feed enabled would block a fresh feature.
+                        stopAbandonedNavigation(session)
                         resetSession()
                         setIntent(DisplayIntent.Idle)
                         state = state.copy(ownership = DisplayOwnership.YIELDED, error = signal.message,
@@ -334,7 +337,7 @@ internal object GlassesCoordinator {
                         is PageSignal.Failed -> {
                             // Cancel the failed intent rather than reopening it after close.
                             // Check its return target before setIntent discards it.
-                            stopFailedNavigation(session)
+                            stopAbandonedNavigation(session)
                             setIntent(DisplayIntent.Idle)
                             state = state.copy(session = session.copy(failureCloseRequiresPeer = true),
                                 error = signal.message, blockedRevision = state.revision, answerPermit = null)
@@ -359,7 +362,7 @@ internal object GlassesCoordinator {
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {
-                state.session?.let { stopFailedNavigation(it) }
+                state.session?.let { stopAbandonedNavigation(it) }
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(error = "안경 화면 종료 미확인 · 안경 화면을 종료한 뒤 연결을 다시 시작하세요",
@@ -369,6 +372,9 @@ internal object GlassesCoordinator {
                 if (state.ownership == DisplayOwnership.YIELDED && state.session == null && state.intent == DisplayIntent.Idle)
                     return GlassesTransition(state.copy(nativeHintEnded = false, nativeNavigationClosePending = false,
                         mediaSubtitleInterrupted = false, error = event.description), emptyList())
+                // The service cancels its voice handoff on external ownership.
+                // Retire a navigation-dependent display before losing its intent.
+                stopAbandonedNavigation(state.session)
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(ownership = DisplayOwnership.YIELDED, error = event.description)
