@@ -304,11 +304,23 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 }
             }
             settings.optJSONObject("privacyConfig")?.let { privacy ->
-                val labels = linkedMapOf("mic_switch" to "안경 마이크", "led_light" to "표시등", "led_auto_light" to "표시등 자동 밝기", "log_switch" to "기기 로그")
+                val labels = linkedMapOf("mic_switch" to "안경 마이크", "led_auto_light" to "표시등 자동 밝기", "log_switch" to "기기 로그")
                 val values = remember(privacy.toString()) { mutableStateMapOf<String, Boolean>().apply { labels.keys.forEach { key -> privacy.deviceFlag(key)?.let { put(key, it) } } } }
-                if (values.isNotEmpty()) SettingsSection("개인정보 및 하드웨어") {
+                val currentLevel = exactDeviceInt(privacy.opt("led_light"))?.takeIf { it in 1..6 }
+                var ledLevel by remember(currentLevel) { mutableStateOf(currentLevel) }
+                val ledEditable = snapshot.initialization.firmwareVersion == "1.0.7.15"
+                if (values.isNotEmpty() || currentLevel != null) SettingsSection("개인정보 및 하드웨어") {
                     labels.forEach { (key, label) -> values[key]?.let { SettingsToggle(label, it, editable, reported = privacy.deviceFlag(key)) { values[key] = it } } }
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.privacy(values.toMap()) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("개인정보 설정 적용") }
+                    currentLevel?.let { reported ->
+                        if (ledEditable) SettingsChoice("표시등 밝기", ledLevel ?: reported, (1..6).map { it to "${it}단계" },
+                            editable, reported = reported) { ledLevel = it }
+                        else Note("표시등 밝기: ${reported}단계 · 현재 펌웨어에서 변경 규격 미확인")
+                    }
+                    val changes = values.filter { (key, value) -> privacy.deviceFlag(key) != value }
+                    val levelChange = ledLevel.takeIf { ledEditable && it != currentLevel }
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.privacy(changes, levelChange) } },
+                        enabled = editable && (changes.isNotEmpty() || levelChange != null),
+                        modifier = Modifier.fillMaxWidth()) { Text("개인정보 설정 적용") }
                 }
             }
             settings.optJSONObject("voiceAssistantConfig")?.deviceFlag("enabled")?.let { current ->
