@@ -231,7 +231,15 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
         private fun rowPriority(row: String): Int {
             val category = row.substringAfter(" | ").substringBefore(" | ")
             return when {
-                category == "link-user-observation" -> 3
+                category == "link-user-observation" -> 4
+                // Retain the actual START/END and wake lifecycle observations in
+                // labelled trials, too. Scope prefixes precede producer details.
+                category == "navigation-start-wire" ||
+                    category == "navigation-action" && (" close pending;" in row ||
+                        " retired navigation peer END" in row || " late correlated native END" in row ||
+                        " competing preset END correlated" in row) ||
+                    category == "wire-0x20" && listOf(1, 2, 3, 4, 50).any { " type=$it " in "$row " } ||
+                    category == "voice-wire" && " rx 0x0d type=8 " in "$row " -> 3
                 category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate",
                     "hint-result", "voice-delivery") ||
                     category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
@@ -245,7 +253,8 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
             category.startsWith("native-menu-") || category.startsWith("wire-") ||
             category in setOf("service", "firmware", "connection", "host-capability", "display-wire",
                 "voice-wire", "request-wire", "native-gate", "audio", "caption", "caption-latency", "voice-delivery", "hint-result", "display",
-                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup", "navigation-handoff")
+                "navigation-reply", "navigation-schema", "navigation-wire", "navigation", "navigation-setup", "navigation-handoff",
+                "navigation-start-wire", "navigation-action")
     }
 }
 
