@@ -29,12 +29,12 @@ internal object PhoneNotificationForwarding {
         reset()
     }
 
-    data class Preview(val title: String, val body: String)
+    data class Preview(val title: String, val body: String, val sourceAppId: String, val sourcePostedAt: Long)
     var deliver: ((Preview) -> Boolean)? = null
     private val deliveryGate = NotificationDeliveryGate()
     private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|verification|passcode|password|one.time|\\botp\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
-    fun reset() = deliveryGate.reset()
+    fun reset(keepRecent: Boolean = false) = deliveryGate.reset(keepRecent)
     fun removed(key: String) = deliveryGate.removed(key)
     fun onPosted(context: Context, item: StatusBarNotification) {
         val sink = deliver ?: return
@@ -58,11 +58,19 @@ internal object PhoneNotificationForwarding {
         val message = if (unlocked && pkg in previews(context) && !callSignal) {
             val extras = notification.extras
             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            // Stock 1.0.30's native event allowlist includes bigText and textLines.
+            // Keep the existing compact preview first; only fill a missing body.
+            // Do not forward an inbox's entire history.
             val body = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                .ifBlank { extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty() }
+                .ifBlank {
+                    extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                        ?.lastOrNull { !it.isNullOrBlank() }?.toString().orEmpty()
+                }
             if (sensitive.containsMatchIn(title + " " + body)) "새 알림"
             else listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "새 알림" }
         } else "새 알림"
-        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100))
+        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100), pkg, item.postTime)
         // Only digest text already permitted for display, never hidden extras.
         val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
             item.postTime, NotificationDeliveryGate.digest(preview.body), packageName = pkg)

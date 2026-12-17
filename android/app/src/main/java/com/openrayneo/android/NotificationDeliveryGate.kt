@@ -17,9 +17,16 @@ internal class NotificationDeliveryGate {
     private val stockInstances = linkedMapOf<ActiveInstance, Long>()
     private var lastSent: Long? = null
 
-    fun reset() { recent.clear(); stockInstances.clear(); lastSent = null }
+    fun reset(keepRecent: Boolean = false) {
+        // Stock Android 1.0.30 retains ingress history across listener loss.
+        // The downstream 1.1.0 active-instance lifetime remains unverified.
+        if (!keepRecent) recent.clear()
+        stockInstances.clear()
+        lastSent = null
+    }
     fun removed(key: String) {
-        recent.keys.removeAll { it.key == key }
+        // Stock removes the active instance independently of its ingress cache.
+        // Keep exact-event history until expiry; a new postTime is still eligible.
         stockInstances.keys.removeAll { it.key == key }
     }
 

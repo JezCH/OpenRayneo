@@ -255,7 +255,6 @@ internal class NavigationNotifications : NotificationListenerService() {
 
     override fun onListenerDisconnected() {
         recovery!!.disconnected(reader)
-        PhoneNotificationForwarding.reset()
     }
 
     override fun onNotificationPosted(notification: StatusBarNotification) {
@@ -410,7 +409,13 @@ internal class NavigationNotifications : NotificationListenerService() {
                     resetBinding = { if (Build.VERSION.SDK_INT >= 34) requestUnbind(component) },
                     schedule = { task, delay -> main.postDelayed(task, delay) },
                     cancel = { main.removeCallbacks(it) },
-                    changed = NavigationFeed::connection,
+                    changed = { state ->
+                        // A replaced reader cannot reset delivery; only accepted readiness
+                        // transitions can. Permission loss still clears all metadata.
+                        if (state.phase != NotificationReadPhase.CONNECTED)
+                            PhoneNotificationForwarding.reset(keepRecent = state.phase != NotificationReadPhase.NOT_GRANTED)
+                        NavigationFeed.connection(state)
+                    },
                     replace = NavigationFeed::replace,
                     log = { Log.i("OpenRayneo", it) },
                 )

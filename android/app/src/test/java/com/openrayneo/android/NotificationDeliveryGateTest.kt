@@ -38,7 +38,10 @@ class NotificationDeliveryGateTest {
         assertFalse(gate.deliverIfNew(event(), 59999) { error("duplicate") })
         assertTrue(gate.deliverIfNew(event(), 60000) { true })
         gate.removed("a")
-        assertTrue(gate.deliverIfNew(event(), 63000) { true })
+        assertFalse(gate.deliverIfNew(event(), 63000) { error("late callback after removal") })
+        gate.reset(keepRecent = true)
+        assertFalse(gate.deliverIfNew(event(), 63000) { error("late callback after reconnect") })
+        assertTrue(gate.deliverIfNew(event(posted = 101), 63000) { true })
         gate.reset()
         assertTrue(gate.deliverIfNew(event(), 63000) { true })
     }
@@ -78,7 +81,11 @@ class NotificationDeliveryGateTest {
         assertFalse(gate.deliverIfNew(event(packageName = pkg), 0) { false })
         assertTrue(gate.deliverIfNew(event(packageName = pkg, posted = 101), 1) { true })
         gate.removed("a")
+        assertFalse(gate.deliverIfNew(event(packageName = pkg, posted = 101), 3001) { error("removed exact callback") })
         assertTrue(gate.deliverIfNew(event(packageName = pkg, posted = 102), 3001) { true })
+        gate.reset(keepRecent = true)
+        assertFalse(gate.deliverIfNew(event(packageName = pkg, posted = 102), 3002) { error("reconnected exact callback") })
+        assertTrue(gate.deliverIfNew(event(packageName = pkg, posted = 104), 3002) { true })
         gate.reset()
         assertTrue(gate.deliverIfNew(event(packageName = pkg, posted = 103), 3001) { true })
     }
