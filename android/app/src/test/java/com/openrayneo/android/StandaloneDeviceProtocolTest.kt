@@ -217,6 +217,41 @@ class StandaloneDeviceProtocolTest {
         assertTrue(transport.ownsCurrentNativeCapture())
         assertEquals(current, transport.wakeId)
     }
+    @Test fun stockExitRequiresParsedBodyBeforeRetiringPeerPage() {
+        var exits = 0
+        val transport = GlassesVoiceTransport({ _, claim, done -> if (claim()) done(Result.success(Unit)) },
+            {}, {}, {}, {}, {}, { fail(it) }, uncapturedPeerExit = { exits++ })
+        fun peer(type: Int, json: String) =
+            ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single()
+        transport.receive(peer(1, """{"rc":1}"""))
+        assertTrue(transport.releaseUnclaimedWake())
+        val offer = checkNotNull(transport.unclaimedPeerExitOffer)
+        val absent = ProtocolCodec.Frame(0x0d, 1, byteArrayOf(8, 1, 16, 8))
+        val invalid = listOf(absent) + listOf("", "null", "[]", "{", """{"rc":"bad"}""",
+            """{"rc":1.5}""", """{"rc":true}""").map { peer(8, it) }
+        for (frame in invalid) {
+            assertNull(StockAssistantExit.decode(frame.decodedMessage))
+            transport.receive(frame)
+            assertTrue(transport.peerVoiceOpen)
+            assertEquals(offer, transport.unclaimedPeerExitOffer)
+            assertEquals(0, exits)
+        }
+        val valid = peer(8, "{}")
+        assertEquals(0, StockAssistantExit.decode(valid.decodedMessage))
+        transport.receive(valid)
+        assertFalse(transport.peerVoiceOpen)
+        assertEquals(1, exits)
+        for (code in listOf(1, 2, 15, 28, 99)) {
+            transport.receive(peer(1, """{"rc":1}"""))
+            assertTrue(transport.releaseUnclaimedWake())
+            val terminal = peer(8, """{"rc":$code}""")
+            assertEquals(code, StockAssistantExit.decode(terminal.decodedMessage))
+            transport.receive(terminal)
+            assertFalse(transport.peerVoiceOpen)
+        }
+        assertEquals(6, exits)
+    }
+
     @Test fun explicitRecoveryExitIsOnceOnlyAndNeverInventsPeerExit() {
         data class Pending(val frame: ByteArray, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         val writes = mutableListOf<Pending>()
