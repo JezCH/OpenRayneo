@@ -458,54 +458,81 @@ def seek_exact_action(root, token, size, direction=1, steps=20, safe_scroll=Fals
     raise RuntimeError(f"exact clickable action not reachable: {token}")
 
 def check_caption_workspace(root, size, scale, out, case):
-    # Check the actual home shortcuts and selected mode without starting a
-    # session, pairing, requesting Android permission or using the microphone.
-    enter_tab("EDITH")
+    # Exercise both real entry surfaces without starting a session, pairing,
+    # requesting Android permission or using the microphone. The Functions
+    # list owns its own pictograms and route mapping, not the Home tiles.
+    modes = (
+        ("영상 자막", "휴대폰 재생음 · 영상·게임·음악", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
+        ("한영 통역", "주변 대화 · 안경 마이크", "한영 양방향 번역", "한영 양방향 통역 시작"),
+        ("주변 대화 자막", "주변 대화 · 안경 마이크", "한국어 자막 · 자동 번역", "주변 대화 한국어 자막 시작"),
+    )
+    checked = {"home": [], "functions": []}
     try:
-        _, root = tree()
-        _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
-        for title, expected_input, expected_output, start in (
-            ("영상 자막", "휴대폰 재생음 · 영상·게임·음악", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
-            ("한영 통역", "주변 대화 · 안경 마이크", "한영 양방향 번역", "한영 양방향 통역 시작"),
-            ("주변 대화 자막", "주변 대화 · 안경 마이크", "한국어 자막 · 자동 번역", "주변 대화 한국어 자막 시작"),
-        ):
-            node, root = seek_exact_action(root, title, size, steps=24)
-            tap_node(node)
-            raw, root = tree()
-            for expected in (expected_input, expected_output):
-                _, root = seek_label(root, expected, size, steps=24)
+        for surface, tab in (("home", "EDITH"), ("functions", "기능")):
+            enter_tab(tab)
+            _, root = tree()
+            if surface == "home":
+                _, root = seek_label(root, "바로 사용", size, direction=-1, steps=24)
+            else:
+                # The earlier navigation check can leave its GPX filter active.
+                # Clear it before testing the unfiltered list, not app data.
+                for _ in range(24):
+                    clear = matching_nodes(root, "검색어 지우기")
+                    if clear:
+                        tap_node(clear[0])
+                        _, root = tree()
+                        assert not matching_nodes(root, "검색어 지우기"), "Functions search did not clear"
+                        break
+                    if matching_nodes(root, "기능 찾기"):
+                        break
+                    scroll_content(root, size, -1)
+                    _, root = tree()
+                else:
+                    raise RuntimeError("Functions search field not reachable")
+            for index, (title, expected_input, expected_output, start) in enumerate(modes):
+                node, root = seek_entry_action(root, title, size)
+                if surface == "functions":
+                    save_check(out, case + "-caption-functions-entry-" + str(index), tree()[0])
+                tap_node(node)
+                _, root = tree()
+                for expected in (expected_input, expected_output):
+                    _, root = seek_label(root, expected, size, steps=24)
+                    parents = {child: parent for parent in root.iter() for child in parent}
+                    selected = False
+                    for candidate in matching_nodes(root, expected):
+                        current = candidate
+                        while current is not None and current.get("package") == PACKAGE:
+                            if current.get("checked") == "true" or current.get("selected") == "true":
+                                selected = True
+                                break
+                            current = parents.get(current)
+                    assert selected, surface + ": caption radio selection not confirmed: " + expected
+
+                _, root = seek_label(root, start, size, steps=24)
                 parents = {child: parent for parent in root.iter() for child in parent}
-                selected = False
-                for candidate in matching_nodes(root, expected):
+                disabled = False
+                for candidate in matching_nodes(root, start):
                     current = candidate
                     while current is not None and current.get("package") == PACKAGE:
-                        if current.get("checked") == "true" or current.get("selected") == "true":
-                            selected = True
+                        if current.get("enabled") == "false":
+                            disabled = True
                             break
                         current = parents.get(current)
-                assert selected, "caption radio selection not confirmed: " + expected
-
-            _, root = seek_label(root, start, size, steps=24)
-            parents = {child: parent for parent in root.iter() for child in parent}
-            disabled = False
-            for candidate in matching_nodes(root, start):
-                current = candidate
-                while current is not None and current.get("package") == PACKAGE:
-                    if current.get("enabled") == "false":
-                        disabled = True
-                        break
-                    current = parents.get(current)
-            assert disabled and visible_exact_action(root, start, size) is None, "disconnected caption start not demonstrably disabled: " + title
-            save_check(out, case + "-caption-" + str(("영상 자막", "한영 통역", "주변 대화 자막").index(title)), tree()[0])
-            adb("shell", "input", "keyevent", "4")
-            time.sleep(.7)
-            _, root = tree()
-            # Home scroll is restored by the existing navigation state holder.
-        return {"three_direct_modes": True, "selected_input_output": True, "disconnected_start_disabled": True}
+                assert disabled and visible_exact_action(root, start, size) is None, surface + ": disconnected caption start not demonstrably disabled: " + title
+                suffix = "-caption-" if surface == "home" else "-caption-functions-"
+                save_check(out, case + suffix + str(index), tree()[0])
+                checked[surface].append(title)
+                adb("shell", "input", "keyevent", "4")
+                time.sleep(.7)
+                _, root = tree()
+        assert all(len(titles) == len(modes) for titles in checked.values()), "caption entry coverage incomplete"
+        return {"three_direct_modes": True, "selected_input_output": True,
+                "disconnected_start_disabled": True, "entry_surfaces": checked}
     finally:
         # Return to tools for later checks. Never start or grant permission.
         back_to_root(out, case, "caption-workspace")
         enter_tab("기능")
+
 
 def clock_field(root, key):
     tagged = [n for n in root.iter("node") if n.get("package") == PACKAGE

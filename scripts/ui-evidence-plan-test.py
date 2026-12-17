@@ -133,6 +133,8 @@ def main():
           "a shared file must run every suite")
     check(suites_for(scope.PREFIX + "AssistantScreen.kt") == ("task-first", "ai-edit"),
           "AssistantScreen must select its two owning suites")
+    check(suites_for(scope.PREFIX + "UserHomeScreens.kt") == ("task-first", "ai-edit", "caption-ux"),
+          "Home and Functions caption entry changes must select caption-ux")
     check(suites_for(scope.PREFIX + "LocalClockPolicy.kt") == ("clock-ux",),
           "LocalClockPolicy must select clock-ux only")
     check(suites_for(scope.PREFIX + "KeyboardPanel.kt") == scope.ALL,
