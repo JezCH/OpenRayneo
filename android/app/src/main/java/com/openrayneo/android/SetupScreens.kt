@@ -297,7 +297,8 @@ internal fun SettingsScreen(
             else -> Icons.Outlined.Settings
         }
         // Match the same stable catalogue fields as settingShortcuts; never index live status.
-        return SettingsDestination(entry.title, summary, icon, entry.aliases, id = feature.id, searchDetail = entry.detail) {
+        return SettingsDestination(entry.title, summary, icon, entry.aliases, id = feature.id, searchDetail = entry.detail,
+            symbol = settingsDestinationSymbol(feature.id)) {
             open(checkNotNull(feature.route))
         }
     }
@@ -334,7 +335,10 @@ internal fun SettingsScreen(
         val entry = checkNotNull(feature.tool)
         val icon = when (feature.id) {
             "navigation" -> Icons.Outlined.NearMe
-            "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+            "content-tasks" -> Icons.Outlined.Checklist
+            "content-schedule" -> Icons.Outlined.CalendarToday
+            "content-weather" -> Icons.Outlined.WbSunny
+            "phone-media" -> Icons.Outlined.PlayArrow
             "local-clock" -> Icons.Outlined.Timer
             "records" -> Icons.Outlined.Description
             "teleprompter" -> Icons.Outlined.Description
@@ -343,7 +347,7 @@ internal fun SettingsScreen(
             else -> Icons.Outlined.GraphicEq
         }
         SettingsDestination(entry.title, listOf(entry.group, entry.detail).filter { it.isNotBlank() }.joinToString(" · "),
-            icon, entry.aliases, id = feature.id) {
+            icon, entry.aliases, id = feature.id, symbol = settingsDestinationSymbol(feature.id)) {
             feature.route?.let(open) ?: feature.tab?.let(navigate)
         }
     }
@@ -365,13 +369,13 @@ internal fun SettingsScreen(
         matches.forEach { (group, rows) ->
             SectionLabel(group)
             SettingsGroup {
-                rows.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
+                rows.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, symbol = row.symbol, click = row.open) } }
             }
         }
         if (shortcuts.isNotEmpty()) {
             SectionLabel("기능·지식 바로가기")
             SettingsGroup {
-                shortcuts.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, row.open) } }
+                shortcuts.forEach { row -> key(row.id) { SettingsRow(row.title, row.summary, row.icon, symbol = row.symbol, click = row.open) } }
             }
         }
         if (matches.isEmpty() && shortcuts.isEmpty() && !showAppearance) {
@@ -396,6 +400,19 @@ internal fun SettingsScreen(
     }
 }
 
+// The same feature keeps its command glyph in the settings catalogue and tool search.
+// Match the existing function screen vocabulary; labels remain the primary description.
+private fun settingsDestinationSymbol(id: String): OpticalCommand? = when (id) {
+    "captions" -> OpticalCommand.CAPTION
+    "teleprompter" -> OpticalCommand.PROMPTER
+    "navigation" -> OpticalCommand.ROUTE
+    "local-clock" -> OpticalCommand.CLOCK
+    "records" -> OpticalCommand.RECORD
+    "korean-wake" -> OpticalCommand.WAKE
+    "voice-output", "display-controls" -> OpticalCommand.DISPLAY
+    else -> null
+}
+
 private data class SettingsDestination(
     val title: String,
     val summary: String,
@@ -403,6 +420,7 @@ private data class SettingsDestination(
     val aliases: String,
     val id: String = title,
     val searchDetail: String = "",
+    val symbol: OpticalCommand? = null,
     val open: () -> Unit,
 )
 
@@ -419,7 +437,8 @@ private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
 }
 
 @Composable
-private fun SettingsRow(title: String, summary: String, icon: ImageVector, click: () -> Unit) {
+private fun SettingsRow(title: String, summary: String, icon: ImageVector,
+                        symbol: OpticalCommand? = null, click: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
@@ -441,7 +460,8 @@ private fun SettingsRow(title: String, summary: String, icon: ImageVector, click
         horizontalArrangement = Arrangement.spacedBy(rowGap),
     ) {
         Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
-            Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
+            if (symbol != null) OpticalCommandGlyph(symbol, colors.primary, Modifier.size(23.dp))
+            else Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
