@@ -2441,6 +2441,37 @@ internal class BridgeService : Service() {
         check(nativeStartProbe == null) { "순정 내비 시작 시험을 먼저 종료하세요" }
         check(!prompterReserved) { "프롬프터 재생·전송·전환을 먼저 종료하세요" }
     }
+    // This is an explicit exit of an observed, unclaimed Assistant page,
+    // not permission to release the unresolved navigation reservation.
+    private fun unclaimedPeerExitContextSafe(): Boolean =
+        initialized && !destroyed && foreground && !state.disconnecting &&
+            state.link.phase == LinkPhase.FULL && state.intent == DisplayIntent.Idle &&
+            state.session == null && !state.navigation.enabled &&
+            (state.ownership == DisplayOwnership.APP ||
+                (state.nativeNavigationClosePending && nativeCloseTicket?.epoch == linkEpoch)) &&
+            !conversations.state.running && !conversations.state.stopping &&
+            voiceTransport.source == null && !translator.active && !mediaCaptionState.busy &&
+            !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
+            !nativeOfflineImport.busy && !nativeLiveRecorder.busy && !migration.state.busy &&
+            nativeStartProbe == null && !nativeRouteWaiting && phoneNavigationHandoff == null &&
+            phoneCapabilityWait == null && realtimeNavigationHandoff == null &&
+            navigationVoiceHandoff == null && navigationSwitch == null &&
+            pendingPresetHandoff == null && earlyNativeMenu == null
+
+    val canRequestUnclaimedPeerVoiceExit get() =
+        unclaimedPeerExitContextSafe() && voiceTransport.canRequestUnclaimedPeerExit
+
+    fun requestUnclaimedPeerVoiceExit() {
+        check(canRequestUnclaimedPeerVoiceExit) { "현재 안경 음성 종료를 요청할 수 없습니다" }
+        nativeWakeStatus = "안경 AI 종료 요청 중 · 실제 종료 회신 대기"
+        check(voiceTransport.requestUnclaimedPeerExit { written ->
+            nativeWakeStatus = if (written) "안경 AI 종료 요청 전송 완료 · 실제 종료 회신 대기"
+                else "안경 AI 종료 요청 전송 미확인 · 안경에서 종료하거나 다시 연결하세요"
+            notifyUI()
+        }) { "안경 음성 종료 요청이 변경되었습니다" }
+        notifyUI()
+    }
+
     private fun requireCaptureFree() {
         requireNativeRecorderFree()
         check(!conversations.state.running && !conversations.state.stopping && voiceTransport.source == null &&
@@ -2728,6 +2759,8 @@ internal class BridgeService : Service() {
                     return@runCatching
                 }
                 if (frame.protocol == 0x20) {
+                    if (!frame.acknowledgement && frame.decodedMessage.type == 1)
+                        voiceTransport.invalidateUnclaimedPeerExit()
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
@@ -2894,6 +2927,7 @@ internal class BridgeService : Service() {
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
+                nativeWakeStatus = "안경 AI 종료 회신 수신"
                 diagnosticEvent("native-gate", wakeOwnership.line(SystemClock.elapsedRealtime()))
                 // A record may already be opening although no physical capture
                 // exists. Cancel only that native record, not LifeLog or hints.
@@ -3031,8 +3065,10 @@ internal class BridgeService : Service() {
                 }
                 if (currentEvent is GlassesEvent.ExternalPage || currentEvent == GlassesEvent.BeginConnection ||
                     currentEvent == GlassesEvent.Disconnect ||
-                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))
+                    (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)) {
                     nativeCloseTicket = null
+                    voiceTransport.invalidateUnclaimedPeerExit()
+                }
                 if ((phoneNavigationHandoff != null || phoneCapabilityWait != null) && (currentEvent == GlassesEvent.StopNavigation ||
                     currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
                     currentEvent is GlassesEvent.ExternalPage || currentEvent is GlassesEvent.StartNativeHint ||
@@ -3113,6 +3149,8 @@ internal class BridgeService : Service() {
                 val transition = GlassesCoordinator.reduce(state, currentEvent)
                 val previous = state
                 state = transition.state
+                if (state.intent != DisplayIntent.Idle || state.session != null || state.navigation.enabled)
+                    voiceTransport.invalidateUnclaimedPeerExit()
                 if ((previous.link.phase == LinkPhase.FULL && state.link.phase != LinkPhase.FULL) ||
                     (!previous.disconnecting && state.disconnecting) ||
                     (previous.link.phase != LinkPhase.CONNECTING && state.link.phase == LinkPhase.CONNECTING))

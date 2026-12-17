@@ -217,6 +217,65 @@ class StandaloneDeviceProtocolTest {
         assertTrue(transport.ownsCurrentNativeCapture())
         assertEquals(current, transport.wakeId)
     }
+    @Test fun explicitRecoveryExitIsOnceOnlyAndNeverInventsPeerExit() {
+        data class Pending(val frame: ByteArray, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+        val writes = mutableListOf<Pending>()
+        var exits = 0
+        var completed = 0
+        val transport = GlassesVoiceTransport({ frame, claim, done -> writes += Pending(frame, claim, done) },
+            {}, {}, {}, {}, {}, { fail(it) }, uncapturedPeerExit = { exits++ })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        assertFalse(transport.canRequestUnclaimedPeerExit)
+        assertTrue(transport.releaseUnclaimedWake())
+        assertTrue(transport.canRequestUnclaimedPeerExit)
+        assertTrue(transport.requestUnclaimedPeerExit { assertTrue(it); completed++ })
+        assertFalse(transport.requestUnclaimedPeerExit { fail("duplicate") })
+        val sent = writes.single()
+        val frame = ProtocolCodec.StreamDecoder().append(sent.frame).single()
+        assertEquals(0x0d, frame.protocol)
+        assertEquals(7, frame.decodedMessage.type)
+        assertEquals(1, org.json.JSONObject(frame.decodedMessage.json!!).getInt("rc"))
+        assertTrue(sent.claim())
+        sent.done(Result.success(Unit))
+        assertEquals(1, completed)
+        assertTrue(transport.peerVoiceOpen)
+        assertFalse(transport.nativeActive)
+        assertEquals(0, exits)
+        peer(8, """{"rc":1}""")
+        assertEquals(1, exits)
+        assertFalse(transport.peerVoiceOpen)
+        assertFalse(transport.canRequestUnclaimedPeerExit)
+    }
+
+    @Test fun queuedRecoveryCannotCrossWakeSharedActivityPeerExitOrLink() {
+        for (boundary in listOf("wake", "shared", "exit", "link", "external", "other-audio")) {
+            val claims = mutableListOf<() -> Boolean>()
+            val callbacks = mutableListOf<(Result<Unit>) -> Unit>()
+            val transport = GlassesVoiceTransport({ _, claim, done -> claims += claim; callbacks += done },
+                {}, {}, {}, {}, {}, { fail(it) })
+            fun peer(type: Int, json: String = "{}") {
+                transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+            }
+            peer(1, """{"rc":1}""")
+            transport.releaseUnclaimedWake()
+            assertTrue(transport.requestUnclaimedPeerExit { fail("stale completion") })
+            when (boundary) {
+                "wake" -> peer(1, """{"rc":1}""")
+                "shared" -> peer(1, """{"rc":7,"mode":2}""")
+                "exit" -> peer(8)
+                "link" -> transport.disconnected()
+                "external" -> transport.invalidateUnclaimedPeerExit()
+                "other-audio" -> transport.start(ConversationSource.ALWAYS_ON)
+            }
+            assertFalse(boundary, claims.first()())
+            callbacks.first()(Result.success(Unit))
+            assertFalse(boundary, transport.canRequestUnclaimedPeerExit)
+        }
+    }
+
     @Test fun stockSharedCaptionWakeDoesNotReplaceOrdinaryAssistantOrMatchingHeldMenu() {
         fun request(code: Int, mode: Int) = StockAssistantWake.decode(
             ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, 1,
