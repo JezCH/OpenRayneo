@@ -65,7 +65,7 @@ internal object PhoneNotificationForwarding {
         val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100))
         // Only digest text already permitted for display, never hidden extras.
         val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
-            item.postTime, NotificationDeliveryGate.digest(preview.body))
+            item.postTime, NotificationDeliveryGate.digest(preview.body), packageName = pkg)
         deliveryGate.deliverIfNew(event, now) { sink(preview) }
     }
 }
