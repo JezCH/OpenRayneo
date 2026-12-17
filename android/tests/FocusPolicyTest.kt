@@ -12,6 +12,15 @@ fun main() {
         "안경 집중 모드 상태 알려줘" to Command.FOCUS_READ, "안경 알림 켜줘" to Command.NOTIFICATIONS_ON,
         "안경 알림 전송 켜줘" to Command.NOTIFICATIONS_ON, "안경 알림 꺼줘" to Command.NOTIFICATIONS_OFF,
         "안경 알림 전송 꺼줘" to Command.NOTIFICATIONS_OFF, "안경 알림 상태 알려줘" to Command.NOTIFICATIONS_READ,
+        "안경 방해 금지 모드 켜줘" to Command.FOCUS_ON, "레이네오 방해 금지 모드 시작해줘" to Command.FOCUS_ON,
+        "안경 방해 금지 모드 꺼줘" to Command.FOCUS_OFF, "안경 방해 금지 모드 종료해줘" to Command.FOCUS_OFF,
+        "안경 방해 금지 모드 상태 알려줘" to Command.FOCUS_READ,
+        "안경 알림 전송 활성화해줘" to Command.NOTIFICATIONS_ON, "안경 알림 전송 시작해줘" to Command.NOTIFICATIONS_ON,
+        "안경 알림 전송 비활성화해줘" to Command.NOTIFICATIONS_OFF, "안경 알림 전송 중지해줘" to Command.NOTIFICATIONS_OFF,
+        "레이네오 알림 전송 상태 알려줘" to Command.NOTIFICATIONS_READ,
+        "방해 금지 모드 켜줘" to null, "휴대폰 방해 금지 모드 켜줘" to null,
+        "안경 알림 전송 비활성화하지 마" to null, "안경 알림 전송 중지해줘 그리고 메일 보내줘" to null,
+        "안경 방해 금지 모드 켜줘라고 했어" to null, "안경 방해 금지 모드 켜는 법 알려줘" to null,
         "휴대폰 집중 모드 켜줘" to null, "안경 집중 모드 켜줘라고 했어" to null,
         "안경 집중 모드 켜지 마" to null, "안경 알림 꺼줘 그리고 메일 보내줘" to null, "집중 모드 켜줘" to null)
     for ((speech, expected) in cases) for (source in ConversationSource.entries) for (backfill in listOf(false,true))
