@@ -88,8 +88,8 @@ def report(run_id, state):
 
 
 def usage_report(run):
-    info = {"attribution": "unavailable", "cost_verified": False,
-            "scope": "Existing run server metadata only; not billing, auxiliary usage or quota proof"}
+    info = {"attribution": "unavailable", "cost_verified": False, "per_model_usage_verified": False,
+            "scope": "Existing run server metadata only; final served runtime is not per-model usage or billing proof"}
     if run["status"] != "completed":
         return info
     runtime, usage = run.get("runtime"), run.get("usage")
@@ -105,11 +105,17 @@ def usage_report(run):
         counts = {key: usage[key] for key in ("input_tokens", "output_tokens", "total_tokens",
                                              "cache_read_tokens", "cache_write_tokens")
                   if key in usage and type(usage[key]) is int and 0 <= usage[key] <= 2**53 - 1}
-        if counts:
-            info["tokens"] = counts
+        # Hermes _run_usage defaults missing/non-numeric session counters to zero.
+        # Preserve reported zero as ambiguous evidence, not a measured token count.
+        zeros = [key for key, value in counts.items() if value == 0]
+        positive = {key: value for key, value in counts.items() if value > 0}
+        if positive:
+            info["tokens"] = positive
+        if zeros:
+            info["zero_or_default_token_fields"] = zeros
     if "runtime" in info and "tokens" in info:
         info["attribution"] = "server_reported_completed_run"
-    elif "runtime" in info or "tokens" in info:
+    elif "runtime" in info or "tokens" in info or "zero_or_default_token_fields" in info:
         info["attribution"] = "partial_server_metadata"
     return info
 
