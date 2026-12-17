@@ -604,7 +604,6 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 "teleprompter" -> OpticalCommand.PROMPTER
                 "navigation" -> OpticalCommand.ROUTE
                 "local-clock" -> OpticalCommand.CLOCK
-                "content-tasks", "content-schedule", "content-weather" -> OpticalCommand.TASKS
                 "records" -> OpticalCommand.RECORD
                 "korean-wake" -> OpticalCommand.WAKE
                 "display-controls" -> OpticalCommand.DISPLAY
@@ -614,7 +613,10 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 "teleprompter" -> Icons.Outlined.Description
                 "navigation" -> Icons.Outlined.NearMe
                 "local-clock" -> Icons.Outlined.Timer
-                "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+                "content-tasks" -> Icons.Outlined.Checklist
+                "content-schedule" -> Icons.Outlined.CalendarToday
+                "content-weather" -> Icons.Outlined.WbSunny
+                "phone-media" -> Icons.Outlined.PlayArrow
                 "korean-wake" -> Icons.Outlined.Mic
                 "display-controls" -> Icons.Outlined.Visibility
                 else -> Icons.Outlined.GraphicEq
@@ -642,8 +644,14 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
         }
         val expanded = if (group == "대화·언어") {
             val actions = CompanionRoutePolicy.matchingCaptionVariants(terms).map { variant ->
+                val symbol = when (variant.route) {
+                    "caption-media-start" -> OpticalCommand.VIDEO
+                    "caption-bilingual-start" -> OpticalCommand.INTERPRET
+                    "caption-ambient-start" -> OpticalCommand.AMBIENT
+                    else -> OpticalCommand.CAPTION
+                }
                 ToolDestination(variant.title, "", Icons.Outlined.GraphicEq,
-                    capabilities = variant.detail, id = variant.route) { open(variant.route) }
+                    symbol = symbol, capabilities = variant.detail, id = variant.route) { open(variant.route) }
             }
             val parentIndex = destinations.indexOfFirst { it.id == "captions" }
             // Searching a visible action must reach its focused entry, even if
