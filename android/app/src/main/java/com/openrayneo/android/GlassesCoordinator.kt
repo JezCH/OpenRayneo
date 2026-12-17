@@ -51,6 +51,18 @@ internal object GlassesCoordinator {
             effects += GlassesEffect.CancelCloseTimeout
             state = state.copy(session = null, audio = AudioState())
         }
+        // Abandoning a navigation-dependent display must also retire its feed.
+        // A normal answer overlay still restores navigation; only the error
+        // paths below cancel it. An unrelated page failure does not stop it.
+        fun stopFailedNavigation(page: PageSession) {
+            val answer = state.intent as? DisplayIntent.Answer
+            if ((state.navigation.enabled || state.navigation.frame != null) &&
+                (page.mode == PageMode.NAVIGATION || state.intent == DisplayIntent.Navigation ||
+                    answer?.returnTo == ReturnTarget.NAVIGATION)) {
+                state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
+                effects += GlassesEffect.StopFollowing
+            }
+        }
         fun returnIntent(target: ReturnTarget): DisplayIntent = when (target) {
             ReturnTarget.NAVIGATION -> if (state.navigation.enabled) DisplayIntent.Navigation else DisplayIntent.Idle
             ReturnTarget.PROMPT_STANDBY -> DisplayIntent.PromptStandby
@@ -252,6 +264,7 @@ internal object GlassesCoordinator {
                         if (closeError != null) {
                             // A thrown executor close can still own its local SID.
                             // Retire that executor as well; never transfer an unconfirmed lease.
+                            stopFailedNavigation(session)
                             resetSession()
                             setIntent(DisplayIntent.Idle)
                             state = state.copy(error = closeError, blockedRevision = state.revision,
@@ -320,11 +333,9 @@ internal object GlassesCoordinator {
                         }
                         is PageSignal.Failed -> {
                             // Cancel the failed intent rather than reopening it after close.
+                            // Check its return target before setIntent discards it.
+                            stopFailedNavigation(session)
                             setIntent(DisplayIntent.Idle)
-                            if (session.mode == PageMode.NAVIGATION) {
-                                state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
-                                effects += GlassesEffect.StopFollowing
-                            }
                             state = state.copy(session = session.copy(failureCloseRequiresPeer = true),
                                 error = signal.message, blockedRevision = state.revision, answerPermit = null)
                         }
@@ -348,6 +359,7 @@ internal object GlassesCoordinator {
                 }
             }
             is GlassesEvent.CloseTimedOut -> if (state.session?.id == event.id && state.session?.phase == PagePhase.CLOSING) {
+                state.session?.let { stopFailedNavigation(it) }
                 resetSession()
                 setIntent(DisplayIntent.Idle)
                 state = state.copy(error = "안경 화면 종료 미확인 · 안경 화면을 종료한 뒤 연결을 다시 시작하세요",
