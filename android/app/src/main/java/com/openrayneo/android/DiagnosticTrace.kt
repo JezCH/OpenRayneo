@@ -75,7 +75,8 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
                 category == "link-user-observation" -> 5
                 // Actual producer vocabulary; these are observations, not proof
                 // that a received frame correlated to the current session.
-                category == "wire-0x20" && listOf(1, 2, 4, 50).any { " type=$it " in detail } -> 4
+                // 0x03 is END_REQUEST; 0x32 is first HUD frame evidence.
+                category == "wire-0x20" && listOf(1, 2, 3, 4, 50).any { " type=$it " in detail } -> 4
                 category == "voice-wire" && detail.startsWith("rx 0x0d type=8 ") -> 4
                 category == "navigation-start-wire" -> 4
                 category == "navigation-action" && (detail.startsWith("close pending;") ||
