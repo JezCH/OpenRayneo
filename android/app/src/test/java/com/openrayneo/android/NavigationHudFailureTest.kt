@@ -72,6 +72,46 @@ class NavigationHudFailureTest {
         assertFalse(failed.effects.any { it is GlassesEffect.StartPage })
     }
 
+    @Test fun matchedPeerEndOfNavigationOrOverlayRetiresFeedWithoutReclaimingHud() {
+        val selected = GlassesCoordinator.reduce(
+            GlassesState(link = LinkState(LinkPhase.FULL)),
+            GlassesEvent.SelectNavigation(navigation)).state
+        for (state in listOf(selected, overlay())) {
+            val page = checkNotNull(state.session)
+            val stale = GlassesCoordinator.reduce(state,
+                GlassesEvent.SessionSignal(page.id + 1, PageSignal.Ended("stale")))
+            assertEquals(state, stale.state)
+            assertTrue(stale.effects.isEmpty())
+            val ended = GlassesCoordinator.reduce(state,
+                GlassesEvent.SessionSignal(page.id, PageSignal.Ended("peer ended")))
+            assertEquals(DisplayIntent.Idle, ended.state.intent)
+            assertEquals(DisplayOwnership.YIELDED, ended.state.ownership)
+            assertEquals("peer ended", ended.state.error)
+            assertNull(ended.state.session)
+            assertFalse(ended.state.navigation.enabled)
+            assertNull(ended.state.navigation.frame)
+            assertEquals(1, ended.effects.count { it == GlassesEffect.StopFollowing })
+            assertFalse(ended.effects.any { it is GlassesEffect.StartPage })
+        }
+    }
+
+    @Test fun externalPageAbandonsNavigationOverlayWithoutStoppingUnrelatedFeed() {
+        val state = overlay()
+        val yielded = GlassesCoordinator.reduce(state, GlassesEvent.ExternalPage("external prompter"))
+        assertEquals(DisplayOwnership.YIELDED, yielded.state.ownership)
+        assertEquals(DisplayIntent.Idle, yielded.state.intent)
+        assertFalse(yielded.state.navigation.enabled)
+        assertNull(yielded.state.navigation.frame)
+        assertEquals(1, yielded.effects.count { it == GlassesEffect.StopFollowing })
+        assertFalse(yielded.effects.any { it is GlassesEffect.StartPage })
+        val repeated = GlassesCoordinator.reduce(yielded.state, GlassesEvent.ExternalPage("external prompter"))
+        assertFalse(repeated.effects.contains(GlassesEffect.StopFollowing))
+        val unrelated = state.copy(intent = DisplayIntent.Answer(ref, ReturnTarget.IDLE))
+        val other = GlassesCoordinator.reduce(unrelated, GlassesEvent.ExternalPage("external prompter"))
+        assertTrue(other.state.navigation.enabled)
+        assertFalse(other.effects.contains(GlassesEffect.StopFollowing))
+    }
+
     @Test fun normalAnswerStillReturnsToTheSelectedFeed() {
         val state = overlay()
         val page = checkNotNull(state.session)
