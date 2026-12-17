@@ -394,7 +394,14 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         val text = document.getString("text")
         check(text == expectedText) { "원고가 변경되었습니다. 다시 선택하세요" }
         val content = text.toByteArray(Charsets.UTF_8)
-        if (state.active != null) controlBlocking("stop")
+        // Type 6 STOP submission is not proof that the previous document ended.
+        // Reuse the existing type 10 state readback before sending a new list/start.
+        if (state.active != null) {
+            val stopped = controlBlocking("stop")
+            check(stopped.optBoolean("readBack") && state.active == null && !disconnected) {
+                "이전 프롬프터 종료가 확인되지 않았습니다. 상태를 확인한 후 다시 시작하세요."
+            }
+        }
         messages.clear(); transfer.clear(); disconnected = false
         val scroll = if (manual) 3 else if (smart) 1 else 2
         val settings = JSONObject().put("countdown", 3).put("scroll", scroll).put("speed", speed).put("gear", 1)
