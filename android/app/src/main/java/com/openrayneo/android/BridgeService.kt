@@ -5964,6 +5964,10 @@ internal class BridgeService : Service() {
                 segmentedClassicTranslation = segmented && !baseRequest.captions &&
                     baseRequest.localDualEngine == null && config.optBoolean("nativeMultiClassic", false))
             translator.startNativeSubtitle(config, negotiated)
+            // active also covers the ASR retry window after a synchronous start failure.
+            // Do not send the peer a successful START_REPLY without an initial round
+            // submission. This does not assert asynchronous engine readiness.
+            check(translator.active && translator.diagnosticRoundStarted) { "안경 자막 ASR 시작 요청 실패" }
             dispatch(GlassesEvent.StartNativeSubtitle(negotiated))
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }
             nativeSubtitleRequests.add(request.sid)
