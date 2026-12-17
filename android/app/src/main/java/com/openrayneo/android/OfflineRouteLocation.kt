@@ -152,8 +152,12 @@ internal object OfflineRouteLocation {
             null
         }
         val leaseGuard = Any()
+        val watchStartedAt = SystemClock.elapsedRealtime()
         var lastCallbackAt = -1L
         var lastAcceptedAt = -1L
+        // One refresh per silent outage. Only a new accepted live fix rearms it.
+        // Keep the original route, listener identity and measured timestamps.
+        var silentRefreshAttempted = false
         var rawCount = 0
         var rejectedCount = 0
         var lastHealth: String? = null
@@ -179,13 +183,42 @@ internal object OfflineRouteLocation {
                 val fixAge = if (lastAcceptedAt < 0) -1L else now - lastAcceptedAt
                 val status = when {
                     !precise(context) || !manager.isLocationEnabled -> "permission-or-disabled"
-                    callbackAge < 0 || callbackAge >= 15_000L -> "no-callback"
+                    now - maxOf(watchStartedAt, lastCallbackAt) >= 15_000L -> "no-callback"
                     fixAge < 0 || fixAge >= NativePhoneGuidance.VALID_FOR_MS -> "no-fresh-fix"
                     else -> "healthy"
                 }
                 val policy = "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} " +
                     "locationMode=${power?.locationPowerSaveMode} idle=${power?.isDeviceIdleMode} " +
                     "wakeHeld=${lease?.isHeld == true}"
+                val policyMode = power?.locationPowerSaveMode
+                val screenRestricted = power?.isInteractive == false &&
+                    (policyMode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF ||
+                     policyMode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF ||
+                     policyMode == PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF)
+                // Don't churn subscriptions while Android is explicitly
+                // limiting location, or when callbacks still arrive but fixes
+                // are inaccurate. Reuse the same provider/listener pair:
+                // LocationManager replaces its request rather than adding one.
+                if (status == "no-callback" && !silentRefreshAttempted &&
+                    !screenRestricted && power?.isDeviceIdleMode != true &&
+                    precise(context) && manager.isLocationEnabled) {
+                    synchronized(leaseGuard) {
+                        if (!closed.get()) {
+                            val eligible = registeredProviders.zip(registered)
+                                .filter { (provider, _) -> enabled(manager, provider) }
+                            if (eligible.isNotEmpty()) {
+                                silentRefreshAttempted = true
+                                val restored = eligible.count { (provider, listener) ->
+                                    runCatching {
+                                        manager.requestLocationUpdates(provider, preciseRequest(),
+                                            context.mainExecutor, listener)
+                                    }.isSuccess
+                                }
+                                diagnostic("gps-watch-refresh attempted=${eligible.size} registered=$restored")
+                            }
+                        }
+                    }
+                }
                 val key = "$status $policy"
                 if (lastHealth != key || status != "healthy" || suspendedMs >= 1_000L) {
                     diagnostic("gps-watch-health $key callbackAgeMs=$callbackAge fixAgeMs=$fixAge " +
@@ -236,10 +269,12 @@ internal object OfflineRouteLocation {
                             RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
                             RouteLocationPolicy.Stream.Decision.ACCEPT -> {
                                 lastAcceptedAt = stamp
+                                silentRefreshAttempted = false
                                 receive(toFix(location), false)
                             }
                             RouteLocationPolicy.Stream.Decision.SWITCH -> {
                                 lastAcceptedAt = stamp
+                                silentRefreshAttempted = false
                                 diagnostic("gps-source-switch provider=$provider")
                                 receive(toFix(location), true) // Reset terminal/anchor evidence atomically.
                             }
