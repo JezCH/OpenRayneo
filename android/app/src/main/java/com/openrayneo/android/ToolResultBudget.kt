@@ -84,10 +84,15 @@ internal object ToolResultBudget {
             (budget == null || measure(candidate) <= budget)
         if (fits(value)) return Fitted(value, emptyList(), 0, overflow = false)
         val original = JSONObject(value.toString())
+        // MemoryReferenceSearch.json supplies already-ranked, bounded verbatim excerpts.
+        // A shortened ID or an excerpt missing its query evidence cannot be re-resolved.
+        // Keep these evidence rows whole rather than apply generic string abbreviation.
+        val preserveEvidence = original.opt("sourceType") == "transcript" &&
+            original.optJSONArray("items") != null && original.opt("more") is Boolean
         val lists = listsOf(original)
         val kept = lists.map { it.array.length() }.toMutableList()
         fun built(counts: List<Int> = kept, cap: Int? = null, allText: Boolean = false) =
-            assemble(original, counts, cap, allText)
+            assemble(original, counts, cap, allText, preserveEvidence)
         fun capAt(counts: List<Int>, allText: Boolean): Int =
             largestCap(fits = ::fits) { candidate -> built(counts, cap = candidate, allText = allText).result }
 
@@ -120,6 +125,13 @@ internal object ToolResultBudget {
 
         val fullCounts = kept.toList()
         trimLists(1)
+        if (preserveEvidence) {
+            // Prefer the strongest complete rows. If even one will not fit, the
+            // empty, explicitly incomplete result is safer than a misleading citation.
+            if (!fits(built().result)) trimLists(0)
+            val selected = built()
+            return Fitted(selected.result, selected.arrays, selected.abbreviated, overflow = !fits(selected.result))
+        }
         // If reducing lists without shortening text cannot fit, prefer retaining all
         // entries with abbreviated text when possible. A failed reduction is provisional,
         // not permission to drop otherwise affordable results.
@@ -169,11 +181,16 @@ internal object ToolResultBudget {
      * text longer than [cap] abbreviated. The copy is walked in the same order [listsOf] collected
      * the plan, so a list nested in an entry that was already dropped is never re-indexed.
      */
-    private fun assemble(original: JSONObject, kept: List<Int>, cap: Int?, allText: Boolean): Built {
+    private fun assemble(original: JSONObject, kept: List<Int>, cap: Int?, allText: Boolean,
+                         preserveEvidence: Boolean): Built {
         val candidate = JSONObject(original.toString())
         val trims = ArrayList<ArrayTrim>()
         trim(candidate, Plan(kept), "", trims)
-        val abbreviated = if (cap == null) 0 else abbreviate(candidate, cap, allText)
+        val abbreviated = if (cap == null || preserveEvidence) 0 else abbreviate(candidate, cap, allText)
+        // The source's own contract already tells the model to narrow its search
+        // when more=true. Preserve that recovery signal even if only the budget,
+        // rather than retrieval itself, excluded matching items.
+        if (preserveEvidence && trims.any { it.path == "items" }) candidate.put("more", true)
         if (trims.isNotEmpty() || abbreviated > 0) {
             candidate.put("truncated", true)
             val truncation = JSONObject()
