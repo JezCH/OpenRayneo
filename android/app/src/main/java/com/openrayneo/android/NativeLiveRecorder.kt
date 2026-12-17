@@ -304,12 +304,12 @@ internal class NativeLiveRecorder(
     }
 
     private fun queueMarker(s: Session, source: String, allowed: () -> Boolean) {
-        if (s.markerPending >= 8 || s.closing || !s.prepared || !allowed()) return
+        if (s.markerPending >= 8 || s.closing || s.foreign || !s.prepared || !allowed()) return
         val report = observed?.takeIf { it.uuid == s.uuid && it.state.occupied }
         val elapsed = SystemClock.elapsedRealtime() - observedAt
         val created = System.currentTimeMillis()
         val inherited = requests.permission()
-        val permitted = { inherited() && !closed && session === s && !s.closing && allowed() }
+        val permitted = { inherited() && !closed && session === s && !s.closing && !s.foreign && allowed() }
         s.markerPending++
         s.markerNotice = "마커 저장 중"
         publish(s, s.confirmed.label)
@@ -445,9 +445,8 @@ internal class NativeLiveRecorder(
         val s = session ?: return
         if (!s.accepting || s.closing || s.foreign) return
         if (m.type == 11) {
-            val supplied = (body.opt("uuid") as? String)?.takeIf { it.isNotBlank() }
-            if (body.opt("action") == 1 && (supplied == s.uuid ||
-                    supplied == null && observed?.let { it.uuid == s.uuid && it.state.occupied } == true))
+            val knownOccupied = observed?.let { it.uuid == s.uuid && it.state.occupied } == true
+            if (NativeMarkerPolicy.ownsRequest(body.opt("action"), body.opt("uuid"), s.uuid, knownOccupied))
                 queueMarker(s, "glasses", allowed)
             return
         }

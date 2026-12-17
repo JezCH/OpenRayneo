@@ -7,6 +7,14 @@ package com.openrayneo.android
 internal object NativeMarkerPolicy {
     data class Position(val seconds: Long, val basis: String)
 
+    /** Explicit UUIDs must match. Only an omitted/empty legacy UUID may use
+     * the currently observed occupied recorder; malformed values are not omitted. */
+    fun ownsRequest(action: Any?, uuid: Any?, activeUuid: String, knownOccupied: Boolean): Boolean {
+        if (action != 1) return false
+        if (uuid == null || uuid == "") return knownOccupied
+        return uuid is String && uuid == activeUuid
+    }
+
     fun position(reportedSeconds: Double?, elapsedMillis: Long, recording: Boolean,
                  contiguousBytes: Int): Position? {
         require(contiguousBytes >= 0)
