@@ -53,6 +53,8 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     var edit by remember { mutableStateOf(false) }
     var editingId by remember { mutableStateOf<String?>(null) }
     var title by remember { mutableStateOf("") }
+    var synonyms by remember { mutableStateOf("") }
+    var topicQuery by remember { mutableStateOf("") }
     var delete by remember { mutableStateOf<TopicPolicy.Topic?>(null) }
     var choosing by remember { mutableStateOf(false) }
     // The selected scope must remain visible even with many saved topics.
@@ -60,7 +62,7 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
     Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.weight(1f)) {
-            ToolOutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
+            ToolOutlinedButton(onClick = { topicQuery = ""; choosing = true }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
                     Text(current?.let { if (it.favourite) "★ ${it.title}" else it.title } ?: "날짜별 전체", modifier = Modifier.weight(1f))
                     Icon(Icons.Outlined.ArrowDropDown, "기록 주제 선택")
@@ -70,13 +72,21 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
                 modifier = Modifier.heightIn(max = 360.dp)) {
                 DropdownMenuItem(text = { Text("날짜별 전체") },
                     onClick = { select(null); choosing = false })
-                TopicPolicy.displayOrder(state.topics).forEach { topic ->
-                    DropdownMenuItem(text = { Text(if (topic.favourite) "★ ${topic.title}" else topic.title) },
+                Box(Modifier.padding(horizontal = 8.dp)) {
+                    OpticalSearchField(topicQuery, { topicQuery = it }, "주제 이름·별칭 검색")
+                }
+                val matches = TopicPolicy.displayOrder(state.topics).filter { TopicPolicy.matches(it, topicQuery) }
+                if (matches.isEmpty()) DropdownMenuItem(text = { Text("일치하는 주제가 없습니다") }, onClick = {}, enabled = false)
+                matches.forEach { topic ->
+                    DropdownMenuItem(text = { Column {
+                        Text(if (topic.favourite) "★ ${topic.title}" else topic.title)
+                        if (topic.synonyms.isNotEmpty()) Text(topic.synonyms.joinToString(" · "), style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
+                    } },
                         onClick = { select(topic.id); choosing = false })
                 }
             }
         }
-        TextButton(onClick = { editingId = null; title = ""; edit = true },
+        TextButton(onClick = { editingId = null; title = ""; synonyms = ""; edit = true },
             modifier = Modifier.heightIn(min = 48.dp),
             enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
     }
@@ -84,23 +94,26 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
         TextButton(onClick = {
             state.update { TopicPolicy.setFavourite(it, current.id, !current.favourite) }
         }) { Text(if (current.favourite) "즐겨찾기 해제" else "즐겨찾기 추가") }
-        TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
+        TextButton(onClick = { editingId = current.id; title = current.title; synonyms = current.synonyms.joinToString("\n"); edit = true }) { Text("이름·별칭 변경") }
         TextButton(onClick = { delete = current }) { Text("주제 삭제") }
     }
     if (state.error.isNotBlank()) Note(state.error)
     if (edit) AlertDialog(onDismissRequest = { edit = false },
-        title = { Text(if (editingId == null) "새 주제" else "주제 이름 변경") },
+        title = { Text(if (editingId == null) "새 주제" else "주제 이름·별칭 변경") },
         text = {
             Column {
                 UiDetails("주제 사용 방법", "한 기록을 여러 주제에 연결할 수 있습니다.")
                 OutlinedTextField(title, { title = it }, label = { Text("주제 이름") }, singleLine = true)
+                OutlinedTextField(synonyms, { synonyms = it }, label = { Text("별칭 (한 줄에 하나)") }, maxLines = 4,
+                    supportingText = { Text("최대 16개 · 별칭으로도 주제를 찾을 수 있습니다") })
                 if (state.error.isNotBlank()) Note(state.error)
             }
         },
         confirmButton = {
             TextButton(onClick = {
                 val id = editingId ?: UUID.randomUUID().toString()
-                if (state.update { if (editingId == null) TopicPolicy.create(it, id, title) else TopicPolicy.rename(it, id, title) }) {
+                val aliases = synonyms.lineSequence().map(String::trim).filter(String::isNotEmpty).toList()
+                if (state.update { if (editingId == null) TopicPolicy.create(it, id, title, aliases) else TopicPolicy.edit(it, id, title, aliases) }) {
                     select(id); edit = false
                 }
             }, enabled = title.trim().length in 1..TopicPolicy.MAX_TITLE) { Text("저장") }
