@@ -58,7 +58,15 @@ internal object PhoneNotificationForwarding {
         val message = if (unlocked && pkg in previews(context) && !callSignal) {
             val extras = notification.extras
             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+            // Stock 1.0.30's native event allowlist includes bigText and textLines.
+            // Keep the existing compact preview first; only fill a missing body.
+            // Do not forward an inbox's entire history.
             val body = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+                .ifBlank { extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString().orEmpty() }
+                .ifBlank {
+                    extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                        ?.lastOrNull { !it.isNullOrBlank() }?.toString().orEmpty()
+                }
             if (sensitive.containsMatchIn(title + " " + body)) "새 알림"
             else listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "새 알림" }
         } else "새 알림"
