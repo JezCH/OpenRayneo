@@ -40,10 +40,16 @@ internal object LocalClockPolicy {
         val delimiter = nameDelimiter.find(text)
         val commandText = if (delimiter == null) text else text.substring(0, delimiter.range.first)
         val name = delimiter?.let { text.substring(it.range.last + 1).trim() }
-        val clean = KoreanLanguage.normalize(commandText).trim().trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
+        val normalized = KoreanLanguage.normalize(commandText).trim()
+        val question = normalized.any { it == '?' || it == '？' }
+        val clean = normalized.trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
         val body = when { clean.startsWith("안경") -> clean.removePrefix("안경"); clean.startsWith("레이네오") -> clean.removePrefix("레이네오"); else -> return null }
-        commands[body]?.let { return if (name == null) Command(it) else null }
-        if (commandText.trimEnd().endsWith('?') || commandText.trimEnd().endsWith('？')) return null
+        commands[body]?.let {
+            // Questions can read the clock, never delete, pause, resume or reset it.
+            if (question && it != Kind.TIMER_READ && it != Kind.WATCH_READ) return null
+            return if (name == null) Command(it) else null
+        }
+        if (question) return null
         if (body in setOf("집중타이머시작해줘", "포모도로시작해줘", "포모도로타이머시작해줘"))
             return Command(Kind.TIMER_START, FOCUS_TIMER_MS, name ?: "집중")
         val match = before.matchEntire(body) ?: after.matchEntire(body) ?: return null
