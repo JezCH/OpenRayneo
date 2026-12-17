@@ -93,7 +93,10 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                 ) {
                     Text("휴대폰 잠금 중 앱 이름 알림", style = MaterialTheme.typography.titleSmall)
                 }
-                Note("기본은 앱 이름만 표시합니다. 인증·비밀번호 감지는 완전하지 않으므로 민감한 앱의 본문 허용은 끄세요.")
+                Note(if (lockedMetadata)
+                    "잠금 중에는 앱 이름만 전달할 수 있습니다. 앱 이름도 개인정보가 될 수 있습니다."
+                else "잠금 중에는 알림을 전달하지 않습니다.")
+                Note("잠금 해제 상태에서도 앱별로 본문 미리보기를 허용한 경우에만 본문을 전달할 수 있습니다. 인증·비밀번호 감지는 완전하지 않으므로 민감한 앱의 본문 허용은 끄세요.")
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 TextButton(onClick = { privacyDetails = !privacyDetails },
                     modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
