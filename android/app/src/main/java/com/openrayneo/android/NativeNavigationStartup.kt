@@ -304,6 +304,11 @@ internal object NativeNavigationStartup {
                             return
                         }
                         if (code != 0) {
+                            // A valid negative START_REPLY still establishes the
+                            // lifecycle envelope of this exact SID. Accept its
+                            // subsequent END in that mode without accepting START
+                            // or authorizing any route/display data.
+                            if (message.mode == 0L) peerUsesDefaultMode = true
                             // Confirmation or rejection: never auto-confirm.
                             rejectionCode = code
                             phase = Phase.REJECTED
