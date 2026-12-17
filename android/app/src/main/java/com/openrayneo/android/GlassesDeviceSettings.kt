@@ -628,9 +628,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
     /** Read from the current request's reply, not cached state or an acknowledgement echo. */
     private fun readStatusIntForVoice(key: String, range: IntRange): Int? {
-        val value = readLauncherSnapshot(1, "request_general_status", "generalStatus")?.opt(key) as? Number ?: return null
-        val number = value.toDouble()
-        return number.toInt().takeIf { number == it.toDouble() && it in range }
+        fun value(snapshot: JSONObject): Int? = exactDeviceInt(snapshot.opt(key))?.takeIf { it in range }
+        return readLauncherSnapshot(1, "request_general_status", "generalStatus",
+            requirePreferred = true, prefer = { value(it) != null })?.let(::value)
     }
     fun readBatteryForVoice(): Int? = readStatusIntForVoice("battery", 0..100)
 
@@ -732,14 +732,25 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     fun executeVoiceCommand(command: LocalDeviceQuery.Command): String {
         if (command.kind == LocalDeviceQuery.Kind.BATTERY)
             return LocalDeviceQuery.batteryAnswer(readBatteryForVoice())
-        if (command.kind == LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ) {
-            val reply = requests.request(15, 1, envelope("request_general_status")) { type, body -> type == 1 && body.has("generalStatus") }
-            val raw = reply?.optJSONObject("generalStatus")?.opt("automaticBrightness")
-            val enabled = if (raw is Boolean) raw else exactInt(raw)?.let { if (it in 0..1) it == 1 else null }
+        if (command.kind == LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ ||
+            command.kind == LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ) {
+            // Screen brightness and the privacy indicator LED are independent settings.
+            val led = command.kind == LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ
+            val enabled = if (led) {
+                readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                    requirePreferred = true,
+                    prefer = { it.optJSONObject("privacyConfig")?.deviceFlag("led_auto_light") != null })
+                    ?.optJSONObject("privacyConfig")?.deviceFlag("led_auto_light")
+            } else {
+                readLauncherSnapshot(1, "request_general_status", "generalStatus",
+                    requirePreferred = true, prefer = { it.deviceFlag("automaticBrightness") != null })
+                    ?.deviceFlag("automaticBrightness")
+            }
+            val label = if (led) "안경 표시등 자동 밝기" else "안경 화면 자동 밝기"
             return when (enabled) {
-                true -> "안경 화면 자동 밝기가 켜져 있습니다."
-                false -> "안경 화면 자동 밝기가 꺼져 있습니다."
-                null -> "안경 화면 자동 밝기 상태를 확인하지 못했습니다."
+                true -> "${label}가 켜져 있습니다."
+                false -> "${label}가 꺼져 있습니다."
+                null -> "${label} 상태를 확인하지 못했습니다."
             }
         }
         if (command.kind in setOf(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ, LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET,

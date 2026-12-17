@@ -3,7 +3,7 @@ package com.openrayneo.android
 
 /** Exact commands addressed to the glasses during a native wake; no ambient commands. */
 internal object LocalDeviceQuery {
-    enum class Kind { BATTERY, BRIGHTNESS_READ, BRIGHTNESS_UP, BRIGHTNESS_DOWN, BRIGHTNESS_SET, AUTO_BRIGHTNESS_READ, DISPLAY_HEIGHT_READ, DISPLAY_HEIGHT_SET, DISPLAY_DISTANCE_READ, DISPLAY_DISTANCE_SET, AUTO_LOCK_READ, AUTO_LOCK_SET }
+    enum class Kind { BATTERY, BRIGHTNESS_READ, BRIGHTNESS_UP, BRIGHTNESS_DOWN, BRIGHTNESS_SET, AUTO_BRIGHTNESS_READ, LED_AUTO_BRIGHTNESS_READ, DISPLAY_HEIGHT_READ, DISPLAY_HEIGHT_SET, DISPLAY_DISTANCE_READ, DISPLAY_DISTANCE_SET, AUTO_LOCK_READ, AUTO_LOCK_SET }
     data class Command(val kind: Kind, val level: Int? = null)
     private const val numeral = KoreanCommandNumbers.TOKEN
     private val subjects = listOf("안경배터리", "안경배터리잔량", "안경의배터리", "레이네오배터리", "레이네오배터리잔량")
@@ -20,6 +20,7 @@ internal object LocalDeviceQuery {
 
     private val device = "(?:안경|레이네오)(?:의)?"
     private val autoBrightness = Regex("^${device}(?:화면)?자동밝기(?:상태|설정)?(?:확인|확인해줘|알려줘|켜져있어|켜져있니)$")
+    private val ledAutoBrightness = Regex("^${device}표시등자동밝기(?:상태|설정)?(?:확인|확인해줘|알려줘|켜져있어|켜져있니)$")
     private val heightRead = Regex("^${device}화면높이(?:가|는)?(?:확인|확인해줘|알려줘|몇단계야)$")
     private val distanceRead = Regex("^${device}화면거리(?:가|는)?(?:확인|확인해줘|알려줘|몇단계야)$")
     private val lockRead = Regex("^${device}(?:자동절전|자동잠금)(?:시간)?(?:이|은)?(?:확인|확인해줘|알려줘|몇초야)$")
@@ -47,6 +48,7 @@ internal object LocalDeviceQuery {
         if (up.matches(normalized)) return Command(Kind.BRIGHTNESS_UP)
         if (down.matches(normalized)) return Command(Kind.BRIGHTNESS_DOWN)
         if (autoBrightness.matches(normalized)) return Command(Kind.AUTO_BRIGHTNESS_READ)
+        if (ledAutoBrightness.matches(normalized)) return Command(Kind.LED_AUTO_BRIGHTNESS_READ)
         if (heightRead.matches(normalized)) return Command(Kind.DISPLAY_HEIGHT_READ)
         if (distanceRead.matches(normalized)) return Command(Kind.DISPLAY_DISTANCE_READ)
         if (lockRead.matches(normalized)) return Command(Kind.AUTO_LOCK_READ)
