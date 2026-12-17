@@ -318,7 +318,11 @@ internal class GlassesDisplay(
                 mediaPeerEndReason = mediaPeerInterruption))
             return
         }
-        if (accepted) return
+        // A device-originated page is admitted by our own START_REPLY write,
+        // not by a second inbound type 2. Keep its bounded early audio and
+        // timeout intact until that write completes. Terminal controls above
+        // still retire the exact SID, even while the reply is outstanding.
+        if (awaitingNativeReply || accepted) return
         if (!audioAccepted) {
             if (message.type != 2) return
             cancel(timeout)

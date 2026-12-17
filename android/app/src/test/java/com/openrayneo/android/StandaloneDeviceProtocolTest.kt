@@ -494,6 +494,70 @@ class StandaloneDeviceProtocolTest {
         assertEquals(valid.size + invalid.size, external.size)
     }
 
+    @Test fun nativeIncomingPageCannotBypassItsOwnStartReplyWrite() {
+        for (hint in listOf(false, true)) for (success in listOf(false, true)) {
+            val sid = "reply-gate"
+            val protocol = if (hint) 0x17 else 0x13
+            val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+                nativeSubtitle = if (hint) null else NativeSubtitleStart(sid, "classic", "ko-KR", "", "ahead"),
+                nativeHint = if (hint) NativeHintStart(sid, "auto", "", "ahead", mode = "classic") else null)
+            data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
+            val writes = java.util.ArrayDeque<Pending>()
+            val tasks = mutableListOf<Runnable>()
+            val signals = mutableListOf<PageSignal>()
+            val audio = mutableListOf<List<Byte>>()
+            val display = GlassesDisplay({ bytes, claim, done ->
+                writes.addLast(Pending(ProtocolCodec.StreamDecoder().append(bytes).single().decodedMessage.type, claim, done))
+            }, { task, _ -> tasks.add(task) }, { tasks.remove(it) }, {},
+                { _, signal -> signals.add(signal) }, { _, packet -> audio.add(packet.toList()) }, { fail(it) })
+            fun peer(type: Int, body: String, binary: ByteArray? = null) {
+                display.receive(ProtocolCodec.StreamDecoder().append(
+                    ProtocolCodec.display(protocol, 1, type, body, binary)).single(), "SPP")
+            }
+            display.start(page)
+            val reply = writes.removeFirst()
+            assertEquals(2, reply.type)
+            assertEquals(1, tasks.size)
+            peer(2, """{"sid":"$sid","code":1}""")
+            peer(4, """{"sid":"$sid","seq":1}""", byteArrayOf(1, 2))
+            peer(4, """{"sid":"$sid","seq":1}""", byteArrayOf(1, 2))
+            peer(2, """{"sid":"$sid","code":0}""")
+            assertTrue(signals.isEmpty())
+            assertTrue(audio.isEmpty())
+            assertEquals(1, tasks.size)
+            assertTrue(reply.claim())
+            reply.done(if (success) Result.success(Unit) else Result.failure(IllegalStateException("write failed")))
+            if (success) {
+                assertTrue(signals.first() is PageSignal.AudioAwaitingPeer)
+                assertEquals(1, signals.count { it is PageSignal.AudioAwaitingPeer })
+                assertFalse(signals.any { it is PageSignal.AudioAccepted })
+                assertEquals(listOf(listOf<Byte>(1, 2)), audio)
+                assertTrue(signals.last() == PageSignal.Settling)
+            } else {
+                assertTrue(signals.single() is PageSignal.Failed)
+                assertTrue(audio.isEmpty())
+                assertTrue(tasks.isEmpty())
+            }
+        }
+    }
+
+    @Test fun terminalControlStillRetiresIncomingPageBeforeStartReplyCompletes() {
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeSubtitle = NativeSubtitleStart("ended-sid", "classic", "ko-KR", "", "ahead"))
+        val signals = mutableListOf<PageSignal>()
+        var claim: (() -> Boolean)? = null
+        var done: ((Result<Unit>) -> Unit)? = null
+        val display = GlassesDisplay({ _, guard, callback -> claim = guard; done = callback },
+            { _, _ -> }, {}, {}, { _, signal -> signals.add(signal) }, { _, _ -> fail("audio") }, { fail(it) })
+        display.start(page)
+        display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 3,
+            """{"sid":"ended-sid","reason_code":1}""")).single(), "SPP")
+        assertTrue(signals.single() is PageSignal.Ended)
+        assertFalse(checkNotNull(claim).invoke())
+        checkNotNull(done).invoke(Result.success(Unit))
+        assertEquals(1, signals.size)
+    }
+
     @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         val writes = java.util.ArrayDeque<Pending>()
