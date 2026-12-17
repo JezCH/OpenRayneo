@@ -34,7 +34,7 @@ internal object PhoneNotificationForwarding {
     private val deliveryGate = NotificationDeliveryGate()
     private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|verification|passcode|password|one.time|\\botp\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
-    fun reset() = deliveryGate.reset()
+    fun reset(keepRecent: Boolean = false) = deliveryGate.reset(keepRecent)
     fun removed(key: String) = deliveryGate.removed(key)
     fun onPosted(context: Context, item: StatusBarNotification) {
         val sink = deliver ?: return

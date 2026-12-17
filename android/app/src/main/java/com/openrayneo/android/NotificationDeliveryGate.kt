@@ -12,7 +12,12 @@ internal class NotificationDeliveryGate {
     private val recent = linkedMapOf<Event, Long>()
     private var lastSent: Long? = null
 
-    fun reset() { recent.clear(); lastSent = null }
+    fun reset(keepRecent: Boolean = false) {
+        // Listener readiness and the ingress duplicate window have different lifetimes.
+        // Explicit permission/policy resets still discard all retained metadata.
+        if (!keepRecent) recent.clear()
+        lastSent = null
+    }
     fun removed(key: String) { recent.keys.removeAll { it.key == key } }
 
     fun canAttempt(now: Long): Boolean = lastSent?.let { now >= it && now - it < MIN_INTERVAL_MS } != true

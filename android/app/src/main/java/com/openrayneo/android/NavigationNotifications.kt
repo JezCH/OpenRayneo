@@ -410,12 +410,12 @@ internal class NavigationNotifications : NotificationListenerService() {
                     schedule = { task, delay -> main.postDelayed(task, delay) },
                     cancel = { main.removeCallbacks(it) },
                     changed = { state ->
-                        // Clear live delivery only on an accepted readiness transition.
-                        // A late disconnect from a replaced reader must not clear the
-                        // current reader's duplicate/rate-limit history. Destruction,
-                        // manual restart and permission loss use the same boundary.
+                        // Stock 1.0.30 keeps its process-local ingress duplicate cache
+                        // across listener disconnect/destruction. Reset the live delivery
+                        // throttle on accepted readiness loss, but retain exact-event history
+                        // until expiry or explicit permission/policy reset.
                         if (state.phase != NotificationReadPhase.CONNECTED)
-                            PhoneNotificationForwarding.reset()
+                            PhoneNotificationForwarding.reset(keepRecent = state.phase != NotificationReadPhase.NOT_GRANTED)
                         NavigationFeed.connection(state)
                     },
                     replace = NavigationFeed::replace,
