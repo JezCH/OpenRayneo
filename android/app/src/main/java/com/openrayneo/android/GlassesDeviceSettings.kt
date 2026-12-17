@@ -96,6 +96,18 @@ internal data class PrivacyWireSnapshot(val mic: Boolean, val led: Int, val auto
     }
 }
 
+/** Normalize valid fields from a command-only `privacy_config` report (type 6) without
+ * treating it as a correlated full settings readback or an initialization settlement. */
+internal fun normalizedPrivacyReport(data: JSONObject?): JSONObject? {
+    data ?: return null
+    val normalized = JSONObject()
+    listOf("mic_switch", "led_auto_light", "log_switch").forEach { key ->
+        data.deviceFlag(key)?.let { normalized.put(key, if (it) 1 else 0) }
+    }
+    exactDeviceInt(data.opt("led_light"))?.takeIf { it in 1..6 }?.let { normalized.put("led_light", it) }
+    return normalized.takeIf { it.length() > 0 }
+}
+
 internal class GlassesDeviceSettings(private val requests: GlassesRequests, private val changed: () -> Unit,
     private val rewindReady: () -> Boolean = { false }) {
     @Volatile var state = DeviceSettingsState(); private set
@@ -803,17 +815,28 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             report(InitializationFact.SETTINGS, FactOutcome.REPORTED)
         }
         val command = body.optString("cmd"); val payload = body.optJSONObject("payload")
-        if (payload != null && command in setOf("sync_ai_settings", "system_unints_config", "system_units_config") && type in setOf(6,17)) {
+        if (payload != null && ((command in setOf("sync_ai_settings", "system_unints_config", "system_units_config") && type in setOf(6, 17)) ||
+                (command == "privacy_config" && type == 6))) {
             val raw = payload.opt("data")
-            val data = if (raw is JSONObject) raw else (raw as? String)?.takeIf { it.isNotBlank() }?.let(::JSONObject)
+            val data = if (raw is JSONObject) raw else (raw as? String)?.takeIf { it.isNotBlank() }?.let { runCatching { JSONObject(it) }.getOrNull() }
             if (data != null) {
-                if (command == "sync_ai_settings") {
-                    val normalized = JSONObject()
-                    listOf("ai_state" to "enabled", "ai_voice_wakeup" to "voiceWakeup", "ai_work_mode" to "workMode", "ai_wakeup_word" to "wakeupWord").forEach { (wire, key) -> if (data.has(wire)) normalized.put(key, data.opt(wire)) }
-                    state = state.copy(settings = merge(state.settings, JSONObject().put("voiceAssistantConfig", normalized)))
-                } else {
-                    state = state.copy(settings = merge(state.settings, JSONObject().put("systemUnitsConfig", data)))
-                    // A same-command payload may be an ACK echo; only full settings reads confirm unit writes.
+                when (command) {
+                    "sync_ai_settings" -> {
+                        val normalized = JSONObject()
+                        listOf("ai_state" to "enabled", "ai_voice_wakeup" to "voiceWakeup", "ai_work_mode" to "workMode", "ai_wakeup_word" to "wakeupWord").forEach { (wire, key) -> if (data.has(wire)) normalized.put(key, data.opt(wire)) }
+                        state = state.copy(settings = merge(state.settings, JSONObject().put("voiceAssistantConfig", normalized)))
+                    }
+                    "privacy_config" -> {
+                        // Command-only type 6 reports refresh observable privacy/mic state,
+                        // while correlated type 4 generalSettings reads remain the sole write confirmation.
+                        normalizedPrivacyReport(data)?.let { normalized ->
+                            state = state.copy(settings = merge(state.settings, JSONObject().put("privacyConfig", normalized)))
+                        }
+                    }
+                    else -> {
+                        state = state.copy(settings = merge(state.settings, JSONObject().put("systemUnitsConfig", data)))
+                        // A same-command payload may be an ACK echo; only full settings reads confirm unit writes.
+                    }
                 }
             }
         }

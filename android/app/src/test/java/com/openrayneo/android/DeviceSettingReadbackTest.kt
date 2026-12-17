@@ -45,4 +45,21 @@ class DeviceSettingReadbackTest {
         assertTrue(runCatching { fresh.updated(mapOf("led_light" to false), null) }.isFailure)
         assertTrue(runCatching { fresh.updated(emptyMap(), 0) }.isFailure)
     }
+
+    @Test fun commandOnlyPrivacyReportNormalizesValidFieldsWithoutConfirmingFullGroup() {
+        val micOnly = checkNotNull(normalizedPrivacyReport(JSONObject().put("mic_switch", 0)))
+        assertEquals(0, micOnly.getInt("mic_switch"))
+        assertEquals(1, micOnly.length())
+        assertNull(PrivacyWireSnapshot.read(micOnly))
+
+        val mixed = checkNotNull(normalizedPrivacyReport(JSONObject()
+            .put("mic_switch", 2)
+            .put("led_light", 5)
+            .put("log_switch", 1)))
+        assertFalse(mixed.has("mic_switch"))
+        assertEquals(5, mixed.getInt("led_light"))
+        assertEquals(1, mixed.getInt("log_switch"))
+
+        assertNull(normalizedPrivacyReport(JSONObject().put("led_light", true).put("mic_switch", 2)))
+    }
 }
