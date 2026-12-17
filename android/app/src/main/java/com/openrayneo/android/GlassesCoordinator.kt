@@ -56,8 +56,9 @@ internal object GlassesCoordinator {
         // paths below cancel it. An unrelated page failure does not stop it.
         fun stopFailedNavigation(page: PageSession) {
             val answer = state.intent as? DisplayIntent.Answer
-            if (page.mode == PageMode.NAVIGATION || state.intent == DisplayIntent.Navigation ||
-                answer?.returnTo == ReturnTarget.NAVIGATION) {
+            if ((state.navigation.enabled || state.navigation.frame != null) &&
+                (page.mode == PageMode.NAVIGATION || state.intent == DisplayIntent.Navigation ||
+                    answer?.returnTo == ReturnTarget.NAVIGATION)) {
                 state = state.copy(navigation = state.navigation.copy(enabled = false, frame = null))
                 effects += GlassesEffect.StopFollowing
             }
