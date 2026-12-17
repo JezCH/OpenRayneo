@@ -62,7 +62,7 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
         Box(Modifier.weight(1f)) {
             ToolOutlinedButton(onClick = { choosing = true }, modifier = Modifier.fillMaxWidth()) {
                 Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-                    Text(current?.title ?: "날짜별 전체", modifier = Modifier.weight(1f))
+                    Text(current?.let { if (it.favourite) "★ ${it.title}" else it.title } ?: "날짜별 전체", modifier = Modifier.weight(1f))
                     Icon(Icons.Outlined.ArrowDropDown, "기록 주제 선택")
                 }
             }
@@ -70,8 +70,8 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
                 modifier = Modifier.heightIn(max = 360.dp)) {
                 DropdownMenuItem(text = { Text("날짜별 전체") },
                     onClick = { select(null); choosing = false })
-                state.topics.forEach { topic ->
-                    DropdownMenuItem(text = { Text(topic.title) },
+                TopicPolicy.displayOrder(state.topics).forEach { topic ->
+                    DropdownMenuItem(text = { Text(if (topic.favourite) "★ ${topic.title}" else topic.title) },
                         onClick = { select(topic.id); choosing = false })
                 }
             }
@@ -81,6 +81,9 @@ internal fun TopicPanel(state: TopicUiState, selected: String?, select: (String?
             enabled = state.topics.size < TopicPolicy.MAX_TOPICS) { Text("새 주제") }
     }
     if (current != null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = {
+            state.update { TopicPolicy.setFavourite(it, current.id, !current.favourite) }
+        }) { Text(if (current.favourite) "즐겨찾기 해제" else "즐겨찾기 추가") }
         TextButton(onClick = { editingId = current.id; title = current.title; edit = true }) { Text("이름 변경") }
         TextButton(onClick = { delete = current }) { Text("주제 삭제") }
     }
@@ -126,10 +129,10 @@ internal fun TopicMembership(state: TopicUiState, recordId: String) {
         return
     }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        state.topics.forEach { topic ->
+        TopicPolicy.displayOrder(state.topics).forEach { topic ->
             val linked = recordId in topic.recordIds
             FilterChip(linked, { state.update { TopicPolicy.link(it, topic.id, recordId, !linked) } },
-                label = { Text(topic.title) })
+                label = { Text(if (topic.favourite) "★ ${topic.title}" else topic.title) })
         }
     }
     if (state.error.isNotBlank()) Note(state.error)

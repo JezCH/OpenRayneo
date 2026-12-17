@@ -5,7 +5,7 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Separate encrypted namespace. Only topic IDs, names and record links are stored. */
+/** Separate encrypted namespace. Topic IDs, names, record links and local favourites. */
 internal class TopicStore(context: Context) {
     private val storage = AppSettings(context, "record-topics")
     fun read(): List<TopicPolicy.Topic> {
@@ -23,13 +23,14 @@ internal class TopicStore(context: Context) {
             require(ids.length() <= TopicPolicy.MAX_RECORDS)
             TopicPolicy.Topic(item.opt("id") as? String ?: error("주제 ID가 없습니다"),
                 item.opt("title") as? String ?: error("주제 이름이 없습니다"),
-                (0 until ids.length()).map { ids.opt(it) as? String ?: error("기록 ID가 잘못되었습니다") }.toSet())
+                (0 until ids.length()).map { ids.opt(it) as? String ?: error("기록 ID가 잘못되었습니다") }.toSet(),
+                if (item.has("favourite")) item.opt("favourite") as? Boolean ?: error("즐겨찾기 상태가 잘못되었습니다") else false)
         })
     }
     fun update(change: (List<TopicPolicy.Topic>) -> List<TopicPolicy.Topic>): List<TopicPolicy.Topic> {
         val next = TopicPolicy.validate(change(read()))
         storage.save(JSONObject().put("version", 1).put("topics", JSONArray(next.map { topic ->
-            JSONObject().put("id", topic.id).put("title", topic.title).put("recordIds", JSONArray(topic.recordIds.sorted()))
+            JSONObject().put("id", topic.id).put("title", topic.title).put("recordIds", JSONArray(topic.recordIds.sorted())).put("favourite", topic.favourite)
         })))
         return next
     }
