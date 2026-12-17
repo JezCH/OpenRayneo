@@ -7,21 +7,31 @@ internal object FocusPolicy {
     enum class Output { PASSIVE_HINT, GENERAL_NOTIFICATION, TIMER_NOTIFICATION, DIRECT_ANSWER }
     private val commands = mapOf(
         "집중모드켜줘" to Command.FOCUS_ON, "집중모드시작해줘" to Command.FOCUS_ON,
-        "방해금지켜줘" to Command.FOCUS_ON, "집중모드꺼줘" to Command.FOCUS_OFF,
+        "방해금지켜줘" to Command.FOCUS_ON, "방해금지모드켜줘" to Command.FOCUS_ON,
+        "방해금지모드시작해줘" to Command.FOCUS_ON, "집중모드꺼줘" to Command.FOCUS_OFF,
         "집중모드종료해줘" to Command.FOCUS_OFF, "방해금지꺼줘" to Command.FOCUS_OFF,
-        "집중모드상태알려줘" to Command.FOCUS_READ,
+        "방해금지모드꺼줘" to Command.FOCUS_OFF, "방해금지모드종료해줘" to Command.FOCUS_OFF,
+        "집중모드상태알려줘" to Command.FOCUS_READ, "방해금지모드상태알려줘" to Command.FOCUS_READ,
         "알림켜줘" to Command.NOTIFICATIONS_ON, "알림전송켜줘" to Command.NOTIFICATIONS_ON,
+        "알림전송활성화해줘" to Command.NOTIFICATIONS_ON, "알림전송시작해줘" to Command.NOTIFICATIONS_ON,
         "알림꺼줘" to Command.NOTIFICATIONS_OFF, "알림전송꺼줘" to Command.NOTIFICATIONS_OFF,
-        "알림상태알려줘" to Command.NOTIFICATIONS_READ)
+        "알림전송비활성화해줘" to Command.NOTIFICATIONS_OFF, "알림전송중지해줘" to Command.NOTIFICATIONS_OFF,
+        "알림상태알려줘" to Command.NOTIFICATIONS_READ, "알림전송상태알려줘" to Command.NOTIFICATIONS_READ)
     fun parse(text: String, source: ConversationSource, backfill: Boolean): Command? {
         if (source != ConversationSource.NATIVE || backfill) return null
         return parseExplicit(text)
     }
     /** For separately authorized one-shot UI sessions, never ambient records. */
     fun parseExplicit(text: String): Command? {
-        val clean = KoreanLanguage.normalize(text).trim().trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
+        val normalized = KoreanLanguage.normalize(text).trim()
+        val clean = normalized.trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
         val body = when { clean.startsWith("안경") -> clean.removePrefix("안경"); clean.startsWith("레이네오") -> clean.removePrefix("레이네오"); else -> return null }
-        return commands[body]
+        val command = commands[body] ?: return null
+        // Match the explicit media-command boundary: ambiguous questions may
+        // read current state, but must not change focus or notification delivery.
+        if (normalized.any { it == '?' || it == '？' } &&
+            command != Command.FOCUS_READ && command != Command.NOTIFICATIONS_READ) return null
+        return command
     }
     class State {
         var focused = false; private set
