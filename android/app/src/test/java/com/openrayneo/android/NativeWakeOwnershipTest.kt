@@ -115,6 +115,41 @@ class NativeWakeOwnershipTest {
         assertTrue(owned.capture("w2", 6_100L))
     }
 
+    @Test fun matchingCloseCanResumeCurrentWakeBeforeItsDeadlineNotAfter() {
+        val owned = ledger()
+        owned.arrive("w1", 1_000L)
+        assertTrue(owned.defer("w1", "page-in-use", 1_010L, 4_000L))
+        assertEquals("w1", owned.deferredForLocalDrain(3_999L))
+        assertNull(owned.deferredForLocalDrain(4_000L))
+        assertEquals("w1", owned.expire(4_000L))
+        assertNull(owned.deferredForLocalDrain(4_001L))
+    }
+
+    @Test fun genericResumeCannotReplayOpeningOrDedicatedHandoffs() {
+        for (reason in listOf("capture-opening", "navigation-handoff", "always-on-handoff", "unknown")) {
+            val owned = ledger()
+            owned.arrive("w1", 1_000L)
+            assertTrue(owned.defer("w1", reason, 1_010L, 4_000L))
+            assertEquals("w1", owned.deferred(2_000L))
+            assertNull(reason, owned.deferredForLocalDrain(2_000L))
+        }
+    }
+
+    @Test fun genericResumeHonorsNewestWakeAndCaptureOpeningBoundary() {
+        val owned = ledger()
+        owned.arrive("old", 1_000L)
+        owned.defer("old", "page-in-use", 1_010L, 4_000L)
+        owned.arrive("new", 1_500L)
+        assertNull(owned.deferredForLocalDrain(1_600L))
+        assertTrue(owned.defer("new", "record-saving", 1_610L, 5_000L))
+        assertEquals("new", owned.deferredForLocalDrain(1_700L))
+        assertTrue(owned.beginOpening("new", 1_701L))
+        assertNull(owned.deferredForLocalDrain(1_702L))
+        assertTrue(owned.reject("new", "capture-opening-ended", 1_703L))
+        assertFalse(owned.capture("new", 1_704L))
+        assertNull(owned.deferredForLocalDrain(1_705L))
+    }
+
     @Test fun aCapturingWakeIsNotExpiredByTime() {
         // Recognition and page deadlines own that decision; this ledger only releases
         // claims that were never used.

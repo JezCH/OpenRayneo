@@ -1624,6 +1624,7 @@ internal class BridgeService : Service() {
                 dispatch(if (waitingForVoice) GlassesEvent.NativeNavigationCloseWaitingForVoice
                     else GlassesEvent.NativeNavigationCloseUnconfirmed)
                 diagnosticEvent("navigation-action", "close pending; written=${probe.closeWriteCompleted} peerEnded=$peerEndConfirmed")
+                if (waitingForVoice) resumePageWakeAfterNavigationEnd()
             } else {
                 nativeCloseTicket = null
                 dispatch(GlassesEvent.ReleaseNativeNavigation)
@@ -1861,6 +1862,7 @@ internal class BridgeService : Service() {
             nativeStartTestStatus = "이전 순정 내비 종료 회신 확인"
             if (voiceTransport.peerVoiceOpen) dispatch(GlassesEvent.NativeNavigationCloseWaitingForVoice)
             releaseConfirmedNativeClose()
+            resumePageWakeAfterNavigationEnd()
             notifyUI()
             return
         }
@@ -1872,6 +1874,7 @@ internal class BridgeService : Service() {
             if (endedSid != null && closeTicket.presetEnded(endedSid)) {
                 diagnosticEvent("navigation-action", "competing preset END correlated")
                 releaseConfirmedNativeClose()
+                resumePageWakeAfterNavigationEnd()
                 notifyUI()
                 return
             }
@@ -4107,6 +4110,13 @@ internal class BridgeService : Service() {
     private fun onConversationStopped() {
         clearReplyCoachContext()
         reconnectCapture.recordStopped()
+        // A failed opening is not a record-flush handoff. Retire only its
+        // exact still-unclaimed wake rather than starting another recording.
+        if (!conversations.state.running && !conversations.state.stopping) {
+            val now = SystemClock.elapsedRealtime()
+            if (wakeOwnership.deferredReason(now) == "capture-opening")
+                wakeOwnership.deferred(now)?.let { refuseWake(it, "capture-opening-ended") }
+        }
         // An explicit wake that only waited for this record's flush goes first.
         if (resumeDeferredWake()) return
         if (reconnectCapture.pending) tryResumeAlwaysOn() else resumeBackground()
@@ -4372,7 +4382,7 @@ internal class BridgeService : Service() {
         val now = SystemClock.elapsedRealtime()
         // A normal page close or delayed physical teardown can finish without
         // another recording-stopped callback. Dedicated handoffs remain separate.
-        if (wakeOwnership.deferredReason(now) in setOf("page-in-use", "record-saving") && resumeDeferredWake()) return
+        if (wakeOwnership.deferredForLocalDrain(now) != null && resumeDeferredWake()) return
         val expired = wakeOwnership.expire(now) ?: return
         diagnosticEvent("native-gate", wakeOwnership.line(now))
         if (!voiceTransport.releaseUnclaimedWake(expired)) return
@@ -4382,11 +4392,19 @@ internal class BridgeService : Service() {
      * only while the peer still holds that exact wake. A wake whose page already ended is
      * dropped silently instead of capturing into a finished turn. Handoffs that own their
      * own continuation (an always-on handoff, a closing navigation page) are left to it. */
+    // Matching navigation END has already been processed on main. Do not
+    // lose a still-live wake merely because the next periodic tick is late.
+    // This is admission to the current peer voice page, not HUD reclamation.
+    private fun resumePageWakeAfterNavigationEnd() {
+        val now = SystemClock.elapsedRealtime()
+        if (wakeOwnership.deferredReason(now) == "page-in-use" &&
+            nativeVoiceOnRetiredNavigation(wakeOwnership.deferredForLocalDrain(now)))
+            resumeDeferredWake()
+    }
     private fun resumeDeferredWake(): Boolean {
         val now = SystemClock.elapsedRealtime()
-        val wake = wakeOwnership.deferred(now) ?: return false
+        val wake = wakeOwnership.deferredForLocalDrain(now) ?: return false
         val waitingFor = wakeOwnership.deferredReason(now)
-        if (waitingFor == "always-on-handoff" || waitingFor == "navigation-handoff") return false
         // A newly observed peer voice page is not our HUD lease. If the old
         // capture alone was draining, allow its exact new wake even when an
         // earlier page yielded the HUD. Do not reclaim that HUD or bypass errors.
