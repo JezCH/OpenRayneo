@@ -9,6 +9,11 @@ val cohereCompatManifestSha256 = providers.gradleProperty("openrayneo.cohereComp
 require(cohereCompatManifestSha256.isEmpty() || cohereCompatManifestSha256.matches(Regex("[0-9a-f]{64}"))) {
     "Cohere trial requires the reviewed model manifest SHA-256 (64 lowercase hex characters)"
 }
+require(cohereCompatManifestSha256.isEmpty() ||
+    (System.getenv("GITHUB_ACTIONS") != "true" && System.getenv("OPENRAYNEO_FIXED_SIGNING") != "true" &&
+        System.getenv("OPENRAYNEO_SIGNING_KEYSTORE").isNullOrBlank())) {
+    "Cohere trial is a local-only debug-signed experiment, not a CI or distribution build"
+}
 
 android {
     namespace = "com.openrayneo.android"
@@ -54,6 +59,11 @@ android {
             versionNameSuffix = "-validation"
             manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
             if (cohereCompatManifestSha256.isNotEmpty()) {
+                // Separate app data and signature from the ordinary validation APK.
+                // run-as stages reviewed files privately without all-files permission.
+                applicationIdSuffix = ".validation.cohere"
+                isDebuggable = true
+                signingConfig = signingConfigs.getByName("debug")
                 buildConfigField("String", "COHERE_COMPAT_MANIFEST_SHA256", "\"$cohereCompatManifestSha256\"")
                 versionNameSuffix = "-validation-cohere-trial"
                 manifestPlaceholders["appLabel"] = "OpenRayneo (Cohere 실험)"
