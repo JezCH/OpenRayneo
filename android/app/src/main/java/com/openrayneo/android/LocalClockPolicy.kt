@@ -22,6 +22,8 @@ internal object LocalClockPolicy {
     private val commands = mapOf(
         "타이머남은시간알려줘" to Kind.TIMER_READ, "타이머남은시간얼마야" to Kind.TIMER_READ,
         "타이머취소해줘" to Kind.TIMER_CANCEL, "타이머중지해줘" to Kind.TIMER_CANCEL,
+        // Stock delete_countdown intent: explicit deletion uses the existing phone clock.
+        "타이머삭제해줘" to Kind.TIMER_CANCEL, "타이머를삭제해줘" to Kind.TIMER_CANCEL,
         "타이머일시정지해줘" to Kind.TIMER_PAUSE, "타이머재개해줘" to Kind.TIMER_RESUME,
         "타이머계속해줘" to Kind.TIMER_RESUME,
         "스톱워치시작해줘" to Kind.WATCH_START, "스톱워치시간알려줘" to Kind.WATCH_READ,
@@ -120,8 +122,9 @@ internal object LocalClockPolicy {
                 if (remaining == null) "일시정지된 타이머가 없습니다."
                 else { deadline = now + remaining; pausedRemaining = null; if (timerName == null) "타이머를 재개했습니다." else "$timerLabel 재개." }
             }
-            Kind.TIMER_CANCEL -> if (timerActive) {
-                val cancelled = if (timerName == null) "타이머를 취소했습니다." else "$timerLabel 취소."
+            Kind.TIMER_CANCEL -> if (timerActive || completed) {
+                val cancelled = if (completed) "$timerLabel 완료 상태를 삭제했습니다."
+                    else if (timerName == null) "타이머를 취소했습니다." else "$timerLabel 취소."
                 deadline = null; pausedRemaining = null; completed = false; timerName = null; timerId = null; cancelled
             } else "실행 중인 타이머가 없습니다."
             Kind.WATCH_START -> if (watchRunning) "이미 스톱워치가 실행 중입니다." else { watchStart = now; "휴대폰 스톱워치 시작." }

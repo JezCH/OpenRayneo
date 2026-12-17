@@ -2984,8 +2984,7 @@ internal class BridgeService : Service() {
             if (foreground) handleNotificationCaptureStop(intent) else stopSelf(startId)
         } else if (intent?.action == "CANCEL_LOCAL_TIMER") {
             if (foreground) {
-                pollLocalClock()
-                localClock.execute(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_CANCEL), SystemClock.elapsedRealtime())
+                executeLocalClockCommand(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_CANCEL))
                 updateNotification(); notifyUI()
             } else stopSelf()
         } else {
@@ -4575,11 +4574,21 @@ internal class BridgeService : Service() {
         check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
             "안경을 완전히 연결한 상태에서 사용할 수 있습니다."
         }
-        pollLocalClock()
-        val wasRunning = localClock.timerRunning
-        val answer = localClock.execute(command, SystemClock.elapsedRealtime())
-        if (!wasRunning && localClock.timerRunning) runCatching { getSystemService(NotificationManager::class.java).cancel(7918) }
+        val answer = executeLocalClockCommand(command)
         updateNotification(); notifyUI()
+        return answer
+    }
+    /** Share the phone timer lifecycle across UI, wake, tool and notification actions.
+     * A successful removal of a completed timer must retire its phone completion alert. */
+    private fun executeLocalClockCommand(command: LocalClockPolicy.Command): String {
+        pollLocalClock()
+        val before = localClock.timerPhase
+        val answer = localClock.execute(command, SystemClock.elapsedRealtime())
+        val after = localClock.timerPhase
+        if ((before != LocalClockPolicy.TimerPhase.RUNNING && after == LocalClockPolicy.TimerPhase.RUNNING) ||
+            (before == LocalClockPolicy.TimerPhase.COMPLETED && after == LocalClockPolicy.TimerPhase.IDLE)) {
+            runCatching { getSystemService(NotificationManager::class.java).cancel(7918) }
+        }
         return answer
     }
     /** Tool and native/phone commands share the one process-local monotonic clock.
@@ -4929,13 +4938,10 @@ internal class BridgeService : Service() {
                 active.source == ConversationSource.NATIVE && request.recordId != null &&
                 active.activeRecord?.id == request.recordId && !destroyed && foreground &&
                 state.link.phase == LinkPhase.FULL && !state.disconnecting) {
-                pollLocalClock()
-                val wasRunning = localClock.timerRunning
-                val answer = if (!unmixed) "겹친 발화 또는 불확실한 명령입니다. 다시 요청해 주세요."
-                    else localClock.execute(clockCommand, SystemClock.elapsedRealtime())
-                if (!wasRunning && localClock.timerRunning) {
-                    runCatching { getSystemService(NotificationManager::class.java).cancel(7918) }
-                }
+                val answer = if (!unmixed) {
+                    pollLocalClock()
+                    "겹친 발화 또는 불확실한 명령입니다. 다시 요청해 주세요."
+                } else executeLocalClockCommand(clockCommand)
                 updateNotification(); notifyUI()
                 input.put("derivedId", java.util.UUID.randomUUID().toString())
                 deliverExternalVoice(request.text, answer, input)
@@ -6624,10 +6630,7 @@ internal class BridgeService : Service() {
         val normalized = KoreanLanguage.normalize(question).filterNot(Char::isWhitespace).trimEnd('?','!','.')
         val local = when {
             command != null -> {
-                pollLocalClock()
-                val wasRunning = localClock.timerRunning
-                val answer = localClock.execute(command, SystemClock.elapsedRealtime())
-                if (!wasRunning && localClock.timerRunning) runCatching { getSystemService(NotificationManager::class.java).cancel(7918) }
+                val answer = executeLocalClockCommand(command)
                 updateNotification(); answer
             }
             focus != null -> applyFocusCommand(focus)
