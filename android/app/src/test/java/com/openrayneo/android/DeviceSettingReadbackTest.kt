@@ -63,4 +63,54 @@ class DeviceSettingReadbackTest {
         assertNull(normalizedPrivacyReport(JSONObject().put("led_light", true).put("mic_switch", 2)))
         assertNull(normalizedPrivacyReport(JSONObject().put("mic_switch", 1), mutating = true))
     }
+
+    @Test fun voiceSettingReadbackRequiresCompleteDisplayPairOrValidAutoLock() {
+        val heightOnly = JSONObject().put("displayConfig", JSONObject().put("height", 3))
+        val bothDisplay = JSONObject().put("displayConfig", JSONObject().put("height", 3).put("distance", 2))
+        val readHeight = LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ)
+        val setHeight = LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET, 4)
+        assertTrue(hasCompleteVoiceSetting(readHeight, heightOnly))
+        assertFalse(hasCompleteVoiceSetting(setHeight, heightOnly))
+        assertTrue(hasCompleteVoiceSetting(setHeight, bothDisplay))
+
+        val readLock = LocalDeviceQuery.Command(LocalDeviceQuery.Kind.AUTO_LOCK_READ)
+        assertFalse(hasCompleteVoiceSetting(readLock, JSONObject().put("autoLockTime", 20)))
+        assertTrue(hasCompleteVoiceSetting(readLock, JSONObject().put("autoLockTime", 15)))
+
+        val resolved = PreparationSnapshotRead(
+            spp = { heightOnly },
+            ble = { bothDisplay }
+        ).read(overBle = false) { hasCompleteVoiceSetting(setHeight, it) }
+        assertEquals(2, resolved?.getJSONObject("displayConfig")?.getInt("distance"))
+
+        val rejected = PreparationSnapshotRead(
+            spp = { heightOnly },
+            ble = { JSONObject().put("displayConfig", JSONObject().put("height", 3)) }
+        ).read(overBle = false) { hasCompleteVoiceSetting(setHeight, it) }
+        assertNull(rejected)
+    }
+
+    @Test fun toolSnapshotReadbackRejectsPartialStatusAndDisplayGroups() {
+        val batteryOnly = JSONObject().put("battery", 88)
+        val fullStatus = JSONObject().put("battery", 88).put("brightness", 12)
+        assertFalse(hasCompleteToolSnapshot(isStatus = true, batteryOnly))
+        assertTrue(hasCompleteToolSnapshot(isStatus = true, fullStatus))
+
+        val resolvedStatus = PreparationSnapshotRead(
+            spp = { batteryOnly },
+            ble = { fullStatus }
+        ).read(overBle = false) { hasCompleteToolSnapshot(isStatus = true, it) }
+        assertEquals(12, resolvedStatus?.getInt("brightness"))
+
+        val distanceOnly = JSONObject().put("displayConfig", JSONObject().put("distance", 2))
+        val fullDisplay = JSONObject().put("displayConfig", JSONObject().put("height", 4).put("distance", 2))
+        assertFalse(hasCompleteToolSnapshot(isStatus = false, distanceOnly))
+        assertTrue(hasCompleteToolSnapshot(isStatus = false, fullDisplay))
+
+        val rejectedDisplay = PreparationSnapshotRead(
+            spp = { distanceOnly },
+            ble = { null }
+        ).read(overBle = false) { hasCompleteToolSnapshot(isStatus = false, it) }
+        assertNull(rejectedDisplay)
+    }
 }

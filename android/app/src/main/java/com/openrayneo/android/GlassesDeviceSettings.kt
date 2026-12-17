@@ -96,6 +96,37 @@ internal data class PrivacyWireSnapshot(val mic: Boolean, val led: Int, val auto
     }
 }
 
+/** Complete readback predicate for voice-initiated display and auto-lock queries/writes.
+ * A write to height or distance needs both fields in the same fresh `displayConfig` group
+ * so the untouched axis is preserved and post-write readback can verify both together. */
+internal fun hasCompleteVoiceSetting(command: LocalDeviceQuery.Command, snapshot: JSONObject?): Boolean {
+    snapshot ?: return false
+    return when (command.kind) {
+        LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ ->
+            LocalDeviceQuery.validSetting(command.kind, exactDeviceInt(snapshot.optJSONObject("displayConfig")?.opt("height")))
+        LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ ->
+            LocalDeviceQuery.validSetting(command.kind, exactDeviceInt(snapshot.optJSONObject("displayConfig")?.opt("distance")))
+        LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET, LocalDeviceQuery.Kind.DISPLAY_DISTANCE_SET -> {
+            val display = snapshot.optJSONObject("displayConfig") ?: return false
+            LocalDeviceQuery.validSetting(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ, exactDeviceInt(display.opt("height"))) &&
+                LocalDeviceQuery.validSetting(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ, exactDeviceInt(display.opt("distance")))
+        }
+        LocalDeviceQuery.Kind.AUTO_LOCK_READ, LocalDeviceQuery.Kind.AUTO_LOCK_SET ->
+            LocalDeviceQuery.validSetting(LocalDeviceQuery.Kind.AUTO_LOCK_READ, exactDeviceInt(snapshot.opt("autoLockTime")))
+        else -> false
+    }
+}
+
+/** Complete readback predicate for tool-initiated device status/display writes. */
+internal fun hasCompleteToolSnapshot(isStatus: Boolean, snapshot: JSONObject?): Boolean {
+    snapshot ?: return false
+    return if (isStatus) exactDeviceInt(snapshot.opt("brightness")) in 1..17
+    else {
+        val display = snapshot.optJSONObject("displayConfig") ?: return false
+        exactDeviceInt(display.opt("height")) in 1..6 && exactDeviceInt(display.opt("distance")) in 1..3
+    }
+}
+
 /** Normalize valid fields from a command-only `privacy_config` report (type 6) without
  * treating it as a correlated full settings readback or an initialization settlement.
  * While a local settings mutation is in flight (`mutating == true`), type 6 echoes are ignored
@@ -618,10 +649,21 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
     /** Compare the actual read replies, never the merged UI cache or a write ACK.
      * A false readBack is deliberately not a claim that no effect happened. */
-    private fun applyToolBlocking(command: String, type: Int, reply: Int, payload: JSONObject,
+    private fun applyToolBlocking(command: String, type: Int, reply: Int, payload: JSONObject, isStatus: Boolean,
                                   matches: (JSONObject, JSONObject) -> Boolean?): JSONObject {
         val acknowledgementMissing = sendSettingChange(command, type, reply, payload)
-        val (status, settings) = readAll()
+        val status = if (isStatus) {
+            readLauncherSnapshot(1, "request_general_status", "generalStatus",
+                requirePreferred = true, prefer = { hasCompleteToolSnapshot(true, it) }) ?: JSONObject()
+        } else {
+            runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }.getOrNull() ?: JSONObject()
+        }
+        val settings = if (isStatus) {
+            runCatching { readSettingsForVoice() }.getOrNull() ?: JSONObject()
+        } else {
+            readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                requirePreferred = true, prefer = { hasCompleteToolSnapshot(false, it) }) ?: JSONObject()
+        }
         val matched = matches(status, settings)
         val message = when (matched) {
             true -> "안경 재조회로 확인됨"
@@ -706,7 +748,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             distance -> "안경 화면 거리는 1~3단계로 지정해 주세요."
             else -> "자동 절전 시간은 5, 10, 15, 25, 40, 60, 120초 중에서 지정해 주세요."
         }
-        val before = readSettingsForVoice() ?: return "$label 설정을 확인하지 못했습니다."
+        fun readSettingSnapshot(): JSONObject? =
+            readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                requirePreferred = true, prefer = { hasCompleteVoiceSetting(command, it) })
+        val before = readSettingSnapshot() ?: return "$label 설정을 확인하지 못했습니다."
         val display = before.optJSONObject("displayConfig")
         val oldHeight = exactInt(display?.opt("height"))
         val oldDistance = exactInt(display?.opt("distance"))
@@ -725,7 +770,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 type == 6 && body.optString("cmd") == wire
             }
         } catch (_: IllegalStateException) { /* Confirm only by fresh readback, never an ACK. */ }
-        val after = readSettingsForVoice() ?: return "$label 변경 결과를 확인하지 못했습니다."
+        val after = readSettingSnapshot() ?: return "$label 변경 결과를 확인하지 못했습니다."
         val actualDisplay = after.optJSONObject("displayConfig")
         val actualHeight = exactInt(actualDisplay?.opt("height"))
         val actualDistance = exactInt(actualDisplay?.opt("distance"))
@@ -797,13 +842,13 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             when (name) {
                 "device_brightness" -> {
                     val value = args.getInt("value"); require(value in 1..17)
-                    applyToolBlocking("brightness_change", 2, 3, payload(value)) { status, _ ->
+                    applyToolBlocking("brightness_change", 2, 3, payload(value), isStatus = true) { status, _ ->
                         exactInt(status.opt("brightness"))?.takeIf { it in 1..17 }?.let { it == value }
                     }
                 }
                 "device_display" -> {
                     val height = args.getInt("height"); val distance = args.getInt("distance"); require(height in 1..6 && distance in 1..3)
-                    applyToolBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString())) { _, settings ->
+                    applyToolBlocking("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString()), isStatus = false) { _, settings ->
                         val display = settings.optJSONObject("displayConfig")
                         val actualHeight = exactInt(display?.opt("height"))?.takeIf { it in 1..6 }
                         val actualDistance = exactInt(display?.opt("distance"))?.takeIf { it in 1..3 }
