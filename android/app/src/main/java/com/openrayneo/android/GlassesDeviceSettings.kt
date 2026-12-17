@@ -97,9 +97,12 @@ internal data class PrivacyWireSnapshot(val mic: Boolean, val led: Int, val auto
 }
 
 /** Normalize valid fields from a command-only `privacy_config` report (type 6) without
- * treating it as a correlated full settings readback or an initialization settlement. */
-internal fun normalizedPrivacyReport(data: JSONObject?): JSONObject? {
-    data ?: return null
+ * treating it as a correlated full settings readback or an initialization settlement.
+ * While a local settings mutation is in flight (`mutating == true`), type 6 echoes are ignored
+ * so unconfirmed writes never poison cached `mic_switch` or privacy flags; the correlated
+ * type 4 `generalSettings` readback settles the actual state instead. */
+internal fun normalizedPrivacyReport(data: JSONObject?, mutating: Boolean = false): JSONObject? {
+    if (mutating || data == null) return null
     val normalized = JSONObject()
     listOf("mic_switch", "led_auto_light", "log_switch").forEach { key ->
         data.deviceFlag(key)?.let { normalized.put(key, if (it) 1 else 0) }
@@ -827,9 +830,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                         state = state.copy(settings = merge(state.settings, JSONObject().put("voiceAssistantConfig", normalized)))
                     }
                     "privacy_config" -> {
-                        // Command-only type 6 reports refresh observable privacy/mic state,
-                        // while correlated type 4 generalSettings reads remain the sole write confirmation.
-                        normalizedPrivacyReport(data)?.let { normalized ->
+                        // Command-only type 6 reports refresh observable privacy/mic state when idle,
+                        // while mutating=true suppresses unconfirmed echoes until type 4 readback settles.
+                        normalizedPrivacyReport(data, state.mutating)?.let { normalized ->
                             state = state.copy(settings = merge(state.settings, JSONObject().put("privacyConfig", normalized)))
                         }
                     }

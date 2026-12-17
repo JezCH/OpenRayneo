@@ -61,5 +61,6 @@ class DeviceSettingReadbackTest {
         assertEquals(1, mixed.getInt("log_switch"))
 
         assertNull(normalizedPrivacyReport(JSONObject().put("led_light", true).put("mic_switch", 2)))
+        assertNull(normalizedPrivacyReport(JSONObject().put("mic_switch", 1), mutating = true))
     }
 }
