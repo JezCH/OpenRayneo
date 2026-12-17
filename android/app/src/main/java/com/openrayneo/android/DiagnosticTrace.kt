@@ -25,7 +25,10 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         val matching = rows.indices.filter { categoryOf(rows[it]) == category }
         val excess = matching.size - categoryLimit
         if (excess > 0) {
-            matching.take(excess).asReversed().forEach { rows.removeAt(it) }
+            // Apply the same evidence priority inside each category. A flood of
+            // route progress or answer writes must not erase its own terminal boundary.
+            matching.sortedWith(compareBy<Int> { importance(rows[it]) }.thenBy { it })
+                .take(excess).sortedDescending().forEach { rows.removeAt(it) }
             lost[category] = (lost[category] ?: 0) + excess
         }
         // The total bound keeps the most informative rows rather than only the
@@ -63,13 +66,24 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
     fun clear() { rows.clear(); last.clear(); lost.clear() }
     companion object {
         private fun categoryOf(row: String) = row.substringAfter(" | ").substringBefore(" | ")
-        /** 4 user-labelled observation, 3 structural link/navigation boundary,
-         * 2 navigation progress or caption timing, 1 recurring state snapshot. */
+        /** 5 user-labelled observation, 4 known navigation/voice lifecycle boundary,
+         * 3 structural evidence, 2 progress, 1 recurring state snapshot. */
         private fun importance(row: String): Int {
             val category = categoryOf(row)
             val detail = row.substringAfter(" | $category | ")
             return when {
-                category == "link-user-observation" -> 4
+                category == "link-user-observation" -> 5
+                // Actual producer vocabulary; these are observations, not proof
+                // that a received frame correlated to the current session.
+                // 0x03 is END_REQUEST; 0x32 is first HUD frame evidence.
+                category == "wire-0x20" && listOf(1, 2, 3, 4, 50).any { " type=$it " in detail } -> 4
+                category == "voice-wire" && detail.startsWith("rx 0x0d type=8 ") -> 4
+                category == "navigation-start-wire" -> 4
+                category == "navigation-action" && (detail.startsWith("close pending;") ||
+                    detail.startsWith("retired navigation peer END") || detail.startsWith("late correlated native END") ||
+                    detail.startsWith("competing preset END correlated")) -> 4
+                category == "native-gate" && detail.startsWith("wake=") &&
+                    (" state=closed " in detail || " state=deferred " in detail || " state=capturing " in detail) -> 4
                 category in STRUCTURAL -> 3
                 category == "link-spp" && ("event=failure" in detail || "event=connect-success" in detail) -> 3
                 category == "link-decoder" && "event=issue" in detail -> 3

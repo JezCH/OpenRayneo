@@ -50,6 +50,43 @@ class DiagnosticTimelineTest {
         assertEquals(listOf("1 | link-phase | to=FULL", "3 | audio | phase=RECEIVING", "4 | caption | frame 0"), t.entries())
         assertEquals(mapOf("display" to 1), t.droppedByCategory())
     }
+    @Test fun navigationAndVoiceTerminalEvidenceSurvivesSameCategoryProgress() {
+        val t = DiagnosticTimeline(limit = 12, categoryLimit = 3)
+        t.add(1, "wire-0x20", "rx=SPP type=2 mode=0 version=1 code=0")
+        t.add(2, "wire-0x20", "rx=SPP type=4 mode=0 version=1 ")
+        t.add(3, "wire-0x20", "rx=SPP type=3 mode=0 version=1 reason_code=1")
+        t.add(4, "voice-wire", "rx 0x0d type=8 rc=1")
+        repeat(20) {
+            t.add(5L + it * 2, "wire-0x20", "rx=SPP type=54 mode=0 version=1 code=$it")
+            t.add(6L + it * 2, "voice-wire", "write 0xd type=5 success=true tick=$it")
+        }
+        val rows = t.entries()
+        assertTrue(rows.contains("1 | wire-0x20 | rx=SPP type=2 mode=0 version=1 code=0"))
+        assertTrue(rows.any { "type=4 " in it && "wire-0x20" in it })
+        assertTrue(rows.any { "type=3 " in it && "reason_code=1" in it })
+        assertTrue(rows.any { "rx 0x0d type=8 " in it })
+        assertEquals(20, t.droppedByCategory().getValue("wire-0x20"))
+        assertEquals(18, t.droppedByCategory().getValue("voice-wire"))
+        assertEquals(6, rows.size)
+    }
+
+    @Test fun closeAndWakeEvidenceSurvivesUnrelatedStructuralFlood() {
+        val t = DiagnosticTimeline(limit = 5, categoryLimit = 3)
+        t.add(1, "navigation-start-wire", "startup settled; write and peer ready confirmed")
+        t.add(2, "navigation-action", "close pending; written=true peerEnded=false")
+        t.add(3, "native-gate", "wake=1 state=deferred outcome=none reason=page-in-use age=0ms")
+        t.add(4, "native-gate", "wake=1 state=closed outcome=expired reason=waited-too-long age=4000ms")
+        t.add(5, "voice-wire", "rx 0x0d type=8 rc=1")
+        repeat(20) { t.add(6L + it, "link-peer", "progress $it") }
+        assertEquals(5, t.entries().size)
+        assertTrue(t.entries().any { "close pending;" in it })
+        assertTrue(t.entries().any { "state=deferred" in it })
+        assertTrue(t.entries().any { "state=closed" in it })
+        assertTrue(t.entries().any { "type=8 " in it })
+        assertTrue(t.entries().any { "startup settled;" in it })
+        assertEquals(20, t.droppedByCategory().getValue("link-peer"))
+    }
+
     @Test fun windowSummaryStatesACompleteWindow() {
         val t = DiagnosticTimeline()
         t.add(1, "navigation", "START")
