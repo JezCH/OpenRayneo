@@ -133,18 +133,24 @@ internal class GlassesDisplay(
                 if (result.isFailure) { fail("안경 시작 응답 전송 실패"); return@send }
                 audioAccepted = true; accepted = true
                 report("안경 시작 응답 전송 · 실제 음성/표시 확인 대기")
+                // A matching pause may overtake the write completion. Do not
+                // start the decoder or display while that pause remains active.
+                if (nativePaused) {
+                    signal(next.id, PageSignal.NativePaused)
+                    return@send
+                }
                 signal(next.id, PageSignal.AudioAwaitingPeer(2))
-                if (generation != ownerGeneration) return@send
+                if (generation != ownerGeneration || nativePaused) return@send
                 // StartAudio has initialized the current decoder on the
                 // coordinator before delivering any early, matching packets.
-                while (generation == ownerGeneration && earlyAudio.isNotEmpty()) {
+                while (generation == ownerGeneration && !nativePaused && earlyAudio.isNotEmpty()) {
                     val audio = earlyAudio.removeFirst()
                     earlyAudioBytes -= audio.packet.size
                     deliverAudio(next.id, audio.packet, audio.sequence, audio.source)
                 }
-                if (generation != ownerGeneration) return@send
+                if (generation != ownerGeneration || nativePaused) return@send
                 signal(next.id, PageSignal.Settling)
-                if (generation == ownerGeneration) schedule(settle, 500)
+                if (generation == ownerGeneration && !nativePaused) schedule(settle, 500)
             }
             return
         }
@@ -252,6 +258,18 @@ internal class GlassesDisplay(
             // Limit the new behavior to already accepted device-originated
             // caption/hint pages; the phone-originated display path is unchanged.
             if (active.nativeSubtitle != null || active.nativeHint != null) {
+                // While our reply is outstanding, the exact SID can already
+                // report pause/resume. Latch it locally without admitting
+                // audio or publishing an accepted page before write success.
+                if (awaitingNativeReply && reason in setOf(8, 9, 12, 13)) {
+                    val paused = reason == 8 || reason == 12
+                    if (paused && !nativePaused) {
+                        earlyAudio.clear()
+                        earlyAudioBytes = 0
+                    }
+                    nativePaused = paused
+                    return
+                }
                 when (reason) {
                     8, 12 -> if (accepted) {
                         if (!nativePaused) {

@@ -541,6 +541,55 @@ class StandaloneDeviceProtocolTest {
         }
     }
 
+    @Test fun nativePauseBeforeReplyCompletionDoesNotAdmitOrReplayAudio() {
+        for (hint in listOf(false, true)) for (resumedBeforeWrite in listOf(false, true)) {
+            val sid = "early-pause"
+            val protocol = if (hint) 0x17 else 0x13
+            val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+                nativeSubtitle = if (hint) null else NativeSubtitleStart(sid, "classic", "ko-KR", "", "ahead"),
+                nativeHint = if (hint) NativeHintStart(sid, "auto", "", "ahead", mode = "classic") else null)
+            val signals = mutableListOf<PageSignal>()
+            val received = mutableListOf<Byte>()
+            val scheduled = mutableListOf<Runnable>()
+            var reply: ((Result<Unit>) -> Unit)? = null
+            val display = GlassesDisplay({ _, claim, done ->
+                assertTrue(claim())
+                reply = done
+            }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {},
+                { _, signal -> signals.add(signal) }, { _, packet -> received.add(packet.single()) }, { fail(it) })
+            display.mayResumeNativeAudio = { it == page.id }
+            fun control(reason: Int) = display.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(protocol, 1, 3, """{"sid":"$sid","reason_code":$reason}""")).single(), "SPP")
+            fun pcm(seq: Int) = display.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(protocol, 1, 4, """{"sid":"$sid","seq":$seq}""", byteArrayOf(seq.toByte()))).single(), "SPP")
+            display.start(page)
+            pcm(1)
+            control(8)
+            pcm(2)
+            if (resumedBeforeWrite) {
+                control(9)
+                pcm(3)
+            }
+            assertTrue(signals.isEmpty())
+            assertTrue(received.isEmpty())
+            assertEquals(1, scheduled.size)
+            checkNotNull(reply).invoke(Result.success(Unit))
+            if (resumedBeforeWrite) {
+                assertTrue(signals.first() is PageSignal.AudioAwaitingPeer)
+                assertEquals(listOf<Byte>(3), received)
+            } else {
+                assertEquals(listOf(PageSignal.NativePaused), signals)
+                assertTrue(scheduled.isEmpty())
+                pcm(3)
+                assertTrue(received.isEmpty())
+                control(9)
+                assertTrue(signals.last() is PageSignal.NativeResumed)
+                pcm(4)
+                assertEquals(listOf<Byte>(4), received)
+            }
+        }
+    }
+
     @Test fun terminalControlStillRetiresIncomingPageBeforeStartReplyCompletes() {
         val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
             nativeSubtitle = NativeSubtitleStart("ended-sid", "classic", "ko-KR", "", "ahead"))
