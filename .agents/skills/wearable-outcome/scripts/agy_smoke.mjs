@@ -3,6 +3,8 @@
 import { spawnSync } from "node:child_process";
 import { readdirSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+const SMOKE_MODEL = "gemini-4-hydrogen-medium";
+const SMOKE_MODEL_LABEL = "Gemini 4 Hydrogen (Medium)";
 export function verifySmoke(stdout,stderr,exitCode,model,cwd){
   const fail=reason=>({status:"unverified",reason,effect_verified:false});
   if(exitCode!==0)return fail("process_exit");
@@ -17,7 +19,7 @@ export function verifySmoke(stdout,stderr,exitCode,model,cwd){
   const first=events[0], last=events[events.length-1];
   const id=first.conversation_id;
   if(first.event!=="init"||typeof id!=="string"||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)||!obj(first.init))return fail("init");
-  if(first.init.model!==model||first.init.cwd!==cwd||first.init.permission_mode!=="request-review")return fail("configuration");
+  if(model!==SMOKE_MODEL||![SMOKE_MODEL,SMOKE_MODEL_LABEL].includes(first.init.model)||first.init.cwd!==cwd||first.init.permission_mode!=="request-review")return fail("configuration");
   if(!Array.isArray(first.init.tools)||!first.init.tools.every(x=>typeof x==="string"))return fail("tool_catalog");
   let userDone=false,answerDone=false;
   const steps=new Map();
@@ -57,13 +59,13 @@ function main(args) {
   // An operator must first inspect the actual account, quota, credit-overage setting,
   // executable/version, tool/extension restrictions and actual OS containment.
   // This flag is an attestation, not programmatic proof of those facts.
-  if(args.length!==4||args[0]!=="--operator-verified"||args[1]!=="Gemini 4 Hydrogen"||args[2]!=="--empty-workspace")return refuse("operator_preflight_required");
+  if(args.length!==4||args[0]!=="--operator-verified"||args[1]!==SMOKE_MODEL||args[2]!=="--empty-workspace")return refuse("operator_preflight_required");
   let cwd;
   try{cwd=realpathSync(args[3]);if(readdirSync(cwd).length!==0)return refuse("workspace_not_empty");}catch{return refuse("workspace_unavailable");}
   if(["GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_APPLICATION_CREDENTIALS","GOOGLE_CLOUD_PROJECT","GOOGLE_GENAI_USE_VERTEXAI"].some(k=>process.env[k]))return refuse("alternate_auth_environment");
   const run=(argv,limit)=>spawnSync("agy",argv,{cwd,shell:false,encoding:"utf8",timeout:limit,maxBuffer:131072,killSignal:"SIGKILL",windowsHide:true,stdio:["ignore","pipe","pipe"]});
   const help=run(["--help"],10000);
-  if(help.error||help.status!==0||typeof help.stdout!=="string"||!["--disable-slash-commands","--sandbox","--mode","--settings","--print-timeout","--output-format"].every(flag=>help.stdout.includes(flag)))return refuse("cli_capability_unverified");
+  if(help.error||help.status!==0||typeof help.stdout!=="string"||!["--model","--disable-slash-commands","--sandbox","--mode","--settings","--print-timeout","--output-format"].every(flag=>help.stdout.includes(flag)))return refuse("cli_capability_unverified");
   // Deny explicit documented tool categories before dispatch. Plan mode and the
   // sandbox flag alone are not proof of isolation. Local extensions/hooks and
   // unsupported permission rules must be ruled out by the operator.
