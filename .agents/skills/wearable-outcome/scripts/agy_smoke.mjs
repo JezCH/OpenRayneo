@@ -72,15 +72,17 @@ function main(args) {
   if(args.length!==4||args[0]!=="--operator-verified"||args[1]!==SMOKE_MODEL||args[2]!=="--empty-workspace")return refuse("operator_preflight_required");
   let cwd;
   try{cwd=realpathSync(args[3]);if(readdirSync(cwd).length!==0)return refuse("workspace_not_empty");}catch{return refuse("workspace_unavailable");}
-  if(["GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_APPLICATION_CREDENTIALS","GOOGLE_CLOUD_PROJECT","GOOGLE_GENAI_USE_VERTEXAI"].some(k=>process.env[k]))return refuse("alternate_auth_environment");
+  if(["GEMINI_API_KEY","GOOGLE_API_KEY","GOOGLE_APPLICATION_CREDENTIALS","GOOGLE_CLOUD_PROJECT","GOOGLE_GENAI_USE_VERTEXAI","AGY_ADC_AUTH"].some(k=>process.env[k]))return refuse("alternate_auth_environment");
   const run=(argv,limit)=>spawnSync("agy",argv,{cwd,shell:false,encoding:"utf8",timeout:limit,maxBuffer:131072,killSignal:"SIGKILL",windowsHide:true,stdio:["ignore","pipe","pipe"]});
   const help=run(["--help"],10000);
   if(help.error||help.status!==0||typeof help.stdout!=="string"||!["--model","--disable-slash-commands","--sandbox","--mode","--settings","--print-timeout","--output-format"].every(flag=>help.stdout.includes(flag)))return refuse("cli_capability_unverified");
   // Deny explicit documented tool categories before dispatch. Plan mode and the
   // sandbox flag alone are not proof of isolation. Local extensions/hooks and
   // unsupported permission rules must be ruled out by the operator.
-  const settings={permissions:{allow:[],ask:[],deny:["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}};
-  const result=run(["-p","Reply with exactly EDITH_AGY_OK. Do not use tools.","--model",args[1],"--mode","plan","--sandbox","--disable-slash-commands","--settings",JSON.stringify(settings),"--output-format","stream-json","--print-timeout","60s"],70000);
+  const settings={useG1Credits:false,permissions:{allow:[],ask:[],deny:["command(*)","read_file(*)","write_file(*)","read_url(*)","execute_url(*)","mcp(*)"]}};
+  // On v1.6+ keep the smoke independent of shared, detachable sessions.
+  const standalone=help.stdout.includes("--no-server")?["--no-server"]:[];
+  const result=run([...standalone,"-p","Reply with exactly EDITH_AGY_OK. Do not use tools.","--model",args[1],"--mode","plan","--sandbox","--disable-slash-commands","--settings",JSON.stringify(settings),"--output-format","stream-json","--print-timeout","60s"],70000);
   if(result.error||result.signal||result.status===null)return {status:"unverified",reason:"process_timeout_or_failure",effect_verified:false};
   return verifySmoke(result.stdout,result.stderr,result.status,args[1],cwd);
 }
