@@ -532,6 +532,7 @@ private data class ToolDestination(
     val symbol: OpticalCommand? = null,
     val capabilities: String = "",
     val id: String = title,
+    val signal: SystemStatusPolicy.Status? = null,
     val open: () -> Unit,
 )
 
@@ -573,7 +574,9 @@ private fun ToolDestinationGroup(title: String, destinations: List<ToolDestinati
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             Text(destination.title, style = MaterialTheme.typography.titleMedium)
                             if (destination.capabilities.isNotBlank()) Text(destination.capabilities, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                            destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
+                            if (destination.signal != null)
+                                OpticalStateLine(destination.signal.label, statusTone(destination.signal.phase))
+                            else destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
                         }
                         if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
                             modifier = Modifier.size(20.dp))
@@ -592,6 +595,25 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     val s = model.state
     val visible = s.available
     val recordingStatus = if (visible && (s.conversation.running || s.conversation.stopping || s.alwaysOnResumePending)) recording(s).label else null
+    // Use the existing capture observation, not translator.active, for a
+    // playback attempt that is starting, stopping, or failed. Search can hide
+    // the parent row, so the matching variant must carry its own real status.
+    val playbackSignal = when {
+        !visible -> null
+        s.mediaCaption.busy -> s.playbackObservation.status
+        s.mediaCaption.phase == MediaCapturePhase.ERROR ->
+            SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ERROR, "최근 재생음 오류")
+        else -> null
+    }
+    val ambientSignal = if (visible && s.realtimeCaptionActive && !s.mediaCaption.busy)
+        s.realtimeCaptionStatus.copy(label = s.realtimeCaptionLabel) else null
+    val captionSignal = when {
+        !visible -> null
+        s.mediaCaption.busy -> playbackSignal?.let { it.copy(label = "재생음 · " + it.label) }
+        ambientSignal != null -> ambientSignal
+        s.mediaTranslation.preparing || s.offlinePreparing -> s.realtimeCaptionStatus
+        else -> playbackSignal
+    }
     var query by rememberSaveable { mutableStateOf("") }
     val terms = CompanionRoutePolicy.searchTerms(query)
     val catalog = if (terms.isEmpty()) CompanionRoutePolicy.primaryTools else CompanionRoutePolicy.tools
@@ -604,7 +626,6 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 "teleprompter" -> OpticalCommand.PROMPTER
                 "navigation" -> OpticalCommand.ROUTE
                 "local-clock" -> OpticalCommand.CLOCK
-                "content-tasks", "content-schedule", "content-weather" -> OpticalCommand.TASKS
                 "records" -> OpticalCommand.RECORD
                 "korean-wake" -> OpticalCommand.WAKE
                 "display-controls" -> OpticalCommand.DISPLAY
@@ -614,17 +635,15 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 "teleprompter" -> Icons.Outlined.Description
                 "navigation" -> Icons.Outlined.NearMe
                 "local-clock" -> Icons.Outlined.Timer
-                "content-tasks", "content-schedule", "content-weather" -> Icons.Outlined.Dashboard
+                "content-tasks" -> Icons.Outlined.Checklist
+                "content-schedule" -> Icons.Outlined.CalendarToday
+                "content-weather" -> Icons.Outlined.WbSunny
+                "phone-media" -> Icons.Outlined.PlayArrow
                 "korean-wake" -> Icons.Outlined.Mic
                 "display-controls" -> Icons.Outlined.Visibility
                 else -> Icons.Outlined.GraphicEq
             }
             val status = if (!visible) null else when (feature.id) {
-                "captions" -> when {
-                    s.realtimeCaptionActive -> s.realtimeCaptionLabel
-                    s.mediaTranslation.preparing || s.offlinePreparing -> "번역 준비 중"
-                    else -> null
-                }
                 "records" -> recordingStatus
                 "teleprompter" -> if (s.teleprompter.active != null || s.teleprompter.busy) s.teleprompter.notice else null
                 "navigation" -> if (s.glasses.navigation.enabled) "안내 중" else null
@@ -636,14 +655,27 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
                 }
                 else -> null
             }
-            ToolDestination(entry.title, entry.aliases, icon, status = status, symbol = symbol, capabilities = entry.detail, id = feature.id) {
+            ToolDestination(entry.title, entry.aliases, icon, status = status, symbol = symbol, capabilities = entry.detail, id = feature.id,
+                signal = captionSignal.takeIf { feature.id == "captions" }) {
                 feature.route?.let(open) ?: feature.tab?.let(navigate)
             }
         }
         val expanded = if (group == "대화·언어") {
             val actions = CompanionRoutePolicy.matchingCaptionVariants(terms).map { variant ->
+                val symbol = when (variant.route) {
+                    "caption-media-start" -> OpticalCommand.VIDEO
+                    "caption-bilingual-start" -> OpticalCommand.INTERPRET
+                    "caption-ambient-start" -> OpticalCommand.AMBIENT
+                    else -> OpticalCommand.CAPTION
+                }
+                val signal = when (variant.route) {
+                    "caption-media-start" -> playbackSignal
+                    "caption-bilingual-start" -> ambientSignal.takeIf { !s.automaticKoreanCaptions && !s.captionActive }
+                    "caption-ambient-start" -> ambientSignal.takeIf { s.automaticKoreanCaptions }
+                    else -> null
+                }
                 ToolDestination(variant.title, "", Icons.Outlined.GraphicEq,
-                    capabilities = variant.detail, id = variant.route) { open(variant.route) }
+                    symbol = symbol, capabilities = variant.detail, id = variant.route, signal = signal) { open(variant.route) }
             }
             val parentIndex = destinations.indexOfFirst { it.id == "captions" }
             // Searching a visible action must reach its focused entry, even if
