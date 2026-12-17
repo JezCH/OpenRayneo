@@ -21,7 +21,7 @@ export function verifySmoke(stdout,stderr,exitCode,model,cwd){
   if(first.event!=="init"||typeof id!=="string"||!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id)||!obj(first.init))return fail("init");
   if(model!==SMOKE_MODEL||![SMOKE_MODEL,SMOKE_MODEL_LABEL].includes(first.init.model)||first.init.cwd!==cwd||first.init.permission_mode!=="request-review")return fail("configuration");
   if(!Array.isArray(first.init.tools)||!first.init.tools.every(x=>typeof x==="string"))return fail("tool_catalog");
-  let userDone=false,answerDone=false;
+  let userDone=false,answerDone=false,userIndex=null,streamedText="";
   const steps=new Map();
   for(const event of events.slice(1,-1)){
     if(event.event!=="step_update"||!obj(event.step_update))return fail("unexpected_event");
@@ -31,7 +31,17 @@ export function verifySmoke(stdout,stderr,exitCode,model,cwd){
     if(!["user_input","agent_response","checkpoint"].includes(step.step_type)||"tool_name" in step||"tool_info" in step||"subagent_info" in step)return fail("tool_or_unknown_step");
     const previous=steps.get(step.step_index);
     if(previous&&(previous.type!==step.step_type||previous.state==="DONE"))return fail("step_transition");
-    if(step.step_type==="agent_response"&&!userDone)return fail("response_before_user");
+    if(step.step_type==="user_input"){
+      if(userIndex!==null&&step.step_index!==userIndex)return fail("multiple_user_turns");
+      userIndex=step.step_index;
+    }
+    if(step.step_type==="agent_response"){
+      if(!userDone||step.step_index<=userIndex)return fail("response_before_user");
+      if("text_delta" in step){
+        if(typeof step.text_delta!=="string")return fail("response_delta");
+        streamedText+=step.text_delta;
+      }
+    }else if("text_delta" in step&&step.text_delta!=="")return fail("unexpected_text_delta");
     steps.set(step.step_index,{type:step.step_type,state:step.state});
     if(step.state==="DONE"&&step.step_type==="user_input"){if(userDone)return fail("multiple_user_turns");userDone=true;}
     if(step.state==="DONE"&&step.step_type==="agent_response")answerDone=true;
@@ -40,7 +50,7 @@ export function verifySmoke(stdout,stderr,exitCode,model,cwd){
   if(last.event!=="result"||!obj(result)||result.conversation_id!==id)return fail("terminal_or_session");
   if(result.status!=="SUCCESS"||("error" in result&&result.error!==""&&result.error!==null))return fail("terminal_status");
   if([...steps.values()].some(step=>step.state!=="DONE"))return fail("unfinished_step");
-  if(!userDone||!answerDone||result.num_turns!==1||typeof result.response!=="string"||result.response.trim()!=="EDITH_AGY_OK")return fail("response");
+  if(!userDone||!answerDone||result.num_turns!==1||typeof result.response!=="string"||result.response.trim()!=="EDITH_AGY_OK"||streamedText.trim()!=="EDITH_AGY_OK")return fail("response");
   if(typeof result.duration_seconds!=="number"||!Number.isFinite(result.duration_seconds)||result.duration_seconds<0||result.duration_seconds>60)return fail("duration");
   let usage=null;
   if("usage" in result){
