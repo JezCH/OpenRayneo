@@ -2781,6 +2781,13 @@ internal class BridgeService : Service() {
                     receiveScheduleSuggestion(frame, source)) return@runCatching
                 if (frame.protocol == 0x0d) {
                     val message = frame.decodedMessage
+                    // Validate before any detached chat, held initial wake, capture,
+                    // or navigation-close consumer can treat type8 as terminal.
+                    if (!frame.acknowledgement && message.type == 8 &&
+                        StockAssistantExit.decode(message) == null) {
+                        diagnosticEvent("voice-wire", "native exit: invalid terminal body", true)
+                        return@runCatching
+                    }
                     val wake = StockAssistantWake.decode(message)
                     if (message.type == 1) liveRewind.cancel()
                     if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
