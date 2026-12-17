@@ -335,12 +335,33 @@ internal class TeleprompterLibrary(private val context: Context, private val req
             }
             val body = message.json?.let(::JSONObject) ?: return
             if (body.optInt("action") == 2) { if (!messages.offer(message.type to body)) { messages.poll(); messages.offer(message.type to body) } }
-            if ((state.smartFollow || state.timedLyrics) && body.optInt("action") == 1 && body.optString("did") == state.active && message.type in setOf(4, 5, 6)) {
-                val id = body.getString("did"); val token = followGeneration
+            // Peer controls and worker readback commits share the same state fence.
+            // Follow callbacks and transport remain outside the lock.
+            val peerControl = synchronized(operationFence) {
+                val current = state
+                val id = current.active
+                if (disconnected || id == null || body.optInt("action") != 1 || body.optString("did") != id ||
+                    message.type !in setOf(4, 5, 6)) return@synchronized null
+                val follows = current.smartFollow || current.timedLyrics
+                if (!follows && message.type != 6) return@synchronized null
                 when (message.type) {
-                    4 -> { state = state.copy(paused = true); follow.pause(if (body.optBoolean("isCompleted")) state.followTotal else if (body.has("offset")) body.optInt("offset", state.followOffset) else null) }
-                    5 -> { state = state.copy(paused = false); if (!state.busy) follow.resume() }
-                    6 -> { timed = null; playbackSource = null; follow.stop(); state = state.copy(active = null, paused = false, smartFollow = false, timedLyrics = false, singingLyrics = false, followStatus = "", notice = "안경이 프롬프터를 종료함") }
+                    4 -> state = current.copy(paused = true)
+                    5 -> state = current.copy(paused = false)
+                    6 -> {
+                        if (follows) {
+                            timed = null; playbackSource = null
+                            state = current.copy(active = null, paused = false, smartFollow = false, timedLyrics = false, singingLyrics = false, followStatus = "", notice = "안경이 프롬프터를 종료함")
+                        } else state = current.copy(active = null, paused = false, notice = "안경이 프롬프터를 종료함")
+                    }
+                }
+                Triple(id, followGeneration, current)
+            } ?: return
+            val (id, token, before) = peerControl
+            if (before.smartFollow || before.timedLyrics) {
+                when (message.type) {
+                    4 -> follow.pause(if (body.optBoolean("isCompleted")) before.followTotal else if (body.has("offset")) body.optInt("offset", before.followOffset) else null)
+                    5 -> if (!before.busy) follow.resume()
+                    6 -> follow.stop()
                 }
                 changed()
                 // The existing macOS controller acknowledges device-initiated pause/resume/stop with action=2.
@@ -349,9 +370,7 @@ internal class TeleprompterLibrary(private val context: Context, private val req
                 }
                 return
             }
-            if (body.optInt("action") == 1 && body.optString("did") == state.active && message.type == 6) {
-                state = state.copy(active = null, paused = false, notice = "안경이 프롬프터를 종료함"); changed()
-            }
+            changed()
         }
     }
     fun start(id: String, speed: Int, completion: (Result<JSONObject>) -> Unit, followConfig: JSONObject? = null,
