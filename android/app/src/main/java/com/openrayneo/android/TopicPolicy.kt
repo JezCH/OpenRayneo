@@ -9,7 +9,7 @@ internal object TopicPolicy {
     const val MAX_TOPICS = 32
     const val MAX_RECORDS = 1000
     const val MAX_TITLE = 80
-    data class Topic(val id: String, val title: String, val recordIds: Set<String> = emptySet())
+    data class Topic(val id: String, val title: String, val recordIds: Set<String> = emptySet(), val favourite: Boolean = false)
     private fun key(title: String) = Normalizer.normalize(title.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun validId(id: String) = id.isNotBlank() && id.length <= 128
     private fun title(value: String): String = value.trim().also { require(it.length in 1..MAX_TITLE && it.none(Char::isISOControl)) { "주제 이름을 1~80자로 입력하세요" } }
@@ -30,5 +30,11 @@ internal object TopicPolicy {
         require(validId(recordId) && topics.any { it.id == id }) { "기록 또는 주제가 없습니다" }
         return validate(topics.map { if (it.id == id) it.copy(recordIds = if (linked) it.recordIds + recordId else it.recordIds - recordId) else it })
     }
+    fun setFavourite(topics: List<Topic>, id: String, favourite: Boolean): List<Topic> {
+        require(topics.any { it.id == id }) { "주제가 없습니다" }
+        return validate(topics.map { if (it.id == id) it.copy(favourite = favourite) else it })
+    }
+    /** Stable partition for presentation only; original topic and record order is retained in storage. */
+    fun displayOrder(topics: List<Topic>): List<Topic> = topics.sortedByDescending { it.favourite }
     fun remove(topics: List<Topic>, id: String): List<Topic> = validate(topics.filterNot { it.id == id })
 }
