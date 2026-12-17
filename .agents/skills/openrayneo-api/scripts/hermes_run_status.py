@@ -87,6 +87,33 @@ def report(run_id, state):
             "next_action": "Inspect the original run in Hermes; do not replay or resolve uncertain work automatically."}
 
 
+def usage_report(run):
+    info = {"attribution": "unavailable", "cost_verified": False,
+            "scope": "Existing run server metadata only; not billing, auxiliary usage or quota proof"}
+    if run["status"] != "completed":
+        return info
+    runtime, usage = run.get("runtime"), run.get("usage")
+    if isinstance(runtime, dict):
+        provider, model = runtime.get("provider"), runtime.get("model")
+        if all(isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,127}", x)
+               and "://" not in x for x in (provider, model)):
+            info["runtime"] = {"provider": provider, "model": model}
+            source = runtime.get("route_source")
+            if source in ("global", "raw_request", "model_routes"):
+                info["runtime"]["route_source"] = source
+    if isinstance(usage, dict):
+        counts = {key: usage[key] for key in ("input_tokens", "output_tokens", "total_tokens",
+                                             "cache_read_tokens", "cache_write_tokens")
+                  if key in usage and type(usage[key]) is int and 0 <= usage[key] <= 2**53 - 1}
+        if counts:
+            info["tokens"] = counts
+    if "runtime" in info and "tokens" in info:
+        info["attribution"] = "server_reported_completed_run"
+    elif "runtime" in info or "tokens" in info:
+        info["attribution"] = "partial_server_metadata"
+    return info
+
+
 def export_result(run_id, run, destination):
     output = run.get("output")
     if run["status"] != "completed" or not isinstance(output, str) or not output.strip():
@@ -101,12 +128,14 @@ def export_result(run_id, run, destination):
         stream.write(encoded)
 
 
-def inspect_run(run_id, *, result_output=None, stop=False):
-    if result_output is not None and stop:
+def inspect_run(run_id, *, result_output=None, stop=False, usage=False):
+    if sum((result_output is not None, stop, usage)) > 1:
         raise ValueError("Choose one explicit action")
     port, token, run = read_run(run_id, stop=stop)
     state = run["status"]
     result = report(run_id, state)
+    if usage:
+        result["usage_attribution"] = usage_report(run)
     if result_output is not None:
         export_result(run_id, run, result_output)
         result["result_exported"] = True
@@ -129,9 +158,10 @@ def main():
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--result-output", type=Path, help="Explicit new private local JSON file for completed output")
     action.add_argument("--stop", action="store_true", help="Explicitly request stop for this exact run; does not undo effects")
+    action.add_argument("--usage", action="store_true", help="Read completed-run provider/model and token metadata; not cost proof")
     args = parser.parse_args()
     try:
-        result = inspect_run(args.run_id, result_output=args.result_output, stop=args.stop)
+        result = inspect_run(args.run_id, result_output=args.result_output, stop=args.stop, usage=args.usage)
         print(json.dumps(result, ensure_ascii=False, indent=2))
         return 1 if args.stop and result.get("control") == "stop_not_sent" and result["server_status"] not in TERMINAL | {"stopping"} else 0
     except (ValueError, OSError, http.client.HTTPException, RecursionError):
