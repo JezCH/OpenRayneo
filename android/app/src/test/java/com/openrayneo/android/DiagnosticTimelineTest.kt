@@ -87,6 +87,29 @@ class DiagnosticTimelineTest {
         assertEquals(20, t.droppedByCategory().getValue("link-peer"))
     }
 
+    @Test fun labelledTrialRetainsNavigationAndVoiceBoundariesUnderProgressFlood() {
+        val trial = LinkTrialJournal()
+        val scope = "serviceEpoch=1 g=1 spp=1 phase=FULL"
+        trial.begin("standalone", 1, scope)
+        repeat(65) { trial.add(2L + it, "wire-0x20", "rx=SPP type=54 tick=$it", scope, false) }
+        trial.add(70, "wire-0x20", "rx=SPP type=10 nonterminal", scope, false)
+        trial.add(71, "voice-wire", "rx 0x0d type=80 nonterminal", scope, false)
+        assertTrue(trial.add(72, "navigation-start-wire", "startup settled; write and peer ready confirmed", scope, false))
+        assertTrue(trial.add(73, "navigation-action", "close pending; written=true peerEnded=false", scope, false))
+        assertTrue(trial.add(74, "navigation-action", "late correlated native END after close timeout", scope, false))
+        trial.add(75, "wire-0x20", "rx=SPP type=4", scope, false)
+        trial.add(76, "voice-wire", "rx 0x0d type=8 rc=1", scope, false)
+        repeat(250) { trial.add(77L + it, "wire-0x20", "rx=SPP type=54 tick=${65 + it}", scope, false) }
+        val report = trial.export()
+        assertTrue(report.contains("startup settled; write and peer ready confirmed"))
+        assertTrue(report.contains("close pending; written=true peerEnded=false"))
+        assertTrue(report.contains("late correlated native END after close timeout"))
+        assertTrue(report.contains("rx=SPP type=4\n"))
+        assertTrue(report.contains("rx 0x0d type=8 rc=1"))
+        assertFalse(report.contains("type=10 nonterminal"))
+        assertFalse(report.contains("type=80 nonterminal"))
+    }
+
     @Test fun windowSummaryStatesACompleteWindow() {
         val t = DiagnosticTimeline()
         t.add(1, "navigation", "START")
