@@ -181,7 +181,8 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
     /** Folder name of the official sherpa-onnx archive, looked up under [LocalModels.SHARED_ROOT] so copied files survive reinstalls. */
     val sharedName: String, private val base: String,
     private val files: List<Pair<String, Float>>, private val load: (File) -> T, private val free: (T) -> Unit,
-    private val owner: ScheduledExecutorService = LocalModels.executor) {
+    private val owner: ScheduledExecutorService = LocalModels.executor,
+    private val privateOnly: Boolean = false) {
     var downloading by mutableStateOf(false); private set
     var progress by mutableStateOf(0f); private set
     var message by mutableStateOf<String?>(null); private set
@@ -194,9 +195,10 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
     val sharedFolder get() = File(Environment.getExternalStorageDirectory(), "${LocalModels.SHARED_ROOT}/$sharedName")
     /** The copied folder (needs all-files access) wins over the in-app download. */
     fun location(context: Context): File? =
-        sharedFolder.takeIf { Environment.isExternalStorageManager() && complete(it) } ?: folder(context).takeIf(::complete)
+        sharedFolder.takeIf { !privateOnly && Environment.isExternalStorageManager() && complete(it) }
+            ?: folder(context).takeIf(::complete)
     private fun assetRoot() = "bundled-speech/$folderName"
-    private fun manifest(context: Context): JSONObject? = runCatching {
+    private fun manifest(context: Context): JSONObject? = if (privateOnly) null else runCatching {
         context.assets.open("${assetRoot()}/manifest.json").bufferedReader().use { JSONObject(it.readText()) }
     }.getOrNull()?.takeIf { manifest ->
         val entries = manifest.optJSONObject("files") ?: return@takeIf false
@@ -247,10 +249,11 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
     val fileNames get() = files.map { it.first }
 
     /** In-app copy that can move to the shared folder (all-files access granted, shared copy not complete yet). */
-    fun movable(context: Context) = Environment.isExternalStorageManager() && !complete(sharedFolder) && complete(folder(context))
+    fun movable(context: Context) = !privateOnly && Environment.isExternalStorageManager() && !complete(sharedFolder) && complete(folder(context))
 
     /** Downloads into the shared folder when all-files access is granted (a backup that survives reinstalls), else app storage. */
     fun download(context: Context) {
+        if (privateOnly) { message = "검증 모델은 앱 전용 폴더에 수동 준비하세요"; return }
         if (bundled(context)) { message = "$title 설치 APK에 포함됨 · 별도 다운로드 불필요"; return }
         if (downloading) return
         downloading = true; progress = 0f; message = "내려받는 중…"
@@ -292,6 +295,7 @@ internal class LocalModel<T>(val title: String, val size: String, private val fo
     /** Explicit user move: preserve existing conflicting backups and verify every byte
      * of the complete destination before releasing any internal original. */
     fun moveToShared(context: Context) {
+        if (privateOnly) { message = "검증 모델은 앱 전용 폴더에만 보관합니다"; return }
         if (downloading) return
         downloading = true; progress = 0f; message = "공용 폴더로 옮기는 중…"
         Thread {
@@ -470,7 +474,7 @@ internal object LocalModels {
                             language = "ko", usePunct = true, useItn = false),
                         tokens = File(dir, "tokens.txt").absolutePath, numThreads = threads)))
             },
-            { it.release() }, owner = senseVoiceExecutor)
+            { it.release() }, owner = senseVoiceExecutor, privateOnly = true)
     }
 
     /** Korean-only streaming zipformer transducer (KsponSpeech recipe); int8 encoder/joiner, fp32 decoder as in upstream examples. */
@@ -594,7 +598,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     // Korean final-only lane selected. Live captions, automatic language detection,
     // two-pass previews, native activity, and all ordinary builds stay unchanged.
     private val cohereTrial = BuildConfig.COHERE_COMPAT_MANIFEST_SHA256.isNotEmpty() &&
-        allowed == setOf("ko") && interim == null && nativeActivity == null && !mediaTwoPass
+        allowed == setOf("ko") && interim == null && nativeActivity == null &&
+        !mediaTwoPass && !adaptiveMediaInterim
     private val offlineSource = if (cohereTrial) LocalModels.cohereCompatTrial else LocalModels.senseVoice
     private val executor = LocalModels.executor
     private val queued = AtomicInteger()
