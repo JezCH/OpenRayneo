@@ -355,7 +355,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     enterRecording(ConversationMode.DAILY)
                 }
             }, second = { tileModifier ->
-                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.RECORD, tileModifier, banked = true) {
+                OpticalLaunchTile("회의 기록", entryHint(false, "전사 · 요약"), OpticalCommand.MEETING, tileModifier, banked = true) {
                     enterRecording(ConversationMode.MEETING)
                 }
             }, third = { tileModifier ->
@@ -687,7 +687,23 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     }
     val settingShortcuts = CompanionRoutePolicy.settingShortcuts(terms, AppUpdate.supported).map { feature ->
         val entry = checkNotNull(feature.setting)
-        ToolDestination(entry.title, entry.aliases, Icons.Outlined.Settings,
+        // Reuse a known destination's visual identity when search exposes it
+        // through another entry. The label still distinguishes a setting from
+        // an executable command; these glyphs do not imply current readiness.
+        val symbol = when (feature.id) {
+            "korean-wake" -> OpticalCommand.WAKE
+            "teleprompter" -> OpticalCommand.PROMPTER
+            "voice-output" -> OpticalCommand.DISPLAY
+            else -> null
+        }
+        val icon = when (feature.id) {
+            "content" -> Icons.Outlined.Dashboard
+            "computer" -> Icons.Outlined.Computer
+            "phone-notifications" -> Icons.Outlined.NotificationsNone
+            "diagnostics" -> Icons.Outlined.Tune
+            else -> Icons.Outlined.Settings
+        }
+        ToolDestination(entry.title, entry.aliases, icon, symbol = symbol,
             capabilities = "${entry.group} · 설정 바로가기", id = feature.id) {
             open(checkNotNull(feature.route))
         }
@@ -812,7 +828,7 @@ internal fun DeviceOverview(model: AppModel, connect: () -> Unit, open: (String)
             ToolDestinationGroup("안경 사용 및 설정", listOf(
                 ToolDestination("안경 설정", "밝기 · 배터리 · 화면 위치 · 제스처 · 언어", Icons.Outlined.Settings, capabilities = "밝기 · 화면 · 제스처 · 언어") { open("device-settings") },
                 ToolDestination("휴대폰 알림", "앱별 전달 · 본문 표시", Icons.Outlined.NotificationsNone, capabilities = "앱별 전달 · 본문") { open("phone-notifications") },
-                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, symbol = OpticalCommand.TASKS, capabilities = "레이아웃 · 콘텐츠") { open("content") },
+                ToolDestination("홈 화면 및 위젯", "레이아웃 · 콘텐츠", Icons.Outlined.Dashboard, capabilities = "레이아웃 · 콘텐츠") { open("content") },
                 ToolDestination("화면 및 오디오", "현재 표시 · 수신 상태 · 중지", Icons.Outlined.Visibility, symbol = OpticalCommand.DISPLAY) { open("display-controls") },
             ))
         }
