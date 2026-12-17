@@ -5247,7 +5247,7 @@ internal class BridgeService : Service() {
                 return true
             }
             if (!isRealtimeStreamCurrent(input, requireCurrentRequest = false) ||
-                !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
+                !passiveInputGate.accept("REALTIME", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime(), request.segmentIds)) {
                 request.retainInAgentContext = false; return true
             }
             // Only an admitted fresh input may supersede a current hint.
@@ -5295,7 +5295,7 @@ internal class BridgeService : Service() {
                 !active.running || active.stopping || active.activeRecord?.id != request.recordId ||
                 active.source != ConversationSource.ALWAYS_ON || destroyed || state.disconnecting ||
                 state.link.phase != LinkPhase.FULL || voiceTransport.source != ConversationSource.ALWAYS_ON) return true
-            if (!passiveInputGate.accept("ALWAYS_ON", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime())) {
+            if (!passiveInputGate.accept("ALWAYS_ON", request.recordId.orEmpty(), request.text, SystemClock.elapsedRealtime(), request.segmentIds)) {
                 request.retainInAgentContext = false; return true
             }
             input.put("voiceContext", payload).put("focusGeneration", focusPolicy.generation).put("hintSequence", ++nextAnswer)
