@@ -759,12 +759,17 @@ internal class ConversationSummarizer(
             "\nJSON 반환: summary 문자열, memories 배열. 각 항목에는 source_ids 배열, subject, text, kind가 있고 subject_id는 선택. 각 항목은 반드시 기존 원문 문장 ID를 참조해야 함. 텍스트는 한국어로 작성. transcriptIncomplete가 true이면 전사가 불완전하다는 점을 요약에 명시하고 누락 내용을 추정하지 마세요."
 
     private fun messages(record: ConversationRecord, people: List<VoicePerson>, segments: List<SpeechSegment>,
-                         system: String): JSONArray = JSONArray()
-        .put(JSONObject().put("role", "system").put("content", system))
-        .put(JSONObject().put("role", "user").put("content",
-            JSONObject().put("mode", record.mode.name).put("transcriptIncomplete", record.transcriptIncomplete)
-                .put("people", JSONArray(people.map { JSONObject().put("id", it.id).put("name", it.name).put("self", it.self) }))
-                .put("segments", SummaryTranscript.payload(segments)).toString()))
+                         system: String): JSONArray {
+        val flagged = SummaryMarkerFocus.flagged(record, segments)
+        val user = JSONObject().put("mode", record.mode.name).put("transcriptIncomplete", record.transcriptIncomplete)
+            .put("people", JSONArray(people.map { JSONObject().put("id", it.id).put("name", it.name).put("self", it.self) }))
+            .put("segments", SummaryTranscript.payload(segments, flagged))
+        if (flagged.isNotEmpty()) user.put("userMarkers", SummaryMarkerFocus.markers(record, segments))
+        return JSONArray()
+            .put(JSONObject().put("role", "system").put("content",
+                if (flagged.isEmpty()) system else system + SummaryMarkerFocus.GUIDANCE))
+            .put(JSONObject().put("role", "user").put("content", user.toString()))
+    }
 
     private fun rangeLabel(record: ConversationRecord, segments: List<SpeechSegment>): String =
         rangeLabel(record.timeOf(segments.first()), record.endTimeOf(segments.last()))
