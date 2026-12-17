@@ -70,6 +70,60 @@ class NativeNavigationCloseModeTest {
         assertEquals(1, s.peerEndReason(end(mode = 2L)))
     }
 
+    @Test fun lateValidStartupAfterLocalCloseOnlyLearnsTerminalEncoding() {
+        val rejected = session()
+        assertNotNull(rejected.closeFrame(2))
+        assertNull(rejected.peerEndReason(end()))
+        assertTrue(rejected.observeClosingStartupMode(reply(4)))
+        assertEquals(1, rejected.peerEndReason(end()))
+        assertEquals(NativeNavigationStartup.Session.Phase.ENDED, rejected.phase)
+        assertNull(rejected.rejectionCode)
+        assertFalse(rejected.startAccepted)
+        assertFalse(rejected.glassReady)
+        assertNull(rejected.closeFrame(3))
+
+        val accepted = session()
+        accepted.closeFrame(2)
+        val success = reply(0).copy(json = accepted.parameters.json().put("sid", sid).put("code", 0).toString())
+        assertTrue(accepted.observeClosingStartupMode(success))
+        assertEquals(1, accepted.peerEndReason(end()))
+        assertFalse(accepted.startAccepted)
+        assertFalse(accepted.glassReady)
+        assertEquals(NativeNavigationStartup.Session.Phase.ENDED, accepted.phase)
+    }
+
+    @Test fun closingReadyMustHaveExactProfileRuntimeAndSid() {
+        val s = session()
+        s.closeFrame(2)
+        val ready = ProtocolCodec.Message(4, s.parameters.profileJson().put("sid", sid)
+            .put("runtime_version", "1.0").toString(), null, version = 1, mode = 0L)
+        assertFalse(s.observeClosingStartupMode(ready.copy(json = s.parameters.profileJson().put("sid", sid).toString())))
+        assertFalse(s.observeClosingStartupMode(ready.copy(json = s.parameters.profileJson().put("sid", otherSid)
+            .put("runtime_version", "1.0").toString())))
+        assertNull(s.peerEndReason(end()))
+        assertTrue(s.observeClosingStartupMode(ready))
+        assertEquals(1, s.peerEndReason(end()))
+        assertFalse(s.glassReady)
+        assertFalse(s.startAccepted)
+        assertEquals(NativeNavigationStartup.Session.Phase.ENDED, s.phase)
+    }
+
+    @Test fun closingStartupRejectsInvalidRepliesAndDoesNotLearnAfterSettledRejection() {
+        val s = session()
+        assertFalse(s.observeClosingStartupMode(reply(4)))
+        s.closeFrame(2)
+        for (invalid in listOf(reply(4, otherSid), reply(53), reply(0), reply(4, mode = 1L),
+            reply(4).copy(sequence = 1L), reply(4).copy(version = 2), reply(4).copy(audio = byteArrayOf(1)))) {
+            assertFalse(s.observeClosingStartupMode(invalid))
+            assertNull(s.peerEndReason(end()))
+        }
+        val alreadyRejected = session()
+        alreadyRejected.receive(reply(4, mode = 2L))
+        alreadyRejected.closeFrame(2)
+        assertFalse(alreadyRejected.observeClosingStartupMode(reply(4)))
+        assertNull(alreadyRejected.peerEndReason(end()))
+    }
+
     @Test fun invalidSuccessProfileDoesNotAuthorizeDefaultMode() {
         val s = session()
         s.receive(reply(0))

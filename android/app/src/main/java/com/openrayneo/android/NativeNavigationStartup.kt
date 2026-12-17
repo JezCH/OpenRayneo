@@ -158,6 +158,7 @@ internal object NativeNavigationStartup {
             (body(message, 3)?.opt("reason_code") as? Int)?.takeIf { it in 1..7 }
         private var scene: NativeRouteScene.Encoded? = null
         private var endSent = false
+        private var closedDuringStartup = false
         // A locally prepared route is not proof of acceptance by the glasses.
         private var route: NativeRouteScene.Identity? = null
         private var nextGuidanceSequence = 1L
@@ -276,6 +277,37 @@ internal object NativeNavigationStartup {
                 ?: return "수신·JSON 오류"
             return if (parsed.opt("sid") != sid) "수신·세션 불일치" else "수신·본문 검증 대기"
         }
+        private fun readyProblems(response: JSONObject): List<String> {
+            val runtime = response.opt("runtime_version") as? String
+            return parameters.mismatchFields(response, reply = false) +
+                if (runtime.isNullOrBlank() || runtime.toByteArray(Charsets.UTF_8).size > 128)
+                    listOf("runtime_version:missing/invalid") else emptyList()
+        }
+
+        /** Cancellation can overtake a valid startup reply. Learn the observed
+         * default encoding only for the closing SID, without resurrecting START,
+         * READY, raster, or a route. The service restricts this to the same link. */
+        fun observeClosingStartupMode(message: ProtocolCodec.Message): Boolean {
+            if (!closedDuringStartup || !endSent || phase != Phase.ENDED ||
+                peerUsesDefaultMode || message.mode != 0L) return false
+            val valid = when (message.type) {
+                2 -> {
+                    if (startAccepted || presetReplySent) return false
+                    val reply = body(message, 2) ?: return false
+                    val code = reply.opt("code") as? Int ?: return false
+                    code in 1..52 || (code == 0 && parameters.matchesReply(reply))
+                }
+                4 -> {
+                    if (glassReady) return false
+                    val response = body(message, 4) ?: return false
+                    readyProblems(response).isEmpty()
+                }
+                else -> false
+            }
+            if (valid) peerUsesDefaultMode = true
+            return valid
+        }
+
         fun receive(message: ProtocolCodec.Message) {
             if (phase == Phase.NEW || phase == Phase.ENDED) return
             if (message.type == 0x32) {
@@ -326,10 +358,7 @@ internal object NativeNavigationStartup {
                         if (glassReady) return
                         readyIngress = ingressEvidence(message, 4)
                         val response = body(message, 4) ?: return
-                        val runtime = response.opt("runtime_version") as? String
-                        readyMismatch = parameters.mismatchFields(response, reply = false) +
-                            if (runtime.isNullOrBlank() || runtime.toByteArray(Charsets.UTF_8).size > 128)
-                                listOf("runtime_version:missing/invalid") else emptyList()
+                        readyMismatch = readyProblems(response)
                         if (readyMismatch.isNotEmpty()) {
                             incompatibleReady = true
                             return
@@ -407,6 +436,7 @@ internal object NativeNavigationStartup {
          * The returned packet is not a proof of device-side termination. */
         fun closeFrame(sequence: Int): ByteArray? {
             if (phase == Phase.NEW || phase == Phase.ENDED || endSent) return null
+            closedDuringStartup = phase == Phase.STARTING
             endSent = true
             phase = Phase.ENDED
             scene = null
