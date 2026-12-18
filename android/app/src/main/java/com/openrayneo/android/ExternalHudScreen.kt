@@ -38,13 +38,24 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
     val ready = problem == null && incoming == null && !hudBusy
     val validPage = pages.getOrNull(page)?.let(ExternalHudText::validPage) == true
     val canSend = showingPreview && ready && validPage
-    val (statusLabel, statusTone) = when {
-        transfer.busy -> "이 페이지 전송 중 · 결과 확인 대기" to OpticalStatusTone.WAITING
-        hudBusy -> "다른 HUD 전송 결과를 기다리세요." to OpticalStatusTone.WAITING
-        problem != null -> problem to OpticalStatusTone.ACTION
+    // Local preparation remains available without a connection or while another
+    // HUD is transferring. Explain the next local action separately from delivery.
+    val preparationStatus = when {
+        transfer.busy -> null
         incoming != null -> "공유받은 텍스트를 사용하거나 취소하세요." to OpticalStatusTone.ACTION
         !validPage -> "표시할 텍스트를 입력하세요." to OpticalStatusTone.ACTION
         !showingPreview -> "전송 미리보기에서 페이지를 확인하세요." to OpticalStatusTone.NEUTRAL
+        else -> null
+    }
+    val sendBlocker = when {
+        hudBusy -> "안경 전송 대기 · 다른 HUD 전송 결과를 기다리세요." to OpticalStatusTone.WAITING
+        problem != null -> "안경 전송 불가 · $problem" to OpticalStatusTone.ACTION
+        else -> null
+    }
+    val (statusLabel, statusTone) = when {
+        transfer.busy -> "이 페이지 전송 중 · 결과 확인 대기" to OpticalStatusTone.WAITING
+        preparationStatus != null -> preparationStatus
+        sendBlocker != null -> sendBlocker
         else -> "전송 조건 확인됨 · 실제 안경 표시 미확인" to OpticalStatusTone.READY
     }
     fun previous() { if (!transfer.busy && page > 0) page-- }
@@ -60,6 +71,9 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             Note("일반 텍스트 · 추가 AI 요청 없음")
             Text(deviceConnectionStatus(s).label, style = MaterialTheme.typography.labelLarge)
             OpticalStateLine(statusLabel, statusTone)
+            if (preparationStatus != null) {
+                sendBlocker?.let { (label, tone) -> OpticalStateLine(label, tone) }
+            }
         }
         incoming?.let { text ->
             OpticalPanel {
