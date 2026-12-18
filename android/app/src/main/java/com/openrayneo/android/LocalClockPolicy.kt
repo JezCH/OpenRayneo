@@ -17,17 +17,20 @@ internal object LocalClockPolicy {
         name == name.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8)
     private const val numeral = KoreanCommandNumbers.TOKEN
     private val duration = "(?:($numeral)시간)?(?:($numeral)분)?(?:($numeral)초)?"
-    private val before = Regex("^타이머${duration}(?:로)?(?:시작해줘|설정해줘|맞춰줘)$")
+    private val before = Regex("^타이머(?:를)?${duration}(?:으?로)?(?:시작해줘|설정해줘|맞춰줘)$")
     private val after = Regex("^${duration}타이머(?:를)?(?:시작해줘|설정해줘|맞춰줘)$")
     private val commands = mapOf(
         "타이머남은시간알려줘" to Kind.TIMER_READ, "타이머남은시간얼마야" to Kind.TIMER_READ,
         "타이머취소해줘" to Kind.TIMER_CANCEL, "타이머중지해줘" to Kind.TIMER_CANCEL,
+        "타이머를취소해줘" to Kind.TIMER_CANCEL, "타이머를중지해줘" to Kind.TIMER_CANCEL,
         // Stock delete_countdown intent: explicit deletion uses the existing phone clock.
         "타이머삭제해줘" to Kind.TIMER_CANCEL, "타이머를삭제해줘" to Kind.TIMER_CANCEL,
         "타이머일시정지해줘" to Kind.TIMER_PAUSE, "타이머재개해줘" to Kind.TIMER_RESUME,
         "타이머계속해줘" to Kind.TIMER_RESUME,
-        "스톱워치시작해줘" to Kind.WATCH_START, "스톱워치시간알려줘" to Kind.WATCH_READ,
+        "스톱워치시작해줘" to Kind.WATCH_START, "스톱워치를시작해줘" to Kind.WATCH_START,
+        "스톱워치시간알려줘" to Kind.WATCH_READ,
         "스톱워치중지해줘" to Kind.WATCH_STOP, "스톱워치정지해줘" to Kind.WATCH_STOP,
+        "스톱워치를중지해줘" to Kind.WATCH_STOP, "스톱워치를정지해줘" to Kind.WATCH_STOP,
         "스톱워치초기화해줘" to Kind.WATCH_RESET)
     fun parse(text: String, source: ConversationSource, backfill: Boolean): Command? {
         if (source != ConversationSource.NATIVE || backfill) return null
