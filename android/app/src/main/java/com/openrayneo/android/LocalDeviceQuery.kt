@@ -42,16 +42,21 @@ internal object LocalDeviceQuery {
 
     /** Only for a separately authorized, bounded software-wake question. */
     fun parseExplicit(text: String): Command? {
-        val normalized = KoreanLanguage.normalize(text).trim().trimEnd('?', '？', '.', '!', '。', '！').filterNot { it.isWhitespace() }
+        val spoken = KoreanLanguage.normalize(text).trim()
+        val question = spoken.any { it == '?' || it == '？' }
+        val normalized = spoken.trimEnd('?', '？', '.', '!', '。', '！').filterNot { it.isWhitespace() }
         if (normalized in batteryQueries || batteryRead.matches(normalized)) return Command(Kind.BATTERY)
         if (read.matches(normalized)) return Command(Kind.BRIGHTNESS_READ)
-        if (up.matches(normalized)) return Command(Kind.BRIGHTNESS_UP)
-        if (down.matches(normalized)) return Command(Kind.BRIGHTNESS_DOWN)
         if (autoBrightness.matches(normalized)) return Command(Kind.AUTO_BRIGHTNESS_READ)
         if (ledAutoBrightness.matches(normalized)) return Command(Kind.LED_AUTO_BRIGHTNESS_READ)
         if (heightRead.matches(normalized)) return Command(Kind.DISPLAY_HEIGHT_READ)
         if (distanceRead.matches(normalized)) return Command(Kind.DISPLAY_DISTANCE_READ)
         if (lockRead.matches(normalized)) return Command(Kind.AUTO_LOCK_READ)
+        // A question may read device state but cannot directly change settings.
+        // Match the existing focus and clock command admission boundary.
+        if (question) return null
+        if (up.matches(normalized)) return Command(Kind.BRIGHTNESS_UP)
+        if (down.matches(normalized)) return Command(Kind.BRIGHTNESS_DOWN)
         for ((pattern, kind) in listOf(heightSet to Kind.DISPLAY_HEIGHT_SET, distanceSet to Kind.DISPLAY_DISTANCE_SET, lockSet to Kind.AUTO_LOCK_SET)) {
             pattern.matchEntire(normalized)?.let { return Command(kind, KoreanCommandNumbers.parse(it.groupValues[1])) }
         }
