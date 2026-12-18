@@ -655,13 +655,38 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             }
             val shareContext = androidx.compose.ui.platform.LocalContext.current
             val shareText = remember(record, state.people) { RecordTranscriptText.format(record, state.people) }
+            val shareScope = rememberCoroutineScope()
+            var shareNotice by remember(record.id) { mutableStateOf("") }
+            var pendingFile by remember(record.id) { mutableStateOf<String?>(null) }
+            val saveText = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+                val text = pendingFile; pendingFile = null
+                if (uri == null || text == null) shareNotice = "TXT 저장 취소"
+                else shareScope.launch {
+                    shareNotice = try {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            checkNotNull(shareContext.contentResolver.openOutputStream(uri, "wt")) { "선택한 파일을 열 수 없습니다." }
+                                .use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                        }
+                        "대화 기록 TXT 저장 완료"
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+                    } catch (_: Exception) { "TXT 저장 실패 · 선택한 파일의 내용이 불완전할 수 있습니다." }
+                }
+            }
             ToolOutlinedButton(onClick = {
                 shareText?.let { text ->
-                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
-                        .putExtra(android.content.Intent.EXTRA_SUBJECT, record.title).putExtra(android.content.Intent.EXTRA_TEXT, text)
-                    shareContext.startActivity(android.content.Intent.createChooser(send, "대화 기록 공유"))
+                    if (RecordTranscriptText.fitsShareIntent(text)) {
+                        val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(android.content.Intent.EXTRA_SUBJECT, record.title).putExtra(android.content.Intent.EXTRA_TEXT, text)
+                        shareContext.startActivity(android.content.Intent.createChooser(send, "대화 기록 공유"))
+                    } else {
+                        pendingFile = text
+                        shareNotice = "기록이 길어 공유 시트 대신 TXT 파일로 저장합니다."
+                        saveText.launch(record.title.ifBlank { "대화 기록" }.replace(Regex("[/\\\\:*?\"<>|]"), "_") + ".txt")
+                    }
                 }
             }, enabled = shareText != null, modifier = Modifier.fillMaxWidth()) { Text("대화 기록 텍스트로 공유") }
+            if (shareNotice.isNotBlank()) Note(shareNotice)
             if (!record.transcriptOnly && !record.audioPending && record.audioSamples > 0) {
                 Note("${record.audioChannels}채널 원본 오디오 ${record.audioSamples / 16000}초 저장됨. 휴대폰에 암호화 저장되며 컴퓨터는 필요할 때 가져옵니다.")
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
