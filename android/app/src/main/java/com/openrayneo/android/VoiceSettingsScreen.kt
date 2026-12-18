@@ -369,7 +369,8 @@ internal fun VoiceSettingsScreen(model: AppModel, actions: UiActions, initialCat
         if (category == 7) {
         SectionLabel("안경 답변 표시")
         VoiceField(model, "answerClearSeconds", "실시간 힌트 답변 후 화면 지우기까지 초 (0이면 유지)", "0")
-        VoiceField(model, CaptionDisplayTimeout.KEY, "실시간 자막·통역 안경 화면 지우기까지 초 (안경이 직접 지움, 0이면 유지, 순정 기본 30)", "0")
+        VoiceField(model, CaptionDisplayTimeout.KEY, "실험: 자막·통역 안경 화면 지우기 초 (0이면 전송 안 함)", "0")
+        UiDetails("자막 자동 지우기 적용 범위", "실험 기능입니다. 펌웨어 1.0.7.15의 네이티브 스테레오(채널 분리) 자막·통역 경로에서, 새 표시 내용이 나갈 때 다음 세션·다음 자막부터 안경에 지연값을 한 번 전달합니다. 기본 단일 채널·폰 재생 자막과 다른 펌웨어에서는 전송하지 않습니다. 0은 '전송 안 함'이며 이미 전달된 안경 타이머를 해제하지 않습니다. 안경에서의 실제 적용은 아직 실기 확인 전입니다.")
         VoiceField(model, "answerMaxChars", "안경 답변 최대 글자 수 (0이면 제한 없음)", DEFAULT_ANSWER_MAX_CHARS.toString())
         UiDetails("답변 길이 조정", "답변이 안경 화면 아래로 잘리면 숫자를 줄이세요. Agent에게 이 길이 안에서 답하도록 요청합니다.")
         }
