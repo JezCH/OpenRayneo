@@ -23,6 +23,26 @@ internal data class StockAssistantWake(val code: Int, val mode: Int) {
     }
 }
 
+/** Stock 1.1.0 classes6.dex z1.c parses an ExitBean before dispatching
+ * type8. Absent/invalid JSON is not terminal evidence. A parsed object with
+ * no rc retains the primitive default (0); unknown integral codes remain
+ * terminal events, not an invented reason-specific recovery policy. */
+internal object StockAssistantExit {
+    fun decode(message: ProtocolCodec.Message): Int? {
+        if (message.type != 8) return null
+        val raw = message.json ?: return null
+        val body = runCatching { JSONObject(raw) }.getOrNull() ?: return null
+        if (body.isNull("rc")) return 0
+        val value = when (val code = body.opt("rc")) {
+            is Number -> code.toDouble()
+            is String -> code.toDoubleOrNull() ?: return null
+            else -> return null
+        }
+        val integer = value.toInt()
+        return integer.takeIf { value == it.toDouble() }
+    }
+}
+
 /** Native assistant and LifeLog wire ownership. No account login or official cloud relay. */
 internal class GlassesVoiceTransport(
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
@@ -71,8 +91,8 @@ internal class GlassesVoiceTransport(
         recoveryExitRequested = false
     }
 
-    /** Explicit user recovery only. Stock 1.0.30 classes4.dex z1.m
-     * sends phone_exit type7; mm0/d.v uses rc1 for normal stop.
+    /** Explicit user recovery only. Stock 1.1.0 classes6.dex z1.n
+     * sends phone_exit type7; tm0/d.v uses rc1 for normal stop.
      * The write does not prove peer exit. Do not retry an uncertain write. */
     fun requestUnclaimedPeerExit(expectedWake: String? = unclaimedPeerExitOffer,
                                  completed: (Boolean) -> Unit): Boolean {
@@ -266,6 +286,10 @@ internal class GlassesVoiceTransport(
             diagnostic("rx 0x0d type=11")
             if (completion.peerCompleted(sid)) completeReply(completion)
             else diagnostic("native next turn: completion not yet admitted")
+            return
+        }
+        if (message.type == 8 && StockAssistantExit.decode(message) == null) {
+            diagnostic("native exit: invalid terminal body")
             return
         }
         if (message.type == 1) invalidateUnclaimedPeerExit()
