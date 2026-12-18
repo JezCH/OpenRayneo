@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RecordTranscriptTextTest {
+    private fun seg(id: String, b: Long, t: String, speaker: String = "A", person: String? = null) =
+        SpeechSegment(id = id, beginMS = b, endMS = b + 1000, text = t, speaker = speaker, personId = person)
+    private fun rec(vararg s: SpeechSegment, summary: String = "", stale: Boolean = false, markers: List<NativeRecordingMarker> = emptyList(), title: String = "회의") =
+        ConversationRecord(mode = ConversationMode.values().first(), title = title, segments = s.toList(), summary = summary, summaryStale = stale, nativeMarkers = markers)
+
+    @Test fun usesBoundNameThenSpeakerLabelThenUnknown() {
+        val people = listOf(VoicePerson(id = "p1", name = "민수"))
+        val out = RecordTranscriptText.format(rec(seg("1", 0, "안녕", person = "p1"), seg("2", 65_000, "네", "B"), seg("3", 70_000, "음", "未知")), people)!!
+        assertTrue(out.contains("[00:00] 민수: 안녕"))
+        assertTrue(out.contains("[01:05] 화자 B: 네"))
+        assertTrue(out.contains("[01:10] 알 수 없는 화자: 음"))
+    }
+
+    @Test fun ordersByTimeAndSkipsBlankLines() {
+        val out = RecordTranscriptText.format(rec(seg("2", 5000, "나중"), seg("1", 1000, "먼저"), seg("3", 3000, "  ")), emptyList())!!
+        assertTrue(out.indexOf("먼저") < out.indexOf("나중"))
+        assertFalse(out.contains("[00:03]"))
+    }
+
+    @Test fun staleSummaryIsOmittedFreshOneIncluded() {
+        assertFalse(RecordTranscriptText.format(rec(seg("1", 0, "a"), summary = "옛 요약", stale = true), emptyList())!!.contains("[요약]"))
+        assertTrue(RecordTranscriptText.format(rec(seg("1", 0, "a"), summary = "새 요약"), emptyList())!!.contains("[요약]\n새 요약"))
+    }
+
+    @Test fun markersListedWithPlaceholderForEmptyNote() {
+        val m = listOf(NativeRecordingMarker(id = "m", positionSeconds = 3725, content = "", source = "glasses", timeBasis = "t"),
+            NativeRecordingMarker(id = "n", positionSeconds = 10, content = " 계약 ", source = "phone", timeBasis = "t"))
+        val out = RecordTranscriptText.format(rec(markers = m), emptyList())!!
+        assertTrue(out.contains("[00:10] 계약\n[1:02:05] (메모 없음)"))
+    }
+
+    @Test fun nothingToShareIsNull() {
+        assertNull(RecordTranscriptText.format(rec(seg("1", 0, "  ")), emptyList()))
+        assertEquals("회의", RecordTranscriptText.format(rec(summary = "x"), emptyList())!!.lines().first())
+    }
+}
