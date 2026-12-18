@@ -43,4 +43,19 @@ class RecordTranscriptTextTest {
         assertNull(RecordTranscriptText.format(rec(seg("1", 0, "  ")), emptyList()))
         assertEquals("회의", RecordTranscriptText.format(rec(summary = "x"), emptyList())!!.lines().first())
     }
+
+    @Test fun shortTranscriptFitsShareIntentLongOneDoesNot() {
+        val short = RecordTranscriptText.format(rec(seg("1", 0, "안녕하세요")), emptyList())!!
+        assertTrue(RecordTranscriptText.fitsShareIntent(short))
+        val many = (0 until 4000).map { seg("s$it", it * 1000L, "가나다라마바사아자차카타파하 가나다라마바사아자차카타파하") }.toTypedArray()
+        val long = RecordTranscriptText.format(rec(*many), emptyList())!!
+        assertFalse(RecordTranscriptText.fitsShareIntent(long))
+        assertTrue(long.contains("[1:06:39]"))
+    }
+
+    @Test fun limitCountsUtf8BytesNotChars() {
+        val exact = "a".repeat(RecordTranscriptText.SHARE_INTENT_MAX_BYTES)
+        assertTrue(RecordTranscriptText.fitsShareIntent(exact))
+        assertFalse(RecordTranscriptText.fitsShareIntent("가".repeat(RecordTranscriptText.SHARE_INTENT_MAX_BYTES / 3 + 1)))
+    }
 }

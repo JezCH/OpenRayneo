@@ -17,6 +17,11 @@ internal object RecordTranscriptText {
         return if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
     }
 
+    /** Above this UTF-8 size the text is saved to a user-chosen file instead of passed through Intent extras (Binder transaction limit ~1 MiB). */
+    const val SHARE_INTENT_MAX_BYTES = 100_000
+
+    fun fitsShareIntent(text: String): Boolean = text.toByteArray(Charsets.UTF_8).size <= SHARE_INTENT_MAX_BYTES
+
     /** Null when there is nothing worth sharing (no transcript lines, summary or markers). */
     fun format(record: ConversationRecord, people: List<VoicePerson>): String? {
         val lines = record.segments.filter { it.text.isNotBlank() }.sortedBy { it.beginMS }
