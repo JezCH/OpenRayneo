@@ -653,6 +653,15 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             ToolButton(onClick = { model.service().conversations.summarize(record.id) }, enabled = !state.summarizing && record.segments.isNotEmpty()) {
                 Text(if (state.summarizing) (state.summaryProgress?.label ?: "정리 중…") else "요약 및 기억 정리")
             }
+            val shareContext = androidx.compose.ui.platform.LocalContext.current
+            val shareText = remember(record, state.people) { RecordTranscriptText.format(record, state.people) }
+            ToolOutlinedButton(onClick = {
+                shareText?.let { text ->
+                    val send = android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
+                        .putExtra(android.content.Intent.EXTRA_SUBJECT, record.title).putExtra(android.content.Intent.EXTRA_TEXT, text)
+                    shareContext.startActivity(android.content.Intent.createChooser(send, "대화 기록 공유"))
+                }
+            }, enabled = shareText != null, modifier = Modifier.fillMaxWidth()) { Text("대화 기록 텍스트로 공유") }
             if (!record.transcriptOnly && !record.audioPending && record.audioSamples > 0) {
                 Note("${record.audioChannels}채널 원본 오디오 ${record.audioSamples / 16000}초 저장됨. 휴대폰에 암호화 저장되며 컴퓨터는 필요할 때 가져옵니다.")
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
