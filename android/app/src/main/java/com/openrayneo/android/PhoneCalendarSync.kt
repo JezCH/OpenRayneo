@@ -22,6 +22,7 @@ import java.util.concurrent.atomic.AtomicLong
 internal class PhoneCalendarSync(private val context: Context) {
     data class Source(val id: Long, val label: String, val account: String)
     private data class Occurrence(val key: String, val title: String, val start: Long, val end: Long)
+    private data class OccurrenceSnapshot(val rows: List<Occurrence>, val fallback: Boolean = false)
     private data class Owned(val key: String, val id: Long, val signatures: Set<String>)
 
     private val prefs = context.getSharedPreferences("phone-calendar-sync", Context.MODE_PRIVATE)
@@ -66,7 +67,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         }
     }
 
-    private fun occurrences(selection: Set<Long>, day: LocalDate, zone: ZoneId): List<Occurrence> {
+    private fun occurrences(selection: Set<Long>, day: LocalDate, zone: ZoneId): OccurrenceSnapshot {
         check(allowed() && selection.isNotEmpty()) { "읽기 권한과 동기화할 캘린더가 필요합니다" }
         check(sources().map { it.id }.containsAll(selection)) { "선택한 캘린더를 다시 확인하세요 · 기존 안경 일정 유지" }
         val start = day.atStartOfDay(zone).toInstant().toEpochMilli()
@@ -86,23 +87,68 @@ internal class PhoneCalendarSync(private val context: Context) {
             ids.map { it.toString() }.toTypedArray(), CalendarContract.Instances.BEGIN + " ASC")) {
             "휴대폰 일정 조회 실패 · 기존 안경 일정 유지"
         }
-        return rows.use {
-            buildList {
+        fun occurrence(calendar: Long, event: Long, title: String?, originalStart: Long,
+                       originalEnd: Long, allDay: Boolean): Occurrence? {
+            fun local(millis: Long): Long = if (allDay)
+                Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                    .atStartOfDay(zone).toInstant().toEpochMilli() else millis
+            val from = local(originalStart)
+            val to = local(originalEnd)
+            if (to <= from || from >= end || to <= start) return null
+            return Occurrence("$calendar:$event:$originalStart",
+                title.orEmpty().ifBlank { "제목 없는 일정" }, from / 1000, to / 1000)
+        }
+        fun ordered(items: List<Occurrence>) =
+            items.distinctBy { it.key }.sortedWith(compareBy({ it.start }, { it.key }))
+        val instances = rows.use {
+            val empty = it.count == 0
+            empty to buildList {
                 while (it.moveToNext()) {
                     if (it.getInt(6) == CalendarContract.Events.STATUS_CANCELED) continue
-                    val originalStart = it.getLong(1)
-                    val originalEnd = it.getLong(2)
-                    val allDay = it.getInt(4) != 0
-                    fun local(millis: Long): Long = if (allDay)
-                        Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
-                            .atStartOfDay(zone).toInstant().toEpochMilli() else millis
-                    val from = local(originalStart)
-                    val to = local(originalEnd)
-                    if (to <= from || from >= end || to <= start) continue
-                    add(Occurrence("${it.getLong(5)}:${it.getLong(0)}:$originalStart",
-                        it.getString(3).orEmpty().ifBlank { "제목 없는 일정" }, from / 1000, to / 1000))
+                    occurrence(it.getLong(5), it.getLong(0), it.getString(3), it.getLong(1),
+                        it.getLong(2), it.getInt(4) != 0)?.let(::add)
                 }
-            }.distinctBy { it.key }.sortedWith(compareBy({ it.start }, { it.key }))
+            }
+        }
+        if (!instances.first) return OccurrenceSnapshot(ordered(instances.second))
+
+        // Stock 1.1.0 jn0/t.u (0x565920) queries Events if Instances is empty.
+        // Raw rows are not expanded recurring instances. Import only explicit,
+        // non-recurring intervals, and never delete owned rows based on this
+        // potentially incomplete fallback snapshot.
+        val rawProjection = arrayOf("_id", CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND, CalendarContract.Events.TITLE,
+            CalendarContract.Events.ALL_DAY, CalendarContract.Events.CALENDAR_ID, CalendarContract.Events.STATUS, CalendarContract.Events.RRULE,
+            CalendarContract.Events.RDATE, CalendarContract.Events.ORIGINAL_ID, CalendarContract.Events.EXRULE, CalendarContract.Events.EXDATE)
+        val low = start - 86_400_000L
+        val high = end + 86_400_000L
+        // A recurring master may start before the query window and have no DTEND.
+        // Its presence makes an empty Instances result ambiguous, not proof of deletion.
+        val rawWhere = "$where AND ${CalendarContract.Events.DELETED} = 0 AND " +
+            "((${CalendarContract.Events.DTEND} > 0 AND ${CalendarContract.Events.DTSTART} < ? AND ${CalendarContract.Events.DTEND} > ?) OR " +
+            "((${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} = 0) AND ${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} < ?) OR " +
+            "(${CalendarContract.Events.DTSTART} < ? AND " +
+            "((${CalendarContract.Events.RRULE} IS NOT NULL AND ${CalendarContract.Events.RRULE} <> '') OR " +
+            "(${CalendarContract.Events.RDATE} IS NOT NULL AND ${CalendarContract.Events.RDATE} <> ''))))"
+        val rawArgs = (ids.map { it.toString() } + listOf(high, low, low, high, high).map { it.toString() }).toTypedArray()
+        val fallback = checkNotNull(context.contentResolver.query(CalendarContract.Events.CONTENT_URI, rawProjection,
+            rawWhere, rawArgs, "${CalendarContract.Events.DTSTART} ASC")) {
+            "휴대폰 일정 보완 조회 실패 · 기존 안경 일정 유지"
+        }
+        return fallback.use {
+            val hadRows = it.count > 0
+            val items = buildList {
+                while (it.moveToNext()) {
+                    if (it.getInt(6) == CalendarContract.Events.STATUS_CANCELED || it.isNull(2) ||
+                        !it.getString(7).isNullOrBlank() || !it.getString(8).isNullOrBlank() ||
+                        !it.isNull(9) || !it.getString(10).isNullOrBlank() ||
+                        !it.getString(11).isNullOrBlank()) continue
+                    val calendar = it.getLong(5)
+                    if (calendar !in selection) continue
+                    occurrence(calendar, it.getLong(0), it.getString(3), it.getLong(1),
+                        it.getLong(2), it.getInt(4) != 0)?.let(::add)
+                }
+            }
+            OccurrenceSnapshot(ordered(items), fallback = hadRows)
         }
     }
     private fun ledger(device: String): List<Owned> =
@@ -151,7 +197,8 @@ internal class PhoneCalendarSync(private val context: Context) {
                     read: () -> List<JSONObject>, send: (JSONObject) -> Unit,
                     stillAllowed: () -> Boolean): JSONObject {
         check(stillAllowed())
-        val wanted = occurrences(selection, day, zone)
+        val snapshot = occurrences(selection, day, zone)
+        val wanted = snapshot.rows
         check(stillAllowed())
         val actual = read()
         val old = ledger(device)
@@ -161,6 +208,19 @@ internal class PhoneCalendarSync(private val context: Context) {
         val outgoing = foreign.toMutableList()
         val used = actual.map { it.getLong("eventID") }.toMutableSet()
         val next = mutableListOf<Owned>()
+        if (snapshot.fallback) {
+            // A proven ordinary event can move in time (the occurrence key
+            // changes). Replace its old owned occurrence, not unrelated rows.
+            val wantedEvents = wanted.map { it.key.substringBeforeLast(':') }.toSet()
+            for ((entry, row) in recognized) {
+                if (entry.key.substringBeforeLast(':') in wantedEvents) continue
+                outgoing.add(row)
+                next.add(entry.copy(signatures = setOf(checkNotNull(signature(row)))))
+            }
+        }
+        val countMessage = if (snapshot.fallback)
+            "휴대폰 일정 ${wanted.size}건 보완 조회 · 미확인 기존 일정 유지"
+        else "휴대폰 일정 ${wanted.size}건 동기화"
         var id = System.currentTimeMillis()
         val now = id
         for (item in wanted) {
@@ -194,7 +254,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         check(stillAllowed())
         if (actual.map { it.toString() }.toSet() == outgoing.map { it.toString() }.toSet()) {
             save(device, next)
-            return JSONObject().put("readBack", true).put("message", "휴대폰 일정 ${wanted.size}건 확인 · 기존 안경 일정 유지")
+            return JSONObject().put("readBack", true).put("message", "$countMessage · 기존 안경 일정 유지")
         }
         val pending = (recognized.map { it.first } + next).groupBy { it.id }.values.map { entries ->
             entries.last().copy(signatures = entries.flatMap { it.signatures }.toSet())
@@ -212,7 +272,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         }
         if (confirmed) save(device, next)
         return JSONObject().put("readBack", confirmed).put("message", if (confirmed)
-            "휴대폰 일정 ${wanted.size}건 동기화 · 안경 목록 재조회 확인" else
+            "$countMessage · 안경 목록 재조회 확인" else
             "일정 전송 결과 미확인 · 다시 동기화하기 전 안경 목록을 확인하세요")
     }
 }
