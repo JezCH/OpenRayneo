@@ -100,6 +100,8 @@ internal class GlassesDisplay(
     private var sequence = 0x4000
     private val pending = PendingDisplayContent()
     private var nativePresentation = NativeCaptionPresentation()
+    /** Stock Auto-clear: device-owned display timer, see [CaptionDisplayTimeout]. */
+    val captionTimeout = CaptionDisplayTimeout()
     // SPP sees only this volatile revision, not the main-thread pending queue.
     @Volatile private var liveContentRevision = 0L
     // Main-owner flag: after dropping one obsolete partial, the next selected
@@ -286,6 +288,7 @@ internal class GlassesDisplay(
                                 pending.clear()
                                 lastWritten = null
                                 nativePresentation.pause()
+                                captionTimeout.reset()
                             } else pending.discardDeferredFinal()
                             discardEarlyAudio()
                             cancel(settle)
@@ -415,6 +418,24 @@ internal class GlassesDisplay(
         val segmented = experimental && content.captionSegment != null
         val layout = NativeCaptionLayout.choose(active.nativeSubtitle?.captions == true, segmented,
             active.nativeSubtitle?.segmentedClassicTranslation == true)
+        val timeoutSeconds = if (experimental) captionTimeout.pending() else null
+        if (timeoutSeconds != null) {
+            // Timeout-only settings go out once per (session, value), before any content write.
+            val pauseEpoch = nativePauseEpoch
+            send(0x13, 10, CaptionDisplayTimeout.request(id, timeoutSeconds)) { result ->
+                if (!shouldCommitNativeSync(ownerGeneration, generation, id, sid,
+                        nativePaused, pauseEpoch, nativePauseEpoch, closingNativePage)) return@send
+                if (result.isSuccess) captionTimeout.written(timeoutSeconds)
+                diagnostic("caption display-timeout written=${result.isSuccess}; device apply unconfirmed")
+                writeLayoutThenContent(active, id, content, segmented, layout, experimental, ownerGeneration)
+            }
+            return
+        }
+        writeLayoutThenContent(active, id, content, segmented, layout, experimental, ownerGeneration)
+    }
+
+    private fun writeLayoutThenContent(active: PageSession, id: String, content: PageContent, segmented: Boolean,
+                                       layout: NativeCaptionLayout, experimental: Boolean, ownerGeneration: Int) {
         if (experimental && nativePresentation.needsSync(layout)) {
             val sync = nativePresentation.syncRequest(id, layout)
             val pauseEpoch = nativePauseEpoch
@@ -540,6 +561,7 @@ internal class GlassesDisplay(
         navigationFrameSent = false; pending.clear(); lastWritten = null; lastOffered = null
         playbackReplacementUsed = false
         nativePresentation = NativeCaptionPresentation()
+        captionTimeout.reset()
         nativePaused = false; nativePauseEpoch = 0; closingNativePage = false
         discardEarlyAudio()
         recentAudioSequences.clear(); audioReported = false; unmatchedAudioReported = false
