@@ -137,7 +137,9 @@ internal class PhoneCalendarSync(private val context: Context) {
                         !it.getString(7).isNullOrBlank() || !it.getString(8).isNullOrBlank() ||
                         !it.isNull(9) || !it.getString(10).isNullOrBlank() ||
                         !it.getString(11).isNullOrBlank()) continue
-                    occurrence(it.getLong(5), it.getLong(0), it.getString(3), it.getLong(1),
+                    val calendar = it.getLong(5)
+                    if (calendar !in selection) continue
+                    occurrence(calendar, it.getLong(0), it.getString(3), it.getLong(1),
                         it.getLong(2), it.getInt(4) != 0)?.let(::add)
                 }
             }
@@ -202,9 +204,11 @@ internal class PhoneCalendarSync(private val context: Context) {
         val used = actual.map { it.getLong("eventID") }.toMutableSet()
         val next = mutableListOf<Owned>()
         if (snapshot.fallback) {
-            val wantedKeys = wanted.map { it.key }.toSet()
+            // A proven ordinary event can move in time (the occurrence key
+            // changes). Replace its old owned occurrence, not unrelated rows.
+            val wantedEvents = wanted.map { it.key.substringBeforeLast(':') }.toSet()
             for ((entry, row) in recognized) {
-                if (entry.key in wantedKeys) continue
+                if (entry.key.substringBeforeLast(':') in wantedEvents) continue
                 outgoing.add(row)
                 next.add(entry.copy(signatures = setOf(checkNotNull(signature(row)))))
             }
