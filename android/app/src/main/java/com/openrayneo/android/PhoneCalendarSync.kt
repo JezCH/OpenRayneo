@@ -121,10 +121,15 @@ internal class PhoneCalendarSync(private val context: Context) {
             CalendarContract.Events.RDATE, CalendarContract.Events.ORIGINAL_ID, CalendarContract.Events.EXRULE, CalendarContract.Events.EXDATE)
         val low = start - 86_400_000L
         val high = end + 86_400_000L
+        // A recurring master may start before the query window and have no DTEND.
+        // Its presence makes an empty Instances result ambiguous, not proof of deletion.
         val rawWhere = "$where AND ${CalendarContract.Events.DELETED} = 0 AND " +
             "((${CalendarContract.Events.DTEND} > 0 AND ${CalendarContract.Events.DTSTART} < ? AND ${CalendarContract.Events.DTEND} > ?) OR " +
-            "((${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} = 0) AND ${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} < ?))"
-        val rawArgs = (ids.map { it.toString() } + listOf(high, low, low, high).map { it.toString() }).toTypedArray()
+            "((${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} = 0) AND ${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} < ?) OR " +
+            "(${CalendarContract.Events.DTSTART} < ? AND " +
+            "((${CalendarContract.Events.RRULE} IS NOT NULL AND ${CalendarContract.Events.RRULE} <> '') OR " +
+            "(${CalendarContract.Events.RDATE} IS NOT NULL AND ${CalendarContract.Events.RDATE} <> ''))))"
+        val rawArgs = (ids.map { it.toString() } + listOf(high, low, low, high, high).map { it.toString() }).toTypedArray()
         val fallback = checkNotNull(context.contentResolver.query(CalendarContract.Events.CONTENT_URI, rawProjection,
             rawWhere, rawArgs, "${CalendarContract.Events.DTSTART} ASC")) {
             "휴대폰 일정 보완 조회 실패 · 기존 안경 일정 유지"
