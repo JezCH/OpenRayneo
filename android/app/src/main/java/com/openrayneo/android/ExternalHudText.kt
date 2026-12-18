@@ -9,12 +9,16 @@ internal object ExternalHudText {
 
     private fun normalize(input: String) = input.map { if (it.isISOControl()) ' ' else it }.joinToString("").trim()
 
-    fun pages(input: String): List<String> {
+    fun pages(input: String): List<String> = pages(input, PAGE_LENGTH)
+
+    /** Reserve space for a repeated context label inside the same wire limit. */
+    fun pages(input: String, pageLength: Int): List<String> {
         require(input.length <= MAX_INPUT)
-        return paginate(normalize(input))
+        require(pageLength in 2..PAGE_LENGTH)
+        return paginate(normalize(input), pageLength)
     }
 
-    private fun paginate(clean: String): List<String> {
+    private fun paginate(clean: String, pageLength: Int = PAGE_LENGTH): List<String> {
         if (clean.isBlank()) return emptyList()
         // Preserve extended grapheme clusters, including decomposed Hangul and emoji.
         val boundaries = graphemes.findAll(clean).map { it.range.last + 1 }.toList()
@@ -28,7 +32,7 @@ internal object ExternalHudText {
         val result = mutableListOf<String>()
         var start = 0
         while (start < clean.length) {
-            val limit = minOf(start + PAGE_LENGTH, clean.length)
+            val limit = minOf(start + pageLength, clean.length)
             // A single pathological cluster can exceed the wire limit. Only then
             // fall back to a code-point-safe split; never discard the remaining text.
             var end = boundaries.lastOrNull { it > start && it <= limit } ?: limit
@@ -36,10 +40,10 @@ internal object ExternalHudText {
             if (end < clean.length) {
                 // Prefer a nearby word boundary without turning long words into
                 // lots of short pages or altering the original spaces.
-                val word = boundaries.lastOrNull { it >= start + PAGE_LENGTH - 20 && it <= end &&
+                val word = boundaries.lastOrNull { it >= start + pageLength - minOf(20, pageLength / 5) && it <= end &&
                     clean[it - 1].isWhitespace() && !clean[it].isWhitespace() }
                 val sentence = boundaries.lastOrNull {
-                    it >= start + PAGE_LENGTH - 30 && it <= end && it in sentenceEnds &&
+                    it >= start + pageLength - minOf(30, pageLength * 3 / 10) && it <= end && it in sentenceEnds &&
                         clean.substring(start, it).isNotBlank()
                 }
                 if (sentence != null) end = sentence
