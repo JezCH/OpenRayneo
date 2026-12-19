@@ -2854,7 +2854,7 @@ internal class BridgeService : Service() {
         deviceSettings.factObserver = { fact, outcome ->
             if (!destroyed) {
                 initialization.settle(fact, outcome)
-                if (fact == InitializationFact.SETTINGS) deliverEarlyNativeMenu()
+                if (fact == InitializationFact.MICROPHONE) deliverEarlyNativeMenu()
             }
         }
         content = CompanionContent(this, requests, { connection.resolvedClassicAddress?.takeIf { state.link.phase == LinkPhase.FULL && !state.disconnecting } }, ::notifyUI) {
@@ -5891,7 +5891,7 @@ internal class BridgeService : Service() {
             linkFull = state.link.phase == LinkPhase.FULL,
             mic = pendingMicFlag(),
             busy = nativeMenuBusy(),
-            initializationSettled = initialization.isSettled(InitializationFact.SETTINGS),
+            initializationSettled = initialization.isSettled(InitializationFact.MICROPHONE),
             now = SystemClock.elapsedRealtime()))
         if (step !is EarlyMenuStep.Hold) earlyNativeMenu = null
         when (step) {
