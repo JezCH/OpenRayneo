@@ -680,7 +680,9 @@ internal class ConversationController(private val context: Context, private val 
             val decision = NativeSpeechEndpoint.decide(now, nativeBatchStart, nativeBatchChange,
                 nativePartialPending, nativePartialAt, nativeSpeechChannels.isNotEmpty(),
                 nativeSpeechChangedAt, nativeFinalHoldUntil,
-                attributionPending = pendingSentences.any { it.roundId == wake })
+                attributionPending = pendingSentences.any { it.roundId == wake },
+                continuationCue = NativeSpeechEndpoint.hasContinuationCue(
+                    NativeSpeechEndpoint.questionText(pendingAgent.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), record?.id)))
             if (decision.expired) {
                 rejectedNativeWake = wake
                 pendingAgent.clear(); resetNativeRecognition()
