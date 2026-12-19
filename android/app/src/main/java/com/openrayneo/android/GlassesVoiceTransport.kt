@@ -16,6 +16,9 @@ internal data class StockAssistantWake(val code: Int, val mode: Int) {
     fun preservesHeldMenu(protocol: Int?) = code == 7 && mode == 2 && protocol == 0x13
 
     companion object {
+        /** Native type3 carries PCM/Opus data, never a new wake or terminal control. */
+        fun isAudio(message: ProtocolCodec.Message): Boolean = message.type == 3
+
         fun from(body: JSONObject) = StockAssistantWake(body.optInt("rc"), body.optInt("mode"))
         fun decode(message: ProtocolCodec.Message): StockAssistantWake? =
             if (message.type != 1) null
@@ -258,7 +261,7 @@ internal class GlassesVoiceTransport(
         // Stock z1.c type3 consumes AssistantMsg.data directly. Its message
         // string is optional/non-semantic here, unlike wake and LifeLog controls.
         // Keep the exact existing local capture/wake/final/route gates.
-        if (message.type == 3) {
+        if (StockAssistantWake.isAudio(message)) {
             if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
                 NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
                 message.audio?.takeIf { it.isNotEmpty() }?.let(audio)

@@ -361,6 +361,15 @@ class StandaloneDeviceProtocolTest {
                 ProtocolCodec.display(0x0d, 1, type, json, bytes)).single())
         }
         val packet = byteArrayOf(1, 2, 3)
+        // Same classifier used by the FULL-transition held-wake path. An early
+        // audio packet is not a control that may invalidate an authenticated wake.
+        fun decoded(type: Int, json: String, bytes: ByteArray? = null) =
+            ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, type, json, bytes)).single().decodedMessage
+        assertTrue(StockAssistantWake.isAudio(decoded(3, "", packet)))
+        assertTrue(StockAssistantWake.isAudio(decoded(3, "opaque metadata", packet)))
+        for (type in listOf(1, 8, 11, 161, 163, 165))
+            assertFalse(StockAssistantWake.isAudio(decoded(type, "{}")))
         peer(3, "", packet)
         assertTrue(packets.isEmpty())
         peer(1, """{"rc":1}""")
