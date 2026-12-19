@@ -12,6 +12,19 @@ class NativeSpeechEndpointTest {
         assertEquals(15000L,NativeSpeechEndpoint.decide(14000,1000,13800,false,0,false,13800,15000).readyAt)
         assertEquals(15100L,NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0).readyAt)
     }
+    @Test fun explicitContinuationCueGetsBoundedThinkingPause() {
+        assertTrue(NativeSpeechEndpoint.hasContinuationCue("내일 일정 확인하고 그리고…"))
+        assertTrue(NativeSpeechEndpoint.hasContinuationCue("음."))
+        assertFalse(NativeSpeechEndpoint.hasContinuationCue("내일 일정 알려줘"))
+        assertFalse(NativeSpeechEndpoint.hasContinuationCue("한국어"))
+        assertFalse(NativeSpeechEndpoint.hasContinuationCue("그리고?"))
+        val waiting = NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0,continuationCue = true)
+        assertEquals(17500L, waiting.readyAt)
+        assertFalse(waiting.expired)
+        assertEquals(17100L, NativeSpeechEndpoint.decide(16000,1000,16000,false,0,false,16000,0).readyAt)
+        assertEquals(61000L, NativeSpeechEndpoint.decide(60000,1000,59900,false,0,false,59900,0,continuationCue = true).readyAt)
+        assertTrue(NativeSpeechEndpoint.decide(61000,1000,60000,false,0,true,60000,0,continuationCue = true).expired)
+    }
     @Test fun unresolvedInterimFailsClosed() {
         val d=NativeSpeechEndpoint.decide(22000,1000,14000,true,14000,false,13000,0)
         assertEquals(22000L,d.readyAt); assertTrue(d.expired)
