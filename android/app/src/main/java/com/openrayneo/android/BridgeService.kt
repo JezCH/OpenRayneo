@@ -4577,8 +4577,6 @@ internal class BridgeService : Service() {
                         conversationOwnsDisplay = true
                         dispatch(GlassesEvent.StartNativeHint(native))
                         check(state.session?.nativeHint?.sid == native.sid) { "안경 힌트 세션 시작 실패" }
-                        nativeHintRequests.add(native.sid)
-                        if (nativeHintRequests.size > 64) nativeHintRequests.remove(nativeHintRequests.first())
                         noteNativeMenu(0x17, "세션 시작 · 적용 언어 ${native.source} · 기기 음성/표시 확인 필요")
                     } else {
                         conversationOwnsDisplay = true; dispatch(GlassesEvent.OpenStandby)
@@ -6116,6 +6114,11 @@ internal class BridgeService : Service() {
             pendingNativeHint = negotiated
             starting = true
             startConversation(ConversationMode.DAILY, ConversationSource.REALTIME)
+            // The accepted submission owns this SID even if the worker later fails,
+            // times out or is cancelled before its first capture callback. A repeated
+            // peer START must not silently initiate a second recording.
+            nativeHintRequests.add(negotiated.sid)
+            if (nativeHintRequests.size > 64) nativeHintRequests.remove(nativeHintRequests.first())
             noteNativeMenu(0x17, "시작 요청 수신 · 적용 언어 ${negotiated.source} · 음성 모델 준비 중")
             main.postDelayed({
                 if (pendingNativeHint === negotiated) {
