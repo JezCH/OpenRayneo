@@ -25,6 +25,9 @@ internal class NativeLiveRecorder(
         @Volatile var accepting = false
         @Volatile var closing = false
         @Volatile var failed = false
+        // Input rejection closes admission, not the already accepted write queue.
+        // Only a writer/checkpoint failure stops draining accepted ranges.
+        var writerFailed = false // worker-owned
         @Volatile var foreign = false
         var peerBusy = false
         var pending = 0
@@ -376,7 +379,7 @@ internal class NativeLiveRecorder(
         publish(s, "안경 녹음 요청 처리 중")
         worker.execute {
             val checkpoint = runCatching { s.checkpoint() }
-            if (checkpoint.isFailure) s.failed = true
+            if (checkpoint.isFailure) { s.writerFailed = true; s.failed = true }
             main.post {
                 if (session === s && !s.closing && !closed) {
                     if (!permitted()) {
@@ -475,10 +478,10 @@ internal class NativeLiveRecorder(
         s.pending++; s.pendingBytes += data.size
         worker.execute {
             val result = runCatching {
-                if (!s.failed) { s.coverage.add(offset, data); s.coverage.checkpointIfDue() }
+                if (!s.writerFailed) { s.coverage.add(offset, data); s.coverage.checkpointIfDue() }
                 s.coverage.count
             }
-            if (result.isFailure) s.failed = true
+            if (result.isFailure) { s.writerFailed = true; s.failed = true }
             main.post {
                 s.pending--; s.pendingBytes -= data.size
                 if (session === s && !s.closing && !closed) {
@@ -486,7 +489,10 @@ internal class NativeLiveRecorder(
                     else {
                         s.coveredBytes = result.getOrThrow()
                         val now = SystemClock.elapsedRealtime()
-                        if (now - s.lastUi >= 1000) { s.lastUi = now; publish(s, s.confirmed.label) }
+                        if (now - s.lastUi >= 1000) {
+                            s.lastUi = now
+                            publish(s, if (s.failed) "녹음 수신 오류 · 정지 후 목록으로 복구" else s.confirmed.label)
+                        }
                     }
                 }
             }
