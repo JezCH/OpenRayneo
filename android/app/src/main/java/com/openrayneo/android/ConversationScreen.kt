@@ -696,12 +696,21 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                             .putExtra(android.content.Intent.EXTRA_SUBJECT, record.title).putExtra(android.content.Intent.EXTRA_TEXT, text)
                         shareContext.startActivity(android.content.Intent.createChooser(send, "대화 기록 공유"))
                     } else {
+                        if (exportTicket != null) return@let
                         exportTicket = TranscriptExportGate.ticket(record.id, text)
                         shareNotice = "기록이 길어 공유 시트 대신 TXT 파일로 저장합니다."
-                        saveText.launch(record.title.ifBlank { "대화 기록" }.replace(Regex("[/\\\\:*?\"<>|]"), "_") + ".txt")
+                        try {
+                            saveText.launch(record.title.ifBlank { "대화 기록" }.replace(Regex("[/\\\\:*?\"<>|]"), "_") + ".txt")
+                        } catch (_: android.content.ActivityNotFoundException) {
+                            exportTicket = null
+                            shareNotice = "이 기기에서 TXT 저장 화면을 열 수 없습니다."
+                        } catch (_: SecurityException) {
+                            exportTicket = null
+                            shareNotice = "TXT 저장 화면 접근이 거부되었습니다. 다시 시도해 주세요."
+                        }
                     }
                 }
-            }, enabled = shareText != null, modifier = Modifier.fillMaxWidth()) { Text("대화 기록 텍스트로 공유") }
+            }, enabled = shareText != null && exportTicket == null, modifier = Modifier.fillMaxWidth()) { Text("대화 기록 텍스트로 공유") }
             if (shareNotice.isNotBlank()) Note(shareNotice)
             if (!record.transcriptOnly && !record.audioPending && record.audioSamples > 0) {
                 Note("${record.audioChannels}채널 원본 오디오 ${record.audioSamples / 16000}초 저장됨. 휴대폰에 암호화 저장되며 컴퓨터는 필요할 때 가져옵니다.")
