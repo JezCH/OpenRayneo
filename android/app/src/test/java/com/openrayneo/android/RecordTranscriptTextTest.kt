@@ -90,4 +90,17 @@ class RecordTranscriptTextTest {
         assertTrue(on.indexOf("[전사]") < on.indexOf("[분석 및 메모]"))
         assertNull(RecordTranscriptText.format(rec().copy(derived = listOf(der("note", "메모만", "phone-user"))), emptyList()))
     }
+
+    @Test fun hasNotesMatchesFormatDifference() {
+        val cases = listOf(
+            rec(seg("1", 0, "a")),
+            rec(seg("1", 0, "a")).copy(derived = listOf(der("note", "메모", "phone-user"))),
+            rec(seg("1", 0, "a")).copy(derived = listOf(der("note", "후속", id = FollowUpPolicy.PREFIX + "x"), der("note", "  ", "phone-user"))),
+            rec(seg("1", 0, "a")).copy(revision = 2, derived = listOf(der("analysis", "옛 분석", rev = 1))),
+            rec(seg("1", 0, "a")).copy(revision = 2, derived = listOf(der("note", "내 것", "phone-user", rev = 1))),
+            rec().copy(derived = listOf(der("note", "메모만", "phone-user"))),
+            rec()
+        )
+        for (r in cases) assertEquals(RecordTranscriptText.format(r, emptyList(), true) != RecordTranscriptText.format(r, emptyList(), false), RecordTranscriptText.hasNotes(r))
+    }
 }

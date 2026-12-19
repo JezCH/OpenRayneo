@@ -579,7 +579,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     // regenerated from the stored record and written only if it still matches (see TranscriptExportGate).
     val shareContext = androidx.compose.ui.platform.LocalContext.current
     var shareNotes by rememberSaveable(record.id) { mutableStateOf(false) }
-    val hasNotes = remember(record) { RecordTranscriptText.format(record, state.people, true) != RecordTranscriptText.format(record, state.people, false) }
+    val hasNotes = remember(record) { RecordTranscriptText.hasNotes(record) }
     val shareText = remember(record, state.people, shareNotes) { RecordTranscriptText.format(record, state.people, shareNotes) }
     val shareScope = rememberCoroutineScope()
     var shareNotice by rememberSaveable(record.id) { mutableStateOf("") }

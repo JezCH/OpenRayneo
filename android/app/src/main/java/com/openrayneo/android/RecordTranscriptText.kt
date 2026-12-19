@@ -36,6 +36,10 @@ internal object RecordTranscriptText {
         return "$label: $body" + if (outdated) " (원본 기록 변경 후 미검토)" else ""
     }
 
+    /** True when [format] would add a [분석 및 메모] section; avoids rendering the whole transcript just to compare. */
+    fun hasNotes(record: ConversationRecord): Boolean =
+        record.derived.any { !it.id.startsWith(FollowUpPolicy.PREFIX) && derivedLine(it, record.revision) != null }
+
     /**
      * Null when there is nothing worth sharing. Default scope is title, summary, transcript and markers
      * (the #728 scope); linked analysis and the user's own memos ([분석 및 메모], placed after [전사]) are
