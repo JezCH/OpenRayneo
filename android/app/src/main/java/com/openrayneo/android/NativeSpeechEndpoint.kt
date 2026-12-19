@@ -51,16 +51,32 @@ internal object NativeSpeechEndpoint {
     fun streamBoundary(modelEndpoint: Boolean, speaking: Boolean, segmentFrames: Long): Boolean =
         modelEndpoint && (!speaking || segmentFrames >= 15L * 16_000L)
 
+    /** A narrow, local continuation cue, not a semantic completion classifier.
+     * Never rewrite the transcript or delay every ordinary question. ASR may
+     * supply a period at a sentence boundary even when the speaker hesitates. */
+    fun hasContinuationCue(text: String): Boolean {
+        val trimmed = text.trim()
+        if (trimmed.endsWith('?') || trimmed.endsWith('？') ||
+            trimmed.endsWith('!') || trimmed.endsWith('！')) return false
+        val tail = trimmed.trimEnd('.', '。', ',', '，', '…', ' ')
+            .substringAfterLast(' ')
+        return tail in setOf("그리고", "그런데", "그래서", "그러니까", "그러면", "일단", "음", "어", "저기")
+    }
+
     data class Decision(val readyAt: Long, val expired: Boolean)
     fun decide(now: Long, start: Long, change: Long, partial: Boolean, partialAt: Long,
                speaking: Boolean, speechAt: Long, finalHold: Long,
-               attributionPending: Boolean = false): Decision {
+               attributionPending: Boolean = false, continuationCue: Boolean = false): Decision {
         // A recognized final is still unresolved for execution until its
         // speaker attribution and durable transcript commit are ready.
         val unresolved = speaking || partial || attributionPending
         val deadline = if (speaking || attributionPending) start + 60_000L
             else minOf(maxOf(partialAt, speechAt) + 8_000L, start + 60_000L)
         return if (unresolved) Decision(deadline, now >= deadline)
-        else Decision(maxOf(change + 1_100L, finalHold), false)
+        else {
+            val ordinary = change + 1_100L
+            val grace = if (continuationCue) minOf(change + 3_500L, start + 60_000L) else ordinary
+            Decision(maxOf(ordinary, grace, finalHold), false)
+        }
     }
 }
