@@ -36,14 +36,19 @@ internal object RecordTranscriptText {
         return "$label: $body" + if (outdated) " (원본 기록 변경 후 미검토)" else ""
     }
 
-    /** Null when there is nothing worth sharing (no transcript lines, summary or markers). */
-    fun format(record: ConversationRecord, people: List<VoicePerson>): String? {
+    /**
+     * Null when there is nothing worth sharing. Default scope is title, summary, transcript and markers
+     * (the #728 scope); linked analysis and the user's own memos ([분석 및 메모], placed after [전사]) are
+     * included only when the caller passes [includeNotes] = true after an explicit user choice.
+     * With [includeNotes] = false, a record holding only notes is therefore null.
+     */
+    fun format(record: ConversationRecord, people: List<VoicePerson>, includeNotes: Boolean = false): String? {
         val lines = record.segments.filter { it.text.isNotBlank() }.sortedBy { it.beginMS }
             .map { "[${clock(it.beginMS)}] ${speakerName(it, people)}: ${KoreanLanguage.normalize(it.text.trim())}" }
         val summary = record.summary.takeIf { it.isNotBlank() && !record.summaryStale }
         val markers = record.nativeMarkers.sortedBy { it.positionSeconds }
             .map { "[${clock(it.positionSeconds * 1000)}] " + (it.content.trim().ifBlank { "(메모 없음)" }) }
-        val notes = record.derived.filterNot { it.id.startsWith(FollowUpPolicy.PREFIX) }.mapNotNull { derivedLine(it, record.revision) }
+        val notes = if (!includeNotes) emptyList() else record.derived.filterNot { it.id.startsWith(FollowUpPolicy.PREFIX) }.mapNotNull { derivedLine(it, record.revision) }
         if (lines.isEmpty() && summary == null && markers.isEmpty() && notes.isEmpty()) return null
         return buildString {
             append(record.title.ifBlank { "대화 기록" }).append('\n')

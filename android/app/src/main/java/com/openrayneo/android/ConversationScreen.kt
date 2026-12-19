@@ -654,7 +654,9 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 Text(if (state.summarizing) (state.summaryProgress?.label ?: "정리 중…") else "요약 및 기억 정리")
             }
             val shareContext = androidx.compose.ui.platform.LocalContext.current
-            val shareText = remember(record, state.people) { RecordTranscriptText.format(record, state.people) }
+            var shareNotes by rememberSaveable(record.id) { mutableStateOf(false) }
+            val hasNotes = remember(record) { RecordTranscriptText.format(record, state.people, true) != RecordTranscriptText.format(record, state.people, false) }
+            val shareText = remember(record, state.people, shareNotes) { RecordTranscriptText.format(record, state.people, shareNotes) }
             val shareScope = rememberCoroutineScope()
             var shareNotice by remember(record.id) { mutableStateOf("") }
             var pendingFile by remember(record.id) { mutableStateOf<String?>(null) }
@@ -672,6 +674,10 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
                     } catch (_: Exception) { "TXT 저장 실패 · 선택한 파일의 내용이 불완전할 수 있습니다." }
                 }
+            }
+            if (hasNotes) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { shareNotes = !shareNotes }) {
+                Checkbox(checked = shareNotes, onCheckedChange = { shareNotes = it })
+                Text("내 메모와 분석도 함께 공유 (기본: 제외)")
             }
             ToolOutlinedButton(onClick = {
                 shareText?.let { text ->
