@@ -78,6 +78,10 @@ internal class NativeOfflineImport(
         var fullCoverage = false
         var pendingBytes = 0
         var pendingEvents = 0
+        // Bad ingress closes admission, but already accepted ranges still own
+        // their queued writes. Only the worker latches an actual storage failure.
+        var inputRejected: String? = null // main owner
+        var writerFailed = false // worker owner
         var cleanupQueued = false
         @Volatile var dispatched = false
         var writeConfirmed = false
@@ -170,7 +174,7 @@ internal class NativeOfflineImport(
     }
     private fun publishReceiving(job: Transfer, force: Boolean = false) {
         val now = SystemClock.elapsedRealtime()
-        if (!job.writeConfirmed || (!force && now - job.lastUi < 1000L)) return
+        if (job.inputRejected != null || !job.writeConfirmed || (!force && now - job.lastUi < 1000L)) return
         job.lastUi = now
         val percentage = job.coveredBytes.toLong() * 100L / job.size
         changed(true, if (job.fullCoverage) "전체 범위 확보 · 안경 완료 신호 확인 중"
@@ -180,6 +184,7 @@ internal class NativeOfflineImport(
         val job = active ?: return
         if (job.cancelled || job.decoding || !job.dispatched || frame.protocol != 0x0e || frame.acknowledgement) return
         if (!job.allowed()) { fail(job, "녹음 상태 또는 연결 변경 · 원본 유지"); return }
+        if (job.inputRejected != null) return
         val message = frame.decodedMessage
         if (message.version != 1 || message.type !in setOf(3, 6)) return
         val body = runCatching { JSONObject(message.json ?: "") }.getOrNull() ?: return
@@ -193,17 +198,17 @@ internal class NativeOfflineImport(
         } else null
         if (message.type == 3 && (data == null || data.isEmpty() || offset == null ||
                 offset < 0 || offset > job.size - data.size)) {
-            fail(job, "녹음 데이터 범위 오류 · 원본 유지"); return
+            rejectInput(job, "녹음 데이터 범위 오류 · 원본 유지"); return
         }
         val bytes = data?.size ?: 0
         if (job.pendingEvents >= MAX_PENDING_EVENTS || bytes > MAX_PENDING_BYTES - job.pendingBytes) {
-            fail(job, "녹음 저장 대기 한도 초과 · 원본 유지, 다시 시도"); return
+            rejectInput(job, "녹음 저장 대기 한도 초과 · 원본 유지, 다시 시도"); return
         }
         job.pendingEvents++
         job.pendingBytes += bytes
         worker.execute {
             val result = runCatching {
-                if (job.cancelled || closed) false
+                if (job.cancelled || closed || job.writerFailed) false
                 else if (data != null) {
                     val from = checkNotNull(offset)
                     val added = job.coverage.add(from, data)
@@ -216,6 +221,8 @@ internal class NativeOfflineImport(
                     added || attemptProgress
                 } else false
             }
+            // The next FIFO task may run before the main failure callback.
+            if (result.isFailure) job.writerFailed = true
             val verifiedBytes = if (result.isSuccess && !job.cancelled && !closed) job.coverage.count else 0
             main.post {
                 job.pendingEvents--
@@ -228,12 +235,25 @@ internal class NativeOfflineImport(
                         if (message.type == 6) job.completed = true
                         job.coveredBytes = verifiedBytes
                         job.fullCoverage = verifiedBytes == job.size
-                        publishReceiving(job)
-                        finishIfReady(job)
+                        val rejected = job.inputRejected
+                        if (rejected != null) {
+                            if (job.pendingEvents == 0) fail(job, rejected)
+                        } else {
+                            publishReceiving(job)
+                            finishIfReady(job)
+                        }
                     }
                 }
             }
         }
+    }
+    private fun rejectInput(job: Transfer, notice: String) {
+        if (job.inputRejected != null) return
+        job.inputRejected = notice
+        // Do not decode or admit new ranges. Cancellation, link/permission loss
+        // and service shutdown still abort the queue through the original path.
+        if (job.pendingEvents == 0) fail(job, notice)
+        else changed(true, "녹음 수신 오류 · 접수한 데이터 저장 중 · 안경 원본 유지")
     }
     fun poll() {
         val job = active ?: return
@@ -275,7 +295,7 @@ internal class NativeOfflineImport(
         }
     }
     private fun finishIfReady(job: Transfer) {
-        if (active !== job || job.cancelled || job.decoding || !job.ready()) return
+        if (active !== job || job.cancelled || job.decoding || job.inputRejected != null || !job.ready()) return
         job.decoding = true
         changed(true, "전체 데이터 수신 · 음성 변환 및 암호화 저장 중")
         worker.execute {
