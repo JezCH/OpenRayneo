@@ -443,13 +443,21 @@ internal class LiveTranslator(
             nativeSpeakerLabels.clear()
             nativeDisplaySegment = null
             generation++
-            active = true
             resampler = ConversationAudio()
         }
         history.clear(); latestFinal = 0; sourceLine = ""; targetLine = ""; sourceFinal = false; failures = 0
-        autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
-        if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
-        conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
+        // Publish an active capture only after acquiring the required translation lease.
+        // begin() can reject an unprepared or occupied engine before ASR submission.
+        // Retire partial setup rather than leaving a phantom capture that blocks other features.
+        try {
+            autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
+            if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
+            conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
+        } catch (error: Exception) {
+            stop(error.message ?: "자막·번역 시작 실패")
+            throw error
+        }
+        synchronized(this) { active = true }
         if (wakeOptions != null) {
             wakeWindow = KoreanWakeWindow(android.os.SystemClock.elapsedRealtime(), wakeOptions)
             wakeAction = wakeCallback
