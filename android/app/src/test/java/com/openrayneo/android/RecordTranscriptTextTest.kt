@@ -58,4 +58,36 @@ class RecordTranscriptTextTest {
         assertTrue(RecordTranscriptText.fitsShareIntent(exact))
         assertFalse(RecordTranscriptText.fitsShareIntent("가".repeat(RecordTranscriptText.SHARE_INTENT_MAX_BYTES / 3 + 1)))
     }
+
+    private fun der(kind: String, text: String, agent: String = "local-agent", rev: Int = 1, stale: Boolean = false, id: String = kind + text, tags: List<String> = emptyList()) =
+        RecordDerived(id = id, recordId = "r", sourceRevision = rev, kind = kind, text = text, agent = agent, stale = stale, tags = tags)
+
+    @Test fun derivedNotesAndAnalysisAreShared() {
+        val r = rec(seg("1", 0, "a")).copy(derived = listOf(der("note", "계약서 확인", "phone-user"), der("analysis", "결정 2건"), der("tags", "", tags = listOf("업무", "계약"))))
+        val out = RecordTranscriptText.format(r, emptyList(), true)!!
+        assertTrue(out.contains("[분석 및 메모]\n내 메모: 계약서 확인\n분석: 결정 2건\n태그: 업무 · 계약"))
+    }
+
+    @Test fun staleAgentResultDroppedButUserMemoKeptFlagged() {
+        val r = rec(seg("1", 0, "a")).copy(revision = 2, derived = listOf(der("analysis", "옛 분석", rev = 1), der("note", "내 것", "phone-user", rev = 1)))
+        val out = RecordTranscriptText.format(r, emptyList(), true)!!
+        assertFalse(out.contains("옛 분석"))
+        assertTrue(out.contains("내 메모: 내 것 (원본 기록 변경 후 미검토)"))
+    }
+
+    @Test fun followUpEntriesAndBlankNotesSkipped_memoAloneIsShareable() {
+        val r = rec().copy(derived = listOf(der("note", "후속", id = FollowUpPolicy.PREFIX + "x"), der("note", "  ", "phone-user")))
+        assertNull(RecordTranscriptText.format(r, emptyList(), true))
+        val only = rec().copy(derived = listOf(der("note", "메모만", "phone-user")))
+        assertTrue(RecordTranscriptText.format(only, emptyList(), true)!!.contains("내 메모: 메모만"))
+    }
+
+    @Test fun notesExcludedByDefault_noteOnlyRecordNotShareableWithoutOptIn() {
+        val r = rec(seg("1", 0, "a")).copy(derived = listOf(der("note", "비공개 메모", "phone-user"), der("analysis", "분석문")))
+        val def = RecordTranscriptText.format(r, emptyList())!!
+        assertFalse(def.contains("[분석 및 메모]")); assertFalse(def.contains("비공개 메모"))
+        val on = RecordTranscriptText.format(r, emptyList(), true)!!
+        assertTrue(on.indexOf("[전사]") < on.indexOf("[분석 및 메모]"))
+        assertNull(RecordTranscriptText.format(rec().copy(derived = listOf(der("note", "메모만", "phone-user"))), emptyList()))
+    }
 }
