@@ -574,6 +574,38 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     var memoryEdit by remember { mutableStateOf<AttributedMemory?>(null) }
     var markerEdit by remember { mutableStateOf<NativeRecordingMarker?>(null) }
     var filter by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
+    // Share/TXT-save state lives here, outside the LazyColumn items, so the SAF picker result survives item
+    // disposal and Activity recreation. Only a small ticket (record id + text hash) is saved; the text is
+    // regenerated from the stored record and written only if it still matches (see TranscriptExportGate).
+    val shareContext = androidx.compose.ui.platform.LocalContext.current
+    var shareNotes by rememberSaveable(record.id) { mutableStateOf(false) }
+    val hasNotes = remember(record) { RecordTranscriptText.format(record, state.people, true) != RecordTranscriptText.format(record, state.people, false) }
+    val shareText = remember(record, state.people, shareNotes) { RecordTranscriptText.format(record, state.people, shareNotes) }
+    val shareScope = rememberCoroutineScope()
+    var shareNotice by rememberSaveable(record.id) { mutableStateOf("") }
+    var exportTicket by rememberSaveable { mutableStateOf<String?>(null) }
+    val currentShareText by rememberUpdatedState(shareText)
+    val saveText = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")) { uri ->
+        val ticket = exportTicket; exportTicket = null
+        when (TranscriptExportGate.decide(ticket, uri != null, record.id, currentShareText)) {
+            TranscriptExportGate.Outcome.CANCELLED -> shareNotice = "TXT 저장 취소"
+            TranscriptExportGate.Outcome.RETRY -> shareNotice = "화면이 다시 만들어졌거나 기록이 바뀌어 저장하지 않았습니다. 다시 공유를 눌러 주세요."
+            TranscriptExportGate.Outcome.WRITE -> {
+                val text = currentShareText
+                shareScope.launch {
+                    shareNotice = try {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            checkNotNull(shareContext.contentResolver.openOutputStream(uri!!, "wt")) { "선택한 파일을 열 수 없습니다." }
+                                .use { it.write(text!!.toByteArray(Charsets.UTF_8)) }
+                        }
+                        "대화 기록 TXT 저장 완료"
+                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
+                    } catch (_: Exception) { "TXT 저장 실패 · 선택한 파일의 내용이 불완전할 수 있습니다." }
+                }
+            }
+        }
+    }
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
     LaunchedEffect(sourceFocus) {
@@ -653,28 +685,6 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             ToolButton(onClick = { model.service().conversations.summarize(record.id) }, enabled = !state.summarizing && record.segments.isNotEmpty()) {
                 Text(if (state.summarizing) (state.summaryProgress?.label ?: "정리 중…") else "요약 및 기억 정리")
             }
-            val shareContext = androidx.compose.ui.platform.LocalContext.current
-            var shareNotes by rememberSaveable(record.id) { mutableStateOf(false) }
-            val hasNotes = remember(record) { RecordTranscriptText.format(record, state.people, true) != RecordTranscriptText.format(record, state.people, false) }
-            val shareText = remember(record, state.people, shareNotes) { RecordTranscriptText.format(record, state.people, shareNotes) }
-            val shareScope = rememberCoroutineScope()
-            var shareNotice by remember(record.id) { mutableStateOf("") }
-            var pendingFile by remember(record.id) { mutableStateOf<String?>(null) }
-            val saveText = androidx.activity.compose.rememberLauncherForActivityResult(
-                androidx.activity.result.contract.ActivityResultContracts.CreateDocument("text/plain")) { uri ->
-                val text = pendingFile; pendingFile = null
-                if (uri == null || text == null) shareNotice = "TXT 저장 취소"
-                else shareScope.launch {
-                    shareNotice = try {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            checkNotNull(shareContext.contentResolver.openOutputStream(uri, "wt")) { "선택한 파일을 열 수 없습니다." }
-                                .use { it.write(text.toByteArray(Charsets.UTF_8)) }
-                        }
-                        "대화 기록 TXT 저장 완료"
-                    } catch (cancelled: kotlinx.coroutines.CancellationException) { throw cancelled
-                    } catch (_: Exception) { "TXT 저장 실패 · 선택한 파일의 내용이 불완전할 수 있습니다." }
-                }
-            }
             if (hasNotes) Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().clickable { shareNotes = !shareNotes }) {
                 Checkbox(checked = shareNotes, onCheckedChange = { shareNotes = it })
                 Text("내 메모와 분석도 함께 공유 (기본: 제외)")
@@ -686,7 +696,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                             .putExtra(android.content.Intent.EXTRA_SUBJECT, record.title).putExtra(android.content.Intent.EXTRA_TEXT, text)
                         shareContext.startActivity(android.content.Intent.createChooser(send, "대화 기록 공유"))
                     } else {
-                        pendingFile = text
+                        exportTicket = TranscriptExportGate.ticket(record.id, text)
                         shareNotice = "기록이 길어 공유 시트 대신 TXT 파일로 저장합니다."
                         saveText.launch(record.title.ifBlank { "대화 기록" }.replace(Regex("[/\\\\:*?\"<>|]"), "_") + ".txt")
                     }
