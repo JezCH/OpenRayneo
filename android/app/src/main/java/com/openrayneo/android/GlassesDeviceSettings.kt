@@ -187,6 +187,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             // a reply that arrived without the fact: the ledger's own vocabulary keeps them apart so
             // a diagnosis can tell "안경이 답하지 않았다" from "답에 그 값이 없었다".
             report(InitializationFact.SETTINGS, outcomeOf(settings) { it != null && it.length() > 0 }, epoch)
+            // Only the completed preferred initial read (SPP and, when needed, BLE)
+            // can settle a missing microphone flag. A partial report is not that boundary.
+            if (initialize) report(InitializationFact.MICROPHONE,
+                outcomeOf(settings) { it?.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null }, epoch)
             // Query only: never start, stop, resume, import, or delete the
             // device's native recording. Firmware 0x09 type 1 is read-only.
             // observeRecorder receives the actual reports in arrival order on
@@ -879,6 +883,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         body.optJSONObject("generalSettings")?.takeIf { it.length() > 0 }?.let { data ->
             state = state.copy(settings = merge(state.settings, data), loaded = true)
             report(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+            if (data.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null)
+                report(InitializationFact.MICROPHONE, FactOutcome.REPORTED)
         }
         val command = body.optString("cmd"); val payload = body.optJSONObject("payload")
         if (payload != null && ((command in setOf("sync_ai_settings", "system_unints_config", "system_units_config") && type in setOf(6, 17)) ||
@@ -897,6 +903,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                         // while mutating=true suppresses unconfirmed echoes until type 4 readback settles.
                         normalizedPrivacyReport(data, state.mutating)?.let { normalized ->
                             state = state.copy(settings = merge(state.settings, JSONObject().put("privacyConfig", normalized)))
+                            if (normalized.deviceFlag("mic_switch") != null)
+                                report(InitializationFact.MICROPHONE, FactOutcome.REPORTED)
                         }
                     }
                     else -> {

@@ -37,6 +37,7 @@ internal enum class InitializationFact(
     val missing: String,
 ) {
     SETTINGS("설정", "안경 설정 회신 대기", "안경 설정을 읽지 못함"),
+    MICROPHONE("마이크", "안경 마이크 상태 확인 대기", "안경 마이크 상태를 확인하지 못함"),
     RECORDER("녹음 상태", "안경 녹음 상태 확인 대기", "안경 녹음 상태를 확인하지 못함"),
     STATUS("상태", "안경 상태 회신 대기", "안경 상태를 읽지 못함"),
     FIRMWARE("펌웨어", "펌웨어 버전 확인 대기", "펌웨어 버전을 확인하지 못함"),
@@ -73,7 +74,7 @@ internal enum class FactOutcome {
 /** A glass-facing surface that may act only on the facts it actually needs. */
 internal enum class ServiceSurface(val label: String, val ready: String) {
     /** A stock menu start (0x13 subtitle / 0x17 AI hint) held for this connection's microphone flag. */
-    EARLY_MENU_START("순정 메뉴", "순정 메뉴 시작 가능"),
+    EARLY_MENU_START("순정 메뉴", "안경 마이크 상태 확인됨 · 시작 조건 별도"),
 
     /** Preparing and starting a real stock navigation session. */
     NATIVE_NAVIGATION("순정 내비", "순정 내비 시작 조건 확인됨 · 기능 동작은 별도 증거"),
@@ -88,9 +89,9 @@ internal enum class ServiceSurface(val label: String, val ready: String) {
          * a surface never inherits another surface's facts.
          */
         fun required(surface: ServiceSurface): List<InitializationFact> = when (surface) {
-            // Only the fact that carries the microphone flag; battery, firmware and recorder
-            // state are irrelevant to admitting a menu start.
-            EARLY_MENU_START -> listOf(InitializationFact.SETTINGS)
+            // A partial general-settings report can settle SETTINGS while the microphone
+            // read is still waiting for its BLE fallback. Keep the two facts separate.
+            EARLY_MENU_START -> listOf(InitializationFact.MICROPHONE)
             // A stock navigation start needs the current settings snapshot and a *reported*
             // recorder state; it does not wait for status, firmware or the clock.
             NATIVE_NAVIGATION -> listOf(InitializationFact.SETTINGS, InitializationFact.RECORDER)
