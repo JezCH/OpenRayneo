@@ -36,13 +36,44 @@ class ServiceReadinessTest {
         assertEquals(ReadinessState.WAITING, ledger.readiness(ServiceSurface.EARLY_MENU_START).state)
     }
 
-    @Test fun theMenuSurfaceOpensOnTheSettingsFactAlone() {
+    @Test fun theMenuSurfaceOpensOnTheMicrophoneFactAlone() {
         // The failure this contract exists for: the microphone flag arrived with the first
         // settings reply, and the menu must not wait for status, recorder or firmware reads.
-        val ledger = ledger(InitializationFact.SETTINGS)
+        val ledger = ledger(InitializationFact.MICROPHONE)
         assertTrue(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
         assertFalse(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
         assertFalse(ledger.readiness(ServiceSurface.DEVICE_SETUP).ready)
+    }
+
+    @Test fun partialSettingsDoNotRetireAnEarlyMenuWhileMicrophoneFallbackIsPending() {
+        for (protocol in listOf(0x13, 0x17)) {
+            val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER)
+            val queue = EarlyNativeMenuQueue()
+            val request = EarlyMenuRequest(protocol, "early", "BLE", 1L, 0L)
+            queue.linkChanged(1L)
+            queue.offer(request)
+            assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+            assertFalse(ledger.isSettled(InitializationFact.MICROPHONE))
+            assertEquals(ReadinessState.WAITING, ledger.readiness(ServiceSurface.EARLY_MENU_START).state)
+            assertTrue(queue.step(EarlyMenuFacts(1L, true, true, null,
+                ledger.isSettled(InitializationFact.MICROPHONE), false, 2_000L)) is EarlyMenuStep.Hold)
+            assertNull(queue.refusalFor(request))
+            ledger.settle(InitializationFact.MICROPHONE, FactOutcome.REPORTED)
+            assertTrue(queue.step(EarlyMenuFacts(1L, true, true, true,
+                ledger.isSettled(InitializationFact.MICROPHONE), false, 8_000L)) is EarlyMenuStep.Admit)
+            assertTrue(queue.step(EarlyMenuFacts(1L, true, true, true, true, false, 8_001L)) is EarlyMenuStep.Idle)
+        }
+    }
+
+    @Test fun completedMicrophoneReadWithoutAFlagStillRefuses() {
+        val ledger = ledger(InitializationFact.SETTINGS)
+        val queue = EarlyNativeMenuQueue()
+        queue.linkChanged(1L)
+        queue.offer(EarlyMenuRequest(0x13, "missing", "SPP", 1L, 0L))
+        ledger.settle(InitializationFact.MICROPHONE, FactOutcome.ABSENT)
+        val step = queue.step(EarlyMenuFacts(1L, true, true, null,
+            ledger.isSettled(InitializationFact.MICROPHONE), false, 12_000L))
+        assertEquals(EarlyMenuRefusal.MIC_UNREPORTED, (step as EarlyMenuStep.Refuse).reason)
     }
 
     @Test fun navigationOpensOnSettingsAndRecorderWithoutStatusOrFirmware() {
@@ -55,7 +86,7 @@ class ServiceReadinessTest {
     }
 
     @Test fun aMissingFirmwareReplyDoesNotCloseNavigationOrTheMenu() {
-        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER, InitializationFact.STATUS)
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.MICROPHONE, InitializationFact.RECORDER, InitializationFact.STATUS)
         ledger.settle(InitializationFact.FIRMWARE, FactOutcome.ABSENT)
         val setup = ledger.readiness(ServiceSurface.DEVICE_SETUP)
         assertEquals(ReadinessState.BLOCKED, setup.state)
@@ -65,7 +96,7 @@ class ServiceReadinessTest {
     }
 
     @Test fun aMissingRecorderReportBlocksOnlyNavigation() {
-        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.STATUS, InitializationFact.FIRMWARE)
+        val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.MICROPHONE, InitializationFact.STATUS, InitializationFact.FIRMWARE)
         ledger.settle(InitializationFact.RECORDER, FactOutcome.ABSENT)
         val navigation = ledger.readiness(ServiceSurface.NATIVE_NAVIGATION)
         assertEquals(ReadinessState.BLOCKED, navigation.state)
@@ -80,9 +111,10 @@ class ServiceReadinessTest {
         val ledger = InitializationLedger().apply {
             beginAll()
             settle(InitializationFact.SETTINGS, FactOutcome.ABSENT)
+            settle(InitializationFact.MICROPHONE, FactOutcome.ABSENT)
             settle(InitializationFact.RECORDER, FactOutcome.REPORTED)
         }
-        assertEquals(InitializationFact.SETTINGS.missing, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
+        assertEquals(InitializationFact.MICROPHONE.missing, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
         assertEquals(InitializationFact.SETTINGS.missing, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
         // Still in flight for the other facts, and still reported as such.
         assertEquals(listOf(InitializationFact.STATUS, InitializationFact.FIRMWARE),
@@ -143,7 +175,7 @@ class ServiceReadinessTest {
     }
 
     @Test fun eachSurfaceRequiresOnlyItsOwnMinimalFacts() {
-        assertEquals(listOf(InitializationFact.SETTINGS), ServiceSurface.required(ServiceSurface.EARLY_MENU_START))
+        assertEquals(listOf(InitializationFact.MICROPHONE), ServiceSurface.required(ServiceSurface.EARLY_MENU_START))
         assertEquals(listOf(InitializationFact.SETTINGS, InitializationFact.RECORDER),
             ServiceSurface.required(ServiceSurface.NATIVE_NAVIGATION))
         assertEquals(listOf(InitializationFact.SETTINGS, InitializationFact.STATUS, InitializationFact.FIRMWARE),
@@ -156,7 +188,7 @@ class ServiceReadinessTest {
     @Test fun aWaitingReasonNamesTheFirstFactStillInFlight() {
         val ledger = InitializationLedger()
         ledger.beginAll()
-        assertEquals(InitializationFact.SETTINGS.awaiting, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
+        assertEquals(InitializationFact.MICROPHONE.awaiting, ledger.readiness(ServiceSurface.EARLY_MENU_START).reason)
         ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
         assertEquals(InitializationFact.RECORDER.awaiting, ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).reason)
     }
@@ -187,7 +219,7 @@ class ServiceReadinessTest {
 
     @Test fun readinessIsIdempotentAndDoesNotMutateTheLedger() {
         val ledger = InitializationLedger()
-        ledger.settle(InitializationFact.SETTINGS, FactOutcome.REPORTED)
+        ledger.settle(InitializationFact.MICROPHONE, FactOutcome.REPORTED)
         val first = ledger.readiness(ServiceSurface.EARLY_MENU_START)
         val second = ledger.readiness(ServiceSurface.EARLY_MENU_START)
         assertEquals(first, second)
