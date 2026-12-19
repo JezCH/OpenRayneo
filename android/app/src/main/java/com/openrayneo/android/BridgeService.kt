@@ -4207,6 +4207,10 @@ internal class BridgeService : Service() {
     private fun receiveEarlyAssistant(frame: ProtocolCodec.Frame, source: String): Boolean {
         if (frame.protocol != 0x0d) return false
         if (state.link.phase == LinkPhase.FULL) {
+            // The reader can enqueue audio before the FULL transition posts the held
+            // authenticated wake's delivery. Type3 is audio, not a newer control.
+            // Drop only that pre-admission audio; never buffer or replay it.
+            if (initialAssistantWake != null && StockAssistantWake.isAudio(frame.decodedMessage)) return true
             initialAssistantWake = null
             return false
         }
