@@ -1202,6 +1202,23 @@ class StandaloneDeviceProtocolTest {
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000Z", null, "PT1H", 0, 0, low))
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000", null, "PT1H", 0, 0, low))
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
+        // Re-review 14:20 KST P2 1: DTSTART after UNTIL is itself a possible
+        // first occurrence, so expiry must use max(UNTIL, DTSTART). A DTSTART
+        // inside the window stays ambiguous even with an old UNTIL, while a
+        // DTSTART still provably before the window remains expired.
+        val dec15 = java.time.LocalDate.of(2026, 12, 15).atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        val dec17 = java.time.LocalDate.of(2026, 12, 17).atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        val dec20 = java.time.LocalDate.of(2026, 12, 20).atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "PT1H", dec15, dec15 + 3_600_000L, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "PT1H", dec17, dec17 + 3_600_000L, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "PT1H", dec20, dec20 + 3_600_000L, low))
+        // Re-review 14:20 KST P2 2: spaced RRULE keys must not bypass
+        // duplicate-UNTIL or COUNT+UNTIL detection.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z; UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY; COUNT=10;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
         // Malformed or conflicting rules never prove expiry.
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260230T000000Z", null, "PT1H", 0, 0, low))
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z;UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))

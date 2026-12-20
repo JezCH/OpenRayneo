@@ -209,8 +209,9 @@ internal class PhoneCalendarSync(private val context: Context) {
          * malformed or conflicting RRULE (duplicate keys, COUNT together with
          * UNTIL, strict date violations such as Feb 30) all return false,
          * keeping the conservative fallback (#726 P3, PR #743 P2 correction).
-         * The latest plausible UNTIL reading (UTC, floating, or date-only)
-         * plus the duration bound plus a two-day zone/DST margin must still
+         * The latest plausible UNTIL reading (UTC, floating, or date-only),
+         * raised to DTSTART when DTSTART is later, plus the duration bound
+         * plus a two-day zone/DST margin must still
          * end before [lowMs].
          */
         fun recurringMasterExpiredBefore(
@@ -224,7 +225,7 @@ internal class PhoneCalendarSync(private val context: Context) {
             for (part in rrule.split(';')) {
                 val eq = part.indexOf('=')
                 if (eq <= 0 || eq == part.length - 1) return false
-                val key = part.substring(0, eq).uppercase(Locale.ROOT)
+                val key = part.substring(0, eq).trim().uppercase(Locale.ROOT)
                 if (!keys.add(key)) return false
                 when (key) {
                     "UNTIL" -> until = part.substring(eq + 1).trim()
@@ -238,8 +239,12 @@ internal class PhoneCalendarSync(private val context: Context) {
             } catch (_: Exception) {
                 return false
             } ?: return false
+            // DTSTART itself is the first occurrence, so a contradictory
+            // DTSTART after UNTIL cannot be expired on UNTIL alone: the
+            // last-start upper bound is the later of the two.
+            val effectiveStartMs = maxOf(latestStartMs, dtStartMs)
             return try {
-                Math.addExact(Math.addExact(latestStartMs, boundMs), 2 * 86_400_000L) < lowMs
+                Math.addExact(Math.addExact(effectiveStartMs, boundMs), 2 * 86_400_000L) < lowMs
             } catch (_: ArithmeticException) {
                 false
             }
