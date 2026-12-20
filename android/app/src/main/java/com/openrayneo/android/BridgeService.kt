@@ -2946,8 +2946,9 @@ internal class BridgeService : Service() {
             } else voiceAudio.endLifeLogRound {
                 conversations.voiceRoundBoundary(); conversations.endRound()
             }
-        }, { voiceAudio.accept(it) }, { flags -> voiceAudio.lifeLogActivity { conversations.voiceActivity(flags) } },
-            { conversations.transportError(it) }, ::onLog,
+        }, { if (conversations.acceptsLiveInput()) voiceAudio.accept(it) }, { flags ->
+            if (conversations.acceptsLiveInput()) voiceAudio.lifeLogActivity { conversations.voiceActivity(flags) }
+        }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
@@ -8811,7 +8812,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); voiceAudio.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

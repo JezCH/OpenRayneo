@@ -380,8 +380,21 @@ internal class ConversationController(private val context: Context, private val 
     }
     // Admit audio and enqueue its writer task under the same monitor as stop().
     // Previously an accept could pass the closing check, then enqueue after finish().
+    fun acceptsLiveInput(): Boolean =
+        state.running && !closing && !replaying && !disposed && !rawWriteFailed && initializedGeneration == generation
+
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
-        if (!state.running || closing || replaying || rawWriteFailed || initializedGeneration != generation) return
+        if (!state.running || replaying || rawWriteFailed || initializedGeneration != generation) return
+        if (closing) {
+            // Already admitted LifeLog PCM can reach the consumer while the
+            // hard stop is waiting for the decoder monitor. It is not saved.
+            if (state.source == ConversationSource.ALWAYS_ON && !state.reprocessing &&
+                (left.isNotEmpty() || right.isNotEmpty())) {
+                captureIncomplete = true
+                if (transcriptOnly) transcriptInterrupted = true
+            }
+            return
+        }
         val token = generation
         writer.post {
             if (token != generation || rawWriteFailed || (transcriptOnly && deferredProcessing)) return@post
@@ -815,15 +828,7 @@ internal class ConversationController(private val context: Context, private val 
         closing = true; publish(state.copy(stopping = true, status = if (transcriptOnly) "기기 내장 전사 마무리 중…" else "모든 채널을 저장하고 채널별 전사 마무리를 기다리는 중…"))
         val token = generation
         val source = state.source
-        // This cleanup is queued before the writer barrier and before any later
-        // live capture callback. Even a newer background replay must not cause
-        // the old live capture to remain open. Use its captured source.
-        if (!state.reprocessing) main.post {
-            // Service destruction already closes the physical audio owner.
-            if (!disposed) runCatching { capture(source, false) }.onFailure {
-                if (token == generation && state.running) report("음성 수신 종료 실패 · 기록 저장은 계속합니다")
-            }
-        }
+        val needsCaptureClose = !state.reprocessing && !disposed
         // The worker initialization task was enqueued before stop acquired this
         // monitor. For an immediate stop, defer the writer barrier until that task
         // has initialized this generation instead of reading the previous record.
@@ -857,7 +862,27 @@ internal class ConversationController(private val context: Context, private val 
                 }
             }
         }; Unit }
-        if (initializedGeneration == token) enqueueBarrier() else worker.post { if (token == generation && closing) enqueueBarrier() }
+        val afterCaptureClose: () -> Unit = {
+            if (initializedGeneration == token) enqueueBarrier()
+            else worker.post { if (token == generation && closing) enqueueBarrier() }
+            Unit
+        }
+        // Posting to two handlers in sequence does not order their execution.
+        // Finish the physical close (and its synchronous loss notification)
+        // before queuing the terminal writer barrier. Never wait under the
+        // controller monitor for the decoder, which may be delivering PCM.
+        if (needsCaptureClose) main.post {
+            try {
+                if (!disposed) capture(source, false)
+            } catch (_: Exception) {
+                if (token == generation && state.running) {
+                    if (source == ConversationSource.ALWAYS_ON) captureInputLoss("종일 기록 종료 확인 실패")
+                    report("음성 수신 종료 실패 · 기록 저장은 계속합니다")
+                }
+            } finally {
+                afterCaptureClose()
+            }
+        } else afterCaptureClose()
     }
     private fun completeStop(message: String = "모든 원본 오디오와 채널별 완료된 발화를 저장함") {
         // All callers, including ASR errors and timeouts, share the same terminal barrier.
