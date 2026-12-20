@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import android.os.Handler
+import android.os.SystemClock
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -1159,33 +1160,46 @@ internal class LiveTranslator(
         }
     }
 
-    private fun ownsBilingualDisplay(token: Int, pauseEpoch: Int, sequence: Long, text: String,
+    private fun ownsBilingualDisplay(token: Int, pauseEpoch: Long, sequence: Long, text: String,
                                      id: String, expectNativeDual: Boolean): Boolean =
         !nativeAudioPaused && pauseEpoch == nativePauseEpoch &&
             nativeDual == expectNativeDual && conversationTranslationId == id &&
             ownsConversationFinal(token, sequence, text)
 
+    private fun showBilingualTimeout(expectNativeDual: Boolean) {
+        if (!expectNativeDual) targetLine = "(내장 통역 지연)"
+        status = if (expectNativeDual) "내장 한영 번역 지연 · 원문 표시" else listening()
+        render(); changed()
+    }
+
     /** Shared built-in bilingual submission with a 15 s display deadline across normal and nativeDual paths. */
     private fun submitBuiltInBilingual(token: Int, sequence: Long, text: String,
                                        id: String, expectNativeDual: Boolean) {
         val pauseEpoch = nativePauseEpoch
-        val displayTicket = bilingualDisplayGate.arm()
+        val displayTicket = bilingualDisplayGate.arm(BILINGUAL_DISPLAY_DEADLINE_MS)
         bilingualDeadlineTask?.let(main::removeCallbacks)
         val deadlineTask = object : Runnable {
             override fun run() {
                 if (bilingualDeadlineTask === this) bilingualDeadlineTask = null
                 if (!bilingualDisplayGate.expire(displayTicket)) return
                 if (!ownsBilingualDisplay(token, pauseEpoch, sequence, text, id, expectNativeDual)) return
-                if (!expectNativeDual) targetLine = "(내장 통역 지연)"
-                status = if (expectNativeDual) "내장 한영 번역 지연 · 원문 표시" else listening()
-                render(); changed()
+                showBilingualTimeout(expectNativeDual)
             }
         }
         bilingualDeadlineTask = deadlineTask
         main.postDelayed(deadlineTask, BILINGUAL_DISPLAY_DEADLINE_MS)
         val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
             if (!ownsBilingualDisplay(token, pauseEpoch, sequence, text, id, expectNativeDual)) return@submitBilingual
-            if (!bilingualDisplayGate.complete(displayTicket)) return@submitBilingual
+            if (!bilingualDisplayGate.complete(displayTicket)) {
+                if (bilingualDisplayGate.expire(displayTicket)) {
+                    if (bilingualDeadlineTask === deadlineTask) {
+                        main.removeCallbacks(deadlineTask)
+                        bilingualDeadlineTask = null
+                    }
+                    showBilingualTimeout(expectNativeDual)
+                }
+                return@submitBilingual
+            }
             if (bilingualDeadlineTask === deadlineTask) {
                 main.removeCallbacks(deadlineTask)
                 bilingualDeadlineTask = null
@@ -1203,7 +1217,7 @@ internal class LiveTranslator(
             render(); changed()
         }
         if (!accepted) {
-            bilingualDisplayGate.cancel()
+            bilingualDisplayGate.cancel(displayTicket)
             if (bilingualDeadlineTask === deadlineTask) {
                 main.removeCallbacks(deadlineTask)
                 bilingualDeadlineTask = null
@@ -1254,13 +1268,17 @@ internal fun conversationFinalOwnsDisplay(active: Boolean, generation: Int, toke
     active && generation == token && latestFinal == sequence && sourceFinal && sourceLine == text
 
 /** Bounds built-in bilingual display waiting to 15 s across normal and nativeDual paths. */
-internal class BilingualDisplayDeadlineGate {
+internal class BilingualDisplayDeadlineGate(
+    private val nowUptimeMs: () -> Long = { SystemClock.uptimeMillis() }
+) {
     private var ticket = 0L
     private var expiredTicket = 0L
+    private var deadlineAtMs = 0L
 
-    fun arm(): Long {
+    fun arm(timeoutMs: Long = LiveTranslator.BILINGUAL_DISPLAY_DEADLINE_MS): Long {
         ticket++
         expiredTicket = 0L
+        deadlineAtMs = nowUptimeMs() + timeoutMs
         return ticket
     }
 
@@ -1272,13 +1290,16 @@ internal class BilingualDisplayDeadlineGate {
 
     fun complete(armedTicket: Long): Boolean {
         if (armedTicket <= 0L || armedTicket != ticket || expiredTicket == armedTicket) return false
+        if (nowUptimeMs() >= deadlineAtMs) return false
         ticket++
         return true
     }
 
-    fun cancel() {
+    fun cancel(armedTicket: Long? = null) {
+        if (armedTicket != null && armedTicket != ticket) return
         ticket++
         expiredTicket = 0L
+        deadlineAtMs = 0L
     }
 }
 

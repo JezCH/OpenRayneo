@@ -365,24 +365,31 @@ class NativeDualCaptionPolicyTest {
     }
 
     @Test fun bilingualDisplayDeadlineGateBlocksLateResultAfterExpiryAndPause() {
-        val gate = BilingualDisplayDeadlineGate()
-        val first = gate.arm()
+        var nowMs = 1_000L
+        val gate = BilingualDisplayDeadlineGate { nowMs }
+        val first = gate.arm(15_000L)
+        nowMs = 15_999L
         assertTrue(gate.complete(first))
         assertFalse(gate.expire(first))
         assertFalse(gate.complete(first))
 
-        val timedOut = gate.arm()
-        assertTrue(gate.expire(timedOut))
-        assertFalse(gate.expire(timedOut))
-        assertFalse(gate.complete(timedOut))
+        // At or past 15,000 ms, complete() must fail even before the deadline Runnable runs.
+        nowMs = 20_000L
+        val callbackAtDeadline = gate.arm(15_000L)
+        nowMs = 35_000L
+        assertFalse(gate.complete(callbackAtDeadline))
+        assertTrue(gate.expire(callbackAtDeadline))
+        assertFalse(gate.expire(callbackAtDeadline))
+        assertFalse(gate.complete(callbackAtDeadline))
 
-        val superseded = gate.arm()
-        val newer = gate.arm()
+        val superseded = gate.arm(15_000L)
+        val newer = gate.arm(15_000L)
+        gate.cancel(superseded)
         assertFalse(gate.expire(superseded))
         assertFalse(gate.complete(superseded))
         assertTrue(gate.complete(newer))
 
-        val beforePause = gate.arm()
+        val beforePause = gate.arm(15_000L)
         gate.cancel()
         assertFalse(gate.expire(beforePause))
         assertFalse(gate.complete(beforePause))
