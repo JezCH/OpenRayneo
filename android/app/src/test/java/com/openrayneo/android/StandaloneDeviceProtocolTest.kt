@@ -1176,6 +1176,21 @@ class StandaloneDeviceProtocolTest {
         assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(row(8L, 1796600000000L))).isEmpty())
         assertTrue(PhoneCalendarSync.matchingManagedIds(claims, emptyList()).isEmpty())
         assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(org.json.JSONObject().put("eventID", 8L).put("createTime", 1796600000000L))).isEmpty())
+        // A claimed ID on a row missing fingerprint fields must not throw:
+        // signature is null, the ID never locks, and the row stays foreign.
+        val incompleteClaimed = org.json.JSONObject().put("eventID", 7L).put("createTime", 1796600000000L)
+        assertNull(PhoneCalendarSync.signature(incompleteClaimed))
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(incompleteClaimed)).isEmpty())
+        val noTitleClaimed = org.json.JSONObject().put("eventID", 7L).put("createTime", 1796600000000L)
+            .put("startTime", 1796601600L).put("endTime", 1796605200L)
+        assertNull(PhoneCalendarSync.signature(noTitleClaimed))
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(noTitleClaimed)).isEmpty())
+        assertNull(PhoneCalendarSync.signature(org.json.JSONObject().put("eventID", "not-an-id")
+            .put("createTime", 1796600000000L).put("title", "회의")
+            .put("startTime", 1796601600L).put("endTime", 1796605200L)))
+        assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(org.json.JSONObject()
+            .put("createTime", 1796600000000L).put("title", "회의")
+            .put("startTime", 1796601600L).put("endTime", 1796605200L))).isEmpty())
     }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.
