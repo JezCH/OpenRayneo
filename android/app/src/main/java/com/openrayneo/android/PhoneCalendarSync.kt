@@ -14,8 +14,12 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.time.format.ResolverStyle
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 
 /** Explicitly selected system calendars; phone data never leaves the local glasses link. */
@@ -118,11 +122,13 @@ internal class PhoneCalendarSync(private val context: Context) {
         // potentially incomplete fallback snapshot.
         val rawProjection = arrayOf("_id", CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND, CalendarContract.Events.TITLE,
             CalendarContract.Events.ALL_DAY, CalendarContract.Events.CALENDAR_ID, CalendarContract.Events.STATUS, CalendarContract.Events.RRULE,
-            CalendarContract.Events.RDATE, CalendarContract.Events.ORIGINAL_ID, CalendarContract.Events.EXRULE, CalendarContract.Events.EXDATE)
+            CalendarContract.Events.RDATE, CalendarContract.Events.ORIGINAL_ID, CalendarContract.Events.EXRULE, CalendarContract.Events.EXDATE,
+            CalendarContract.Events.DURATION)
         val low = start - 86_400_000L
         val high = end + 86_400_000L
         // A recurring master may start before the query window and have no DTEND.
-        // Its presence makes an empty Instances result ambiguous, not proof of deletion.
+        // Its presence makes an empty Instances result ambiguous, not proof of deletion,
+        // unless its RRULE UNTIL is provably before the widened window (#726 P3).
         val rawWhere = "$where AND ${CalendarContract.Events.DELETED} = 0 AND " +
             "((${CalendarContract.Events.DTEND} > 0 AND ${CalendarContract.Events.DTSTART} < ? AND ${CalendarContract.Events.DTEND} > ?) OR " +
             "((${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} = 0) AND ${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} < ?) OR " +
@@ -135,9 +141,17 @@ internal class PhoneCalendarSync(private val context: Context) {
             "휴대폰 일정 보완 조회 실패 · 기존 안경 일정 유지"
         }
         return fallback.use {
-            val hadRows = it.count > 0
+            var ambiguous = false
             val items = buildList {
                 while (it.moveToNext()) {
+                    // Any returned row keeps the fallback ambiguous (existing schedules
+                    // preserved) except a non-canceled recurring master whose final
+                    // possible occurrence end is provably before the widened window:
+                    // it cannot produce an instance here, so it must not block
+                    // deletion propagation forever (#726 P3).
+                    if (it.getInt(6) != CalendarContract.Events.STATUS_CANCELED &&
+                        !recurringMasterExpiredBefore(it.getString(7), it.getString(8), it.getString(12),
+                            it.getLong(1), it.getLong(2), low)) ambiguous = true
                     if (it.getInt(6) == CalendarContract.Events.STATUS_CANCELED || it.isNull(2) ||
                         !it.getString(7).isNullOrBlank() || !it.getString(8).isNullOrBlank() ||
                         !it.isNull(9) || !it.getString(10).isNullOrBlank() ||
@@ -148,7 +162,7 @@ internal class PhoneCalendarSync(private val context: Context) {
                         it.getLong(2), it.getInt(4) != 0)?.let(::add)
                 }
             }
-            OccurrenceSnapshot(ordered(items), fallback = hadRows)
+            OccurrenceSnapshot(ordered(items), fallback = ambiguous)
         }
     }
     private fun ledger(device: String): List<Owned> =
@@ -186,6 +200,102 @@ internal class PhoneCalendarSync(private val context: Context) {
                 val hashes = claims[id] ?: return@mapNotNull null
                 id.takeIf { signature(row) in hashes }
             }.toSet()
+        /**
+         * True only when the final possible occurrence end is provably before
+         * the widened window [lowMs]. UNTIL bounds recurrence starts, not
+         * occurrence ends, so expiry also needs a trustworthy duration bound
+         * (Events.DURATION and/or a valid DTEND-DTSTART range). A present but
+         * unparseable or negative duration, a missing bound, an RDATE, or a
+         * malformed or conflicting RRULE (duplicate keys, COUNT together with
+         * UNTIL, strict date violations such as Feb 30) all return false,
+         * keeping the conservative fallback (#726 P3, PR #743 P2 correction).
+         * The latest plausible UNTIL reading (UTC, floating, or date-only),
+         * raised to DTSTART when DTSTART is later, plus the duration bound
+         * plus a two-day zone/DST margin must still
+         * end before [lowMs].
+         */
+        fun recurringMasterExpiredBefore(
+            rrule: String?, rdate: String?, duration: String?,
+            dtStartMs: Long, dtEndMs: Long, lowMs: Long
+        ): Boolean {
+            if (rrule.isNullOrBlank() || !rdate.isNullOrBlank()) return false
+            var until: String? = null
+            var hasCount = false
+            val keys = HashSet<String>()
+            for (part in rrule.split(';')) {
+                val eq = part.indexOf('=')
+                if (eq <= 0 || eq == part.length - 1) return false
+                val key = part.substring(0, eq).trim().uppercase(Locale.ROOT)
+                if (!keys.add(key)) return false
+                when (key) {
+                    "UNTIL" -> until = part.substring(eq + 1).trim()
+                    "COUNT" -> hasCount = true
+                }
+            }
+            if (until.isNullOrEmpty() || hasCount) return false
+            val boundMs = durationBoundMs(duration, dtStartMs, dtEndMs) ?: return false
+            val latestStartMs = try {
+                parseUntilLatestMs(until)
+            } catch (_: Exception) {
+                return false
+            } ?: return false
+            // DTSTART itself is the first occurrence, so a contradictory
+            // DTSTART after UNTIL cannot be expired on UNTIL alone: the
+            // last-start upper bound is the later of the two.
+            val effectiveStartMs = maxOf(latestStartMs, dtStartMs)
+            return try {
+                Math.addExact(Math.addExact(effectiveStartMs, boundMs), 2 * 86_400_000L) < lowMs
+            } catch (_: ArithmeticException) {
+                false
+            }
+        }
+        private fun parseUntilLatestMs(until: String): Long? = when {
+            Regex("""\d{8}T\d{6}Z?""").matches(until) -> LocalDateTime.parse(
+                until.removeSuffix("Z"),
+                DateTimeFormatter.ofPattern("uuuuMMdd'T'HHmmss").withResolverStyle(ResolverStyle.STRICT)
+            ).toInstant(ZoneOffset.UTC).toEpochMilli()
+            Regex("""\d{8}""").matches(until) -> LocalDate.parse(
+                until,
+                DateTimeFormatter.ofPattern("uuuuMMdd").withResolverStyle(ResolverStyle.STRICT)
+            ).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+            else -> null
+        }
+        private fun durationBoundMs(duration: String?, dtStartMs: Long, dtEndMs: Long): Long? {
+            // A present but unparseable duration proves nothing, even beside a
+            // valid DTEND range: the row's own duration statement is untrusted.
+            val parsed = if (duration.isNullOrBlank()) null else parseDurationMs(duration.trim()) ?: return null
+            val range = if (dtStartMs > 0 && dtEndMs >= dtStartMs) dtEndMs - dtStartMs else null
+            return when {
+                parsed != null && range != null -> maxOf(parsed, range)
+                else -> parsed ?: range
+            }
+        }
+        private fun parseDurationMs(value: String): Long? {
+            if (value.startsWith("-")) return null
+            val match = Regex("""\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)""")
+                .matchEntire(value) ?: return null
+            val weeks = match.groupValues[1]
+            val days = match.groupValues[2]
+            val hours = match.groupValues[3]
+            val minutes = match.groupValues[4]
+            val seconds = match.groupValues[5]
+            if (weeks.isEmpty() && days.isEmpty() && hours.isEmpty() && minutes.isEmpty() && seconds.isEmpty()) return null
+            if (value.contains('T') && hours.isEmpty() && minutes.isEmpty() && seconds.isEmpty()) return null
+            fun num(text: String): Long = if (text.isEmpty()) 0L else text.toLong()
+            return try {
+                var total = 0L
+                total = Math.addExact(total, Math.multiplyExact(num(weeks), 604_800_000L))
+                total = Math.addExact(total, Math.multiplyExact(num(days), 86_400_000L))
+                total = Math.addExact(total, Math.multiplyExact(num(hours), 3_600_000L))
+                total = Math.addExact(total, Math.multiplyExact(num(minutes), 60_000L))
+                total = Math.addExact(total, Math.multiplyExact(num(seconds), 1_000L))
+                total
+            } catch (_: ArithmeticException) {
+                null
+            } catch (_: NumberFormatException) {
+                null
+            }
+        }
     }
     private fun owns(entry: Owned, row: JSONObject): Boolean =
         row.optLong("eventID", -1) == entry.id && signature(row) in entry.signatures
