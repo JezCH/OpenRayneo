@@ -236,20 +236,32 @@ internal class PhoneCalendarSync(private val context: Context) {
         // and everything else stays unconfirmed (#748 review P3).
         // Android org.json has no JSONObject.similar(), so exact
         // preservation is a manual deep comparison over keys/values.
-        fun readBackConfirmed(outgoing: List<JSONObject>, observed: List<JSONObject>, ownedIds: Set<Long>): Boolean =
-            observed.size == outgoing.size && outgoing.all { expected ->
+        fun readBackConfirmed(outgoing: List<JSONObject>, observed: List<JSONObject>, ownedIds: Set<Long>): Boolean {
+            if (observed.size != outgoing.size) return false
+            // Match as a multiset: each observed row can confirm only one
+            // outgoing row. The previous all{any} let one preserved copy
+            // satisfy both sides when duplicate identical outgoing rows
+            // were sent and only one copy changed at the same observed
+            // size (#751 review P3). Per-row predicates are unchanged.
+            val used = BooleanArray(observed.size)
+            return outgoing.all { expected ->
                 val expectedId = eventIdOrNull(expected)
                 val expectedValues = valuesOrNull(expected)
-                observed.any { actualRow ->
-                    if (expectedId == null || expectedValues == null) {
-                        jsonValueEquals(actualRow, expected)
+                val matchIndex = observed.indices.firstOrNull { index ->
+                    !used[index] && (if (expectedId == null || expectedValues == null) {
+                        jsonValueEquals(observed[index], expected)
                     } else {
-                        eventIdOrNull(actualRow) == expectedId &&
-                            valuesOrNull(actualRow) == expectedValues &&
-                            (expectedId !in ownedIds || signature(actualRow) == signature(expected))
-                    }
+                        eventIdOrNull(observed[index]) == expectedId &&
+                            valuesOrNull(observed[index]) == expectedValues &&
+                            (expectedId !in ownedIds || signature(observed[index]) == signature(expected))
+                    })
+                }
+                if (matchIndex == null) false else {
+                    used[matchIndex] = true
+                    true
                 }
             }
+        }
         private fun jsonValueEquals(a: Any?, b: Any?): Boolean = when {
             a is JSONObject && b is JSONObject -> {
                 if (a.length() != b.length()) false else {
