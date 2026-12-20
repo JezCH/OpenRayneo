@@ -179,7 +179,9 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val report = stored?.pickleReport
                 val status = when {
                     report != null -> report.label
-                    stored?.hasLaterPickleObservation == true && task.state == "completed" -> "피클 후속 상태 조회됨"
+                    stored?.pickleStatus != null && task.state == "completed" &&
+                        delivery != TaskReceiptBook.Delivery.FAILED && verification != TaskReceiptBook.Verification.FAILED ->
+                        checkNotNull(stored.pickleStatus)
                     navigationAccepted -> "요청 접수 · 안내 시작 미확인"
                     task.phase == "executing" && task.name == PcDelegation.TASK ->
                         if (task.pcSubmittedAt != null) "PC 응답 대기 · 작업 결과 미확인" else "PC 실행 조건 확인 중"
@@ -210,7 +212,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val attention = stored?.queueAttention(baseAttention) ?: baseAttention
                 val detail = when {
                     report != null -> report.detail
-                    stored?.hasLaterPickleObservation == true && task.state == "completed" -> "이후 업무 상태는 조회 기록에서 확인 · 실제 효과 별도 확인"
+                    stored?.pickleDetail != null && task.state == "completed" ->
+                        listOfNotNull(stored.pickleDetail,
+                            "전송 안 됨".takeIf { delivery == TaskReceiptBook.Delivery.FAILED },
+                            "효과 실패".takeIf { verification == TaskReceiptBook.Verification.FAILED }).joinToString(" · ")
                     task.name == PcDelegation.TASK && task.phase == "outcome_unknown" ->
                         "PC 실행기에서 결과 확인 · 자동 재실행하지 않습니다."
                     task.name == PcDelegation.TASK && task.phase == "not_executed" -> task.error.orEmpty()
@@ -241,10 +246,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     TaskReceiptBook.Screen.FAILED -> "PC 서버 실패 또는 중지 보고 · 실제 효과 별도 확인"
                     else -> null
                 } else null
-                val pickleStatus = row.pickleReport?.label ?: if (row.hasLaterPickleObservation &&
-                    row.screen == TaskReceiptBook.Screen.COMPLETED) "피클 접수 기록 · 이후 조회 있음" else null
-                val pickleDetail = row.pickleReport?.detail ?: if (pickleStatus != null)
-                    "이후 업무 상태는 조회 기록에서 확인 · 실제 효과 별도 확인" else null
+                val pickleStatus = row.pickleStatus
+                val pickleDetail = row.pickleDetail
                 Receipt(row.id, row.name, pickleStatus ?: pcStatus ?: if (navigationReceipt) "요청 반환 · 현재 길 안내 상태 별도 확인"
                     else if (ContentReceiptIdentity.isScheduleObservation(row.contentResultRef) && row.verification == TaskReceiptBook.Verification.VERIFIED)
                         "현재 일정 요청값 재조회 일치" else statusOf(row.screen),
@@ -364,8 +367,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (row.name == "native_navigation_start" && row.screen == TaskReceiptBook.Screen.COMPLETED)
             "요청 반환 · 현재 길 안내 상태 별도 확인"
         else if (row.delivery == TaskReceiptBook.Delivery.FAILED) "전송 안 됨"
-        else if (row.verification == TaskReceiptBook.Verification.UNKNOWN) "효과 미확인"
         else if (row.verification == TaskReceiptBook.Verification.FAILED) "효과 실패"
+        else if (row.screen == TaskReceiptBook.Screen.COMPLETED && row.pickleStatus != null)
+            checkNotNull(row.pickleStatus)
+        else if (row.verification == TaskReceiptBook.Verification.UNKNOWN) "효과 미확인"
         else statusOf(row.screen)
 
     private fun canCancelRemaining(task: Task): Boolean =

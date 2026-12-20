@@ -41,8 +41,13 @@ internal class ToolTaskReceipts(
                             val settled: Boolean) {
         val label: String get() = if (settled) "피클 서버 보고 · ${status.label}"
             else "피클 중간 조회 기록 · ${status.label}"
-        val detail: String get() = if (settled) "실제 업무 효과는 별도 확인 · 외부 도구 화면에서 조회"
-            else "마지막 저장 관측 · 추적 전체 결과와 실제 업무 효과는 미확인"
+        val detail: String get() {
+            val evidence = if (settled) "실제 업무 효과는 별도 확인 · 외부 도구 화면에서 조회"
+                else "마지막 저장 관측 · 추적 전체 결과와 실제 업무 효과는 미확인"
+            return if (status == PickleBridgeProtocol.ReportedStatus.FAILED)
+                "$evidence · 답변에서 실패 사유 또는 사용자 확인 요청을 확인하세요 · 자동 재접수하지 않습니다"
+            else evidence
+        }
         val needsAttention: Boolean get() = latest && status !in setOf(
             PickleBridgeProtocol.ReportedStatus.PENDING, PickleBridgeProtocol.ReportedStatus.RUNNING)
     }
@@ -63,8 +68,21 @@ internal class ToolTaskReceipts(
         val pcTurnBound: Boolean = false,
         val contentResultRef: String? = null,
         val pickleReport: PickleReport? = null,
-        val hasLaterPickleObservation: Boolean = false
+        val hasLaterPickleObservation: Boolean = false,
+        val pickleSubmissionAccepted: Boolean = false
     ) {
+        // A completed local submit receipt only proves that the task was accepted by the bridge.
+        // Both the live and restored work surfaces must keep that distinct from the remote outcome.
+        val pickleStatus: String? get() = pickleReport?.label ?: when {
+            screen != TaskReceiptBook.Screen.COMPLETED || !pickleSubmissionAccepted -> null
+            hasLaterPickleObservation -> "피클 접수 기록 · 이후 조회 있음"
+            else -> "피클 작업함 접수 · 실행 완료 아님"
+        }
+        val pickleDetail: String? get() = pickleReport?.detail ?: when {
+            screen != TaskReceiptBook.Screen.COMPLETED || !pickleSubmissionAccepted -> null
+            hasLaterPickleObservation -> "이후 업무 상태는 조회 기록에서 확인 · 실제 효과 별도 확인"
+            else -> "저장된 피클 업무의 상태를 조회하세요 · 실제 효과 미확인 · 자동 재접수하지 않습니다"
+        }
         val needsAttention: Boolean get() = verification == TaskReceiptBook.Verification.UNKNOWN ||
             verification == TaskReceiptBook.Verification.FAILED || delivery == TaskReceiptBook.Delivery.FAILED
 
@@ -93,6 +111,7 @@ internal class ToolTaskReceipts(
             // A call can succeed and still never reach the device (a refused notification).
             else -> when {
                 delivery == TaskReceiptBook.Delivery.FAILED -> "기기로 전송되지 않았습니다"
+                pickleSubmissionAccepted && pickleDetail != null -> join(checkNotNull(pickleDetail), retention)
                 verification == TaskReceiptBook.Verification.UNKNOWN ->
                     join("효과가 확인되지 않았습니다 · 재조회하세요 · 자동으로 다시 실행하지 않습니다", retention)
                 else -> ""
@@ -414,7 +433,8 @@ internal class ToolTaskReceipts(
                             receipt.verification == TaskReceiptBook.Verification.VERIFIED))
             },
             pickleReport = report,
-            hasLaterPickleObservation = submitted != null && submitted.encoded in observations
+            hasLaterPickleObservation = submitted != null && submitted.encoded in observations,
+            pickleSubmissionAccepted = submitted != null && receipt.execution == TaskReceiptBook.Execution.COMPLETED
         )
     }
 
@@ -430,7 +450,7 @@ internal class ToolTaskReceipts(
                 PickleBridgeProtocol.ReportedStatus.RUNNING to "진행",
                 PickleBridgeProtocol.ReportedStatus.NEEDS_CONFIRMATION to "확인 필요",
                 PickleBridgeProtocol.ReportedStatus.DONE to "완료 보고",
-                PickleBridgeProtocol.ReportedStatus.FAILED to "실패 보고",
+                PickleBridgeProtocol.ReportedStatus.FAILED to PickleBridgeProtocol.ReportedStatus.FAILED.label,
                 PickleBridgeProtocol.ReportedStatus.UNKNOWN to "미확인",
                 PickleBridgeProtocol.ReportedStatus.NOT_FOUND to "미발견")
             val detail = categories.mapNotNull { (status, label) ->
