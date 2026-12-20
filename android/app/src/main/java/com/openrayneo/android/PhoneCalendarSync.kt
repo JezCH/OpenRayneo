@@ -187,16 +187,32 @@ internal class PhoneCalendarSync(private val context: Context) {
     companion object {
         private fun values(row: JSONObject): List<Any> =
             listOf(row.getString("title"), row.getLong("startTime"), row.getLong("endTime"))
+        // A device row carrying a claimed ID but missing fingerprint fields
+        // must not fail list reads: signature() returned a throw there, so
+        // managedIds()/synchronize() aborted instead of simply not locking
+        // that row (#634 review P3). Null means "not fingerprintable":
+        // never in a claim hash set, so the row stays foreign/preserved.
+        private fun valuesOrNull(row: JSONObject): List<Any>? = try {
+            values(row)
+        } catch (_: Exception) {
+            null
+        }
+        private fun eventIdOrNull(row: JSONObject): Long? = try {
+            row.getLong("eventID")
+        } catch (_: Exception) {
+            null
+        }
         fun signature(row: JSONObject): String? {
             val created = row.optLong("createTime", -1).takeIf { it > 0 } ?: return null
             val normalized = if (created > 100_000_000_000L) created / 1000 else created
-            val data = JSONArray(listOf(row.getLong("eventID"), normalized) + values(row)).toString()
+            val eventId = eventIdOrNull(row) ?: return null
+            val data = JSONArray(listOf(eventId, normalized) + (valuesOrNull(row) ?: return null)).toString()
             return MessageDigest.getInstance("SHA-256").digest(data.toByteArray(Charsets.UTF_8))
                 .joinToString("") { "%02x".format(it.toInt() and 255) }
         }
         fun matchingManagedIds(claims: Map<Long, Set<String>>, rows: List<JSONObject>): Set<Long> =
             rows.mapNotNull { row ->
-                val id = row.getLong("eventID")
+                val id = eventIdOrNull(row) ?: return@mapNotNull null
                 val hashes = claims[id] ?: return@mapNotNull null
                 id.takeIf { signature(row) in hashes }
             }.toSet()
@@ -336,7 +352,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         val now = id
         for (item in wanted) {
             val fields = listOf(item.title, item.start, item.end)
-            if (outgoing.any { values(it) == fields }) continue
+            if (outgoing.any { valuesOrNull(it) == fields }) continue
             val prior = recognized.firstOrNull { it.first.key == item.key }
             val row = if (prior != null && values(prior.second) == fields &&
                 prior.second.optInt("localTimeOffset") == zone.rules.getOffset(Instant.ofEpochSecond(item.start)).totalSeconds &&
@@ -377,7 +393,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         check(stillAllowed())
         val confirmed = observed.size == outgoing.size && outgoing.all { expected ->
             observed.any { actualRow -> actualRow.getLong("eventID") == expected.getLong("eventID") &&
-                values(actualRow) == values(expected) &&
+                valuesOrNull(actualRow) == valuesOrNull(expected) &&
                 (next.none { it.id == expected.getLong("eventID") } ||
                     signature(actualRow) == signature(expected)) }
         }
