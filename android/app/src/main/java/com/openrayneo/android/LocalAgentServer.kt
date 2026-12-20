@@ -459,6 +459,8 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         val originalContentTarget = if (ContentReceiptIdentity.type(task.name) != null) contentTarget() else null
         val pickleSubmit = task.name == RemoteMcpWorkspace.TASK && PickleBridgeProtocol.isSubmission(task.args)
         val pickleObserve = task.name == RemoteMcpWorkspace.TASK && PickleBridgeProtocol.isSavedStatus(task.args)
+        val pickleRecovery = task.name == RemoteMcpWorkspace.TASK &&
+            PickleBridgeProtocol.recoveryStatusReference(task.args) != null
         fun finish(result: Result<JSONObject>) {
             if (task.state != "running") return
             val maySettle = if (task.name == PcDelegation.TASK && task.pcSubmittedAt != null)
@@ -471,11 +473,13 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
             // A returned tool value is not a committed receipt. If settlement
             // fails, stop this turn without reporting success or running the tool again.
             val settlementError = if (result.isSuccess) {
-                if ((pickleSubmit || pickleObserve) && task.receiptId == null) "receipt-required"
+                if ((pickleSubmit || pickleObserve || pickleRecovery) && task.receiptId == null) "receipt-required"
                 else task.receiptId?.let { id ->
                     if (pickleSubmit && !taskReceipts.bindPickleSubmission(id, task.args, result.getOrNull()))
                         "result-reference"
                     else if (pickleObserve && !taskReceipts.bindPickleObservation(id, task.args, result.getOrNull()))
+                        "result-reference"
+                    else if (pickleRecovery && !taskReceipts.bindPickleRecovery(id, task.args, result.getOrNull()))
                         "result-reference"
                     else {
                         val ref = if (originalContentTarget != null) ToolTaskReceipts.contentReference(
@@ -515,7 +519,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         if (!allowed()) { end(task, "요청 시간 만료 또는 취소"); return }
         // The durable receipt decides whether this call may still run: an approval that expired
         // while the phone slept, or a receipt that already finished, stops here.
-        if (pickleSubmit && (task.receiptId == null || !taskReceipts.pickleTrackingReady())) {
+        if ((pickleSubmit || pickleRecovery) && (task.receiptId == null || !taskReceipts.pickleTrackingReady())) {
             task.phase = "not_executed"
             end(task, "피클 업무 영수증을 저장할 수 없어 실행하지 않습니다.")
             return

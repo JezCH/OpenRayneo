@@ -127,8 +127,21 @@ internal object PickleBridgeProtocol {
         return parseReference(args.opt("saved_reference") as? String)
     }
 
+    // An explicit exact-text lookup can recover the tracking identity after a lost submit
+    // response. A reference derived from the request alone is never a saved task.
+    fun recoveryStatusReference(proposal: JSONObject): TaskReference? {
+        if (proposal.opt("tool") != "pickle_status" || proposal.optString("transport").isNotEmpty() ||
+            !matches(proposal.optString("endpoint"))) return null
+        val args = proposal.optJSONObject("arguments") ?: return null
+        if (!args.has("expected_task") || runCatching { validate("pickle_status", args) }.isFailure) return null
+        val id = args.getString("id")
+        val task = args.getString("expected_task")
+        val endpointDigest = digest("pickle-endpoint-v1", proposal.getString("endpoint"))
+        return TaskReference(id, endpointDigest, digest("pickle-task-v1", "$id:$endpointDigest:$task"))
+    }
+
     fun observedStatus(proposal: JSONObject, result: JSONObject?): Observation? {
-        val reference = savedStatusReference(proposal) ?: return null
+        val reference = savedStatusReference(proposal) ?: recoveryStatusReference(proposal) ?: return null
         if (result?.opt("remoteToolError") != false || result.opt("readBack") != false) return null
         val response = result.optJSONObject("remoteResponse") ?: return null
         if (response.has("isError") && response.opt("isError") != false) return null
