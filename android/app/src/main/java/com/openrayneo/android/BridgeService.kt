@@ -3266,7 +3266,7 @@ internal class BridgeService : Service() {
                         nativeWakeStatus = "연결 끊김 · 깨우기 대기 종료"
                     }
                     cancelVoiceAlwaysOnStart()
-                    conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop()
+                    conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop(reportDiscarded = true)
                     wakeOwnership.linkChanged()
                     nativeOfflineImport.linkLost()
                     nativeLiveRecorder.linkLost()
@@ -4622,7 +4622,7 @@ internal class BridgeService : Service() {
                 pendingNativeHint = null
                 if (conversationOwnsDisplay) dispatch(GlassesEvent.PauseDisplay)
                 conversationOwnsDisplay = false
-            } else { voiceAudio.stop(); voiceTransport.stop() }
+            } else { voiceAudio.stop(reportDiscarded = true); voiceTransport.stop() }
         }
     }
     fun applyFocusCommand(command: FocusPolicy.Command): String {
@@ -8817,7 +8817,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); voiceAudio.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); supervisor.close()
+        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); voiceAudio.close(reportDiscarded = true); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

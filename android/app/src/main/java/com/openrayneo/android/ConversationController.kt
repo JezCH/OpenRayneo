@@ -386,10 +386,10 @@ internal class ConversationController(private val context: Context, private val 
     @Synchronized fun accept(left: ShortArray, right: ShortArray) {
         if (!state.running || replaying || rawWriteFailed || initializedGeneration != generation) return
         if (closing) {
-            // Already admitted LifeLog PCM can reach the consumer while the
+            // Already admitted voice PCM can reach the consumer while the
             // hard stop is waiting for the decoder monitor. It is not saved.
-            if (state.source == ConversationSource.ALWAYS_ON && !state.reprocessing &&
-                (left.isNotEmpty() || right.isNotEmpty())) {
+            if ((state.source == ConversationSource.ALWAYS_ON || state.source == ConversationSource.NATIVE) &&
+                !state.reprocessing && (left.isNotEmpty() || right.isNotEmpty())) {
                 captureIncomplete = true
                 if (transcriptOnly) transcriptInterrupted = true
             }
