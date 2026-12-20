@@ -46,13 +46,19 @@ internal object StockAssistantExit {
     }
 }
 
+/** Optional A3 masks describe frames, not identities. Unknown is not silence. */
+internal fun lifeLogFrameActivity(count: Int, vpu: Long?, vad: Long?): List<Boolean?> {
+    val mask = if (vpu == null && vad == null) null else (vpu ?: 0L) or (vad ?: 0L)
+    return List(count) { index -> mask?.let { ((it shr index) and 1L) != 0L } }
+}
+
 /** Native assistant and LifeLog wire ownership. No account login or official cloud relay. */
 internal class GlassesVoiceTransport(
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
     private val wake: () -> Unit, private val beginRound: () -> Unit,
     private val endRound: (Boolean) -> Unit, private val audio: (ByteArray) -> Unit,
     /** Per-frame speech flags (vpuMask | vadMask) of an always-on batch, delivered before its audio. */
-    private val activity: (List<Boolean>) -> Unit,
+    private val activity: (List<Boolean?>) -> Unit,
     private val failure: (String) -> Unit,
     /** App log for assistant control messages we send (live partials excluded). */
     private val trace: (String) -> Unit = {},
@@ -342,10 +348,13 @@ internal class GlassesVoiceTransport(
                 val bytes = message.audio ?: return
                 val count = body.optInt("frameCount", bytes.size / 240)
                 if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
-                if (body.has("vpuMask") || body.has("vadMask")) {
-                    val vpu = body.optLong("vpuMask"); val vad = body.optLong("vadMask")
-                    activity(List(count) { ((vpu shr it) and 1L) != 0L || ((vad shr it) and 1L) != 0L })
-                }
+                val vpu = body.optLong("vpuMask", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
+                val vad = body.optLong("vadMask", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
+                // Preserve one activity slot per admitted frame, including
+                // absent masks. An invalid explicit mask cannot prove silence.
+                val invalidMask = (!body.isNull("vpuMask") && vpu == null) ||
+                    (!body.isNull("vadMask") && vad == null)
+                activity(if (invalidMask) List<Boolean?>(count) { null } else lifeLogFrameActivity(count, vpu, vad))
                 repeat(count) { index -> audio(bytes.copyOfRange(index * 240, (index + 1) * 240)) }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
