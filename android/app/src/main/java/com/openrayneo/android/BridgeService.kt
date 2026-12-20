@@ -2929,7 +2929,11 @@ internal class BridgeService : Service() {
             onLoss = { message -> conversations.captureInputLoss(message) }
         }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
-            voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
+            val receivedAt = System.currentTimeMillis()
+            voiceAudio.beginLifeLogRound {
+                conversations.voiceRoundBoundary()
+                conversations.nextRound(receivedAt = receivedAt)
+            }
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
@@ -2939,8 +2943,11 @@ internal class BridgeService : Service() {
                 cancelNativeChat()
                 voiceAlwaysOnStart.nativeEnded(conversations.state.activeRecord?.id)
                 conversations.stop()
-            } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
-        }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
+            } else voiceAudio.endLifeLogRound {
+                conversations.voiceRoundBoundary(); conversations.endRound()
+            }
+        }, { voiceAudio.accept(it) }, { flags -> voiceAudio.lifeLogActivity { conversations.voiceActivity(flags) } },
+            { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
@@ -4590,7 +4597,7 @@ internal class BridgeService : Service() {
                     if (!(source == ConversationSource.NATIVE &&
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
-                    voiceAudio.start(1); voiceTransport.start(source)
+                    voiceAudio.start(1, lifeLog = source == ConversationSource.ALWAYS_ON); voiceTransport.start(source)
                 }
             }
         } else {
