@@ -216,6 +216,54 @@ internal class PhoneCalendarSync(private val context: Context) {
                 val hashes = claims[id] ?: return@mapNotNull null
                 id.takeIf { signature(row) in hashes }
             }.toSet()
+        // Rows whose eventID is missing/unparseable stay foreign and enter
+        // no used-ID set: raw getLong("eventID") threw there and aborted
+        // the whole sync (#748 review P3). Every parseable ID, owned or
+        // foreign, is used so a newly allocated ID cannot collide.
+        fun foreignAndUsedIds(actual: List<JSONObject>, ownIds: Set<Long>): Pair<List<JSONObject>, MutableSet<Long>> {
+            val used = mutableSetOf<Long>()
+            val foreign = actual.filter { row ->
+                val id = eventIdOrNull(row)
+                if (id != null) used.add(id)
+                id == null || id !in ownIds
+            }
+            return foreign to used
+        }
+        // Read-back confirmation. Complete rows match on ID + fields, and
+        // owned rows additionally on signature. Incomplete rows cannot be
+        // field-compared: valuesOrNull null == null used to confirm any
+        // changed row spuriously, so only an exactly preserved row counts
+        // and everything else stays unconfirmed (#748 review P3).
+        // Android org.json has no JSONObject.similar(), so exact
+        // preservation is a manual deep comparison over keys/values.
+        fun readBackConfirmed(outgoing: List<JSONObject>, observed: List<JSONObject>, ownedIds: Set<Long>): Boolean =
+            observed.size == outgoing.size && outgoing.all { expected ->
+                val expectedId = eventIdOrNull(expected)
+                val expectedValues = valuesOrNull(expected)
+                observed.any { actualRow ->
+                    if (expectedId == null || expectedValues == null) {
+                        jsonValueEquals(actualRow, expected)
+                    } else {
+                        eventIdOrNull(actualRow) == expectedId &&
+                            valuesOrNull(actualRow) == expectedValues &&
+                            (expectedId !in ownedIds || signature(actualRow) == signature(expected))
+                    }
+                }
+            }
+        private fun jsonValueEquals(a: Any?, b: Any?): Boolean = when {
+            a is JSONObject && b is JSONObject -> {
+                if (a.length() != b.length()) false else {
+                    val keys = mutableSetOf<String>()
+                    val it = a.keys()
+                    while (it.hasNext()) keys.add(it.next())
+                    keys.all { key -> b.has(key) && jsonValueEquals(a.get(key), b.get(key)) }
+                }
+            }
+            a is JSONArray && b is JSONArray ->
+                a.length() == b.length() && (0 until a.length()).all { i -> jsonValueEquals(a.get(i), b.get(i)) }
+            a is Number && b is Number -> a.toString() == b.toString()
+            else -> a == b
+        }
         /**
          * True only when the final possible occurrence end is provably before
          * the widened window [lowMs]. UNTIL bounds recurrence starts, not
@@ -331,9 +379,8 @@ internal class PhoneCalendarSync(private val context: Context) {
         val old = ledger(device)
         val recognized = old.mapNotNull { e -> actual.firstOrNull { owns(e, it) }?.let { e to it } }
         val ownIds = recognized.map { it.first.id }.toSet()
-        val foreign = actual.filter { it.getLong("eventID") !in ownIds }
+        val (foreign, used) = foreignAndUsedIds(actual, ownIds)
         val outgoing = foreign.toMutableList()
-        val used = actual.map { it.getLong("eventID") }.toMutableSet()
         val next = mutableListOf<Owned>()
         if (snapshot.fallback) {
             // A proven ordinary event can move in time (the occurrence key
@@ -371,7 +418,7 @@ internal class PhoneCalendarSync(private val context: Context) {
                     .put("lastModifiedTime", now)
             }
             outgoing.add(row)
-            next.add(Owned(item.key, row.getLong("eventID"), setOf(checkNotNull(signature(row)))))
+            next.add(Owned(item.key, checkNotNull(eventIdOrNull(row)), setOf(checkNotNull(signature(row)))))
         }
         val body = JSONObject().put("scheduleTotal", outgoing.size).put("isLastBatch", true)
             .put("eventList", JSONArray(outgoing))
@@ -391,12 +438,7 @@ internal class PhoneCalendarSync(private val context: Context) {
         send(body)
         val observed = read()
         check(stillAllowed())
-        val confirmed = observed.size == outgoing.size && outgoing.all { expected ->
-            observed.any { actualRow -> actualRow.getLong("eventID") == expected.getLong("eventID") &&
-                valuesOrNull(actualRow) == valuesOrNull(expected) &&
-                (next.none { it.id == expected.getLong("eventID") } ||
-                    signature(actualRow) == signature(expected)) }
-        }
+        val confirmed = readBackConfirmed(outgoing, observed, next.map { it.id }.toSet())
         if (confirmed) save(device, next)
         return JSONObject().put("readBack", confirmed).put("message", if (confirmed)
             "$countMessage · 안경 목록 재조회 확인" else
