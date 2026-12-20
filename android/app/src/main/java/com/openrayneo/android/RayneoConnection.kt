@@ -375,7 +375,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                 fail("BLE 연결 종료: status=$status, state=$newState", "gatt-state")
                 return
             }
-            if (newState == BluetoothProfile.STATE_CONNECTED) guarded {
+            if (newState == BluetoothProfile.STATE_CONNECTED && identityGate.connectionReady()) guarded {
                 if (platformAutoConnectWaiting) {
                     platformAutoConnectWaiting = false
                     main.removeCallbacks(timeout)
@@ -387,11 +387,10 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
 
         override fun onServicesDiscovered(connection: BluetoothGatt, status: Int) {
-            if (connection !== gatt) return
+            if (connection !== gatt || !identityGate.servicesReady()) return
             evidence("link-gatt", "event=services status=$status")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS) { "서비스 탐색 실패: $status" }
-                if (!identityGate.servicesReady()) return@guarded
                 val service = checkNotNull(connection.getService(SERVICE)) { "기기에 B81D 서비스가 없음" }
                 send = checkNotNull(service.getCharacteristic(SEND)) { "송신 특성이 없음" }
                 receiveCharacteristic = checkNotNull(service.getCharacteristic(RECEIVE)) { "수신 특성이 없음" }
@@ -420,7 +419,7 @@ internal class RayneoConnection(private val context: Context, private val listen
 
         override fun onCharacteristicRead(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic,
                                           value: ByteArray, status: Int) {
-            if (connection !== gatt || characteristic.uuid != PAIR_INFO) return
+            if (connection !== gatt || characteristic.uuid != PAIR_INFO || !identityGate.identityReady()) return
             evidence("link-gatt", "event=pair-info status=$status bytes=${value.size}")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS && value.size >= 13) { "안경 신원 읽기 실패: $status" }
@@ -447,7 +446,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         }
 
         override fun onDescriptorWrite(connection: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
-            if (connection !== gatt || descriptor.uuid != CCCD) return
+            if (connection !== gatt || descriptor.uuid != CCCD ||
+                descriptor.characteristic?.uuid != RECEIVE || !identityGate.subscriptionReady()) return
             evidence("link-gatt", "event=cccd status=$status")
             guarded {
                 check(status == BluetoothGatt.GATT_SUCCESS) { "BLE 알림 구독 실패: $status" }

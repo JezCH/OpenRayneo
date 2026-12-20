@@ -2,25 +2,23 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
-/** Android can report an unsolicited MTU before service discovery, or report it twice. */
+/** Consume each initialization callback once, in order, for the current GATT.
+ * The caller checks GATT and characteristic identity before advancing. */
 internal class BleIdentityGate {
-    private var requested = false
-    private var consumed = false
+    private enum class Stage { CONNECTION, SERVICES, MTU, IDENTITY, SUBSCRIPTION, COMPLETE }
+    private var stage = Stage.CONNECTION
 
-    fun servicesReady(): Boolean {
-        if (requested) return false
-        requested = true
+    private fun advance(expected: Stage, next: Stage): Boolean {
+        if (stage != expected) return false
+        stage = next
         return true
     }
 
-    fun mtuReady(): Boolean {
-        if (!requested || consumed) return false
-        consumed = true
-        return true
-    }
+    fun connectionReady(): Boolean = advance(Stage.CONNECTION, Stage.SERVICES)
+    fun servicesReady(): Boolean = advance(Stage.SERVICES, Stage.MTU)
+    fun mtuReady(): Boolean = advance(Stage.MTU, Stage.IDENTITY)
+    fun identityReady(): Boolean = advance(Stage.IDENTITY, Stage.SUBSCRIPTION)
+    fun subscriptionReady(): Boolean = advance(Stage.SUBSCRIPTION, Stage.COMPLETE)
 
-    fun reset() {
-        requested = false
-        consumed = false
-    }
+    fun reset() { stage = Stage.CONNECTION }
 }
