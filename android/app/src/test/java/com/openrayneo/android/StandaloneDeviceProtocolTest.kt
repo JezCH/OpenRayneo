@@ -1238,6 +1238,29 @@ class StandaloneDeviceProtocolTest {
             listOf(copy(complete(7L)), copy(missingId).put("title", "변경")), setOf(7L)))
         assertFalse(PhoneCalendarSync.readBackConfirmed(noIdOutgoing,
             listOf(copy(complete(7L))), setOf(7L)))
+        // Duplicate identical outgoing rows need distinct observed copies:
+        // one preserved copy must not confirm both sides when the other
+        // copy changed at the same observed size (#751 review P3).
+        val duplicateForeign = listOf(complete(8L), complete(8L))
+        assertTrue(PhoneCalendarSync.readBackConfirmed(duplicateForeign,
+            duplicateForeign.map { copy(it) }, setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(duplicateForeign,
+            listOf(copy(complete(8L)), complete(8L, "수정됨")), setOf(7L)))
+        val duplicateOwned = listOf(complete(7L), complete(7L))
+        assertTrue(PhoneCalendarSync.readBackConfirmed(duplicateOwned,
+            duplicateOwned.map { copy(it) }, setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(duplicateOwned,
+            listOf(copy(complete(7L)), complete(7L, "수정됨")), setOf(7L)))
+        val duplicateIncomplete = listOf(incompleteClaimed, copy(incompleteClaimed))
+        assertTrue(PhoneCalendarSync.readBackConfirmed(duplicateIncomplete,
+            duplicateIncomplete.map { copy(it) }, setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(duplicateIncomplete,
+            listOf(copy(incompleteClaimed), copy(incompleteClaimed).put("startTime", 1796601600L)), setOf(7L)))
+        val duplicateNoId = listOf(missingId, copy(missingId))
+        assertTrue(PhoneCalendarSync.readBackConfirmed(duplicateNoId,
+            duplicateNoId.map { copy(it) }, setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(duplicateNoId,
+            listOf(copy(missingId), copy(missingId).put("title", "변경")), setOf(7L)))
     }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.
