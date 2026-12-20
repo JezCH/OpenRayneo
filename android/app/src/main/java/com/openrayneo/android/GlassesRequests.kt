@@ -63,6 +63,18 @@ internal class GlassesRequests(private val main: Handler,
         runCatching { diagnostic("op=${op.id} requestGeneration=${op.generation} protocol=${op.protocol} type=${op.type} txRoute=${op.route} event=$event " + (op.weatherCommand?.let { "weatherCmd=$it " } ?: "") + detail) }
     }
     private var pending: Pending? = null
+    // Send-only operations also wait on the same serial worker. Keep their
+    // cancellation separate from reply attribution/debt (main-thread owned).
+    private data class PendingWrite(val window: RequestWindow, val latch: CountDownLatch,
+        val reject: (Throwable) -> Unit)
+    private var pendingWrite: PendingWrite? = null
+    private fun trackWrite(window: RequestWindow, latch: CountDownLatch, reject: (Throwable) -> Unit) {
+        check(pending == null && pendingWrite == null) { "이전 기기 요청이 아직 진행 중입니다" }
+        pendingWrite = PendingWrite(window, latch, reject)
+    }
+    private fun retireWrite(window: RequestWindow) {
+        if (pendingWrite?.window === window) pendingWrite = null
+    }
 
     /** One main-thread retirement owner, even if timeout, write failure and
      * SPP loss race. Only requests that actually attempted transport owe a reply. */
@@ -128,7 +140,7 @@ internal class GlassesRequests(private val main: Handler,
                 if (wait) {
                     // One device operation queue serves every caller: a waiting attempt is never
                     // overlapped. Refuse instead of silently orphaning the earlier request.
-                    if (pending != null) {
+                    if (pending != null || pendingWrite != null) {
                         trace(operation, "cancel-overlap", "reason=previous-attempt-waiting")
                         operation.error = IllegalStateException("이전 기기 요청의 응답을 아직 기다리는 중입니다. 재조회로 확인한 뒤 다시 시도하세요")
                         operation.latch.countDown()
@@ -136,7 +148,7 @@ internal class GlassesRequests(private val main: Handler,
                     }
                     pending = operation
                     correlation.begin(operation.correlationKey)
-                }
+                } else trackWrite(window, operation.latch) { operation.error = it }
                 trace(operation, "transport-enqueue", "wait=$wait")
                 sender(frame, { window.claimTransport(generation).also { if (it) onDispatched() } }) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
@@ -152,7 +164,8 @@ internal class GlassesRequests(private val main: Handler,
         }) { "기기 전송 대기열을 사용할 수 없음" }
         val replied = try { window.await(operation.latch) } finally {
             main.post {
-                retirePending(operation, preserveReplyDebt = operation.generation == generation)
+                if (wait) retirePending(operation, preserveReplyDebt = operation.generation == generation)
+                else retireWrite(window)
             }
         }
         if (!replied) {
@@ -174,6 +187,7 @@ internal class GlassesRequests(private val main: Handler,
                 error = IllegalStateException("요청 만료 또는 연결·권한 변경으로 전송 취소됨"); latch.countDown(); return@post
             }
             try {
+                trackWrite(window, latch) { error = it }
                 write(frame, { window.claimTransport(generation) }) { result ->
                     if (window.valid(generation) && latch.count > 0L) {
                         error = result.exceptionOrNull(); latch.countDown()
@@ -181,7 +195,10 @@ internal class GlassesRequests(private val main: Handler,
                 }
             } catch (failure: Exception) { error = failure; latch.countDown() }
         }) { "기기 전송 대기열을 사용할 수 없음" }
-        check(window.await(latch)) {
+        val sent = try { window.await(latch) } finally {
+            main.post { retireWrite(window) }
+        }
+        check(sent) {
             if (window.dispatched) "데이터 전송 시간 초과. 기기 수신 여부는 확인되지 않음"
             else "데이터 전송 대기 시간 초과"
         }
@@ -253,13 +270,24 @@ internal class GlassesRequests(private val main: Handler,
         val preserve = correlation.enterScope(bleGeneration)
         // Close the window before changing the operation generation, so an
         // IO-thread transport claim racing cancellation is accounted for once.
-        pending?.let {
+        val reply = pending
+        reply?.let {
             retirePending(it, preserveReplyDebt = preserve)
             trace(it, "link-cancel")
             it.error = IllegalStateException("안경 연결이 끊김")
-            it.latch.countDown()
         }
+        val write = pendingWrite
+        pendingWrite = null
+        val attempted = write?.window?.closeAndWasDispatched() == true
+        // Invalidate the old generation before releasing either worker wait.
+        // A late write callback cannot finish the new link's operation.
         generation++
+        reply?.latch?.countDown()
+        if (write != null && write.latch.count > 0L) {
+            write.reject(IllegalStateException(if (attempted) "안경 연결이 끊김 · 전송 결과 미확인, 재조회 필요"
+                else "안경 연결이 끊겨 전송 취소됨"))
+            write.latch.countDown()
+        }
     }
     fun close() { disconnected(); worker.shutdownNow() }
 }
