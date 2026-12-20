@@ -375,7 +375,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                 fail("BLE 연결 종료: status=$status, state=$newState", "gatt-state")
                 return
             }
-            if (newState == BluetoothProfile.STATE_CONNECTED) guarded {
+            if (newState == BluetoothProfile.STATE_CONNECTED && identityGate.connectionReady()) guarded {
                 if (platformAutoConnectWaiting) {
                     platformAutoConnectWaiting = false
                     main.removeCallbacks(timeout)
