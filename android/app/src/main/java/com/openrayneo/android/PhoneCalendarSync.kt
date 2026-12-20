@@ -234,13 +234,15 @@ internal class PhoneCalendarSync(private val context: Context) {
         // field-compared: valuesOrNull null == null used to confirm any
         // changed row spuriously, so only an exactly preserved row counts
         // and everything else stays unconfirmed (#748 review P3).
+        // Android org.json has no JSONObject.similar(), so exact
+        // preservation is a manual deep comparison over keys/values.
         fun readBackConfirmed(outgoing: List<JSONObject>, observed: List<JSONObject>, ownedIds: Set<Long>): Boolean =
             observed.size == outgoing.size && outgoing.all { expected ->
                 val expectedId = eventIdOrNull(expected)
                 val expectedValues = valuesOrNull(expected)
                 observed.any { actualRow ->
                     if (expectedId == null || expectedValues == null) {
-                        actualRow.similar(expected)
+                        jsonValueEquals(actualRow, expected)
                     } else {
                         eventIdOrNull(actualRow) == expectedId &&
                             valuesOrNull(actualRow) == expectedValues &&
@@ -248,6 +250,20 @@ internal class PhoneCalendarSync(private val context: Context) {
                     }
                 }
             }
+        private fun jsonValueEquals(a: Any?, b: Any?): Boolean = when {
+            a is JSONObject && b is JSONObject -> {
+                if (a.length() != b.length()) false else {
+                    val keys = mutableSetOf<String>()
+                    val it = a.keys()
+                    while (it.hasNext()) keys.add(it.next())
+                    keys.all { key -> b.has(key) && jsonValueEquals(a.get(key), b.get(key)) }
+                }
+            }
+            a is JSONArray && b is JSONArray ->
+                a.length() == b.length() && (0 until a.length()).all { i -> jsonValueEquals(a.get(i), b.get(i)) }
+            a is Number && b is Number -> a.toString() == b.toString()
+            else -> a == b
+        }
         /**
          * True only when the final possible occurrence end is provably before
          * the widened window [lowMs]. UNTIL bounds recurrence starts, not
