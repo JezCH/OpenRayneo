@@ -1181,18 +1181,43 @@ class StandaloneDeviceProtocolTest {
         // The widened fallback window starts one day before the seven-day window.
         val low = java.time.LocalDate.of(2026, 12, 19).atStartOfDay(java.time.ZoneOffset.UTC)
             .toInstant().toEpochMilli()
-        // UNTIL long before the window is expired in every UNTIL form.
-        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, low))
-        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000", "", low))
-        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY;COUNT=10;UNTIL=20260101", null, low))
-        // UNTIL inside the two-day safety margin, or in the window, stays ambiguous.
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000Z", null, low))
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261225T000000Z", null, low))
-        // Open-ended, RDATE-bearing and unparseable rules never prove expiry.
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY", null, low))
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", "20261225T090000Z", low))
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=not-a-date", null, low))
-        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore(null, null, low))
+        val day = 86_400_000L
+        // UNTIL bounds recurrence starts, so a short event that ended long
+        // before the window is expired in every UNTIL form.
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000", "", "PT1H", 0, 0, low))
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY;UNTIL=20260101", null, "P1D", 0, 0, low))
+        // A valid DTEND-DTSTART range is a trustworthy bound without DURATION.
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, null, day, day + 3_600_000L, low))
+        // PR #743 P2 counterexample: last start Dec 15 with P7D ends Dec 22,
+        // inside the window, so the master must stay ambiguous.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261215T000000Z", null, "P7D", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261215T000000Z", null, "P1W", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261215T000000Z", null, null, day, day + 7 * day, low))
+        // Genuinely expired short final occurrence, and the exact boundary:
+        // UNTIL + duration + two-day margin must be strictly before low.
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261215T000000Z", null, "P1D", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261216T000000Z", null, "P1D", 0, 0, low))
+        // UNTIL inside the window or inside the zone/DST margin stays ambiguous.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
+        // Malformed or conflicting rules never prove expiry.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260230T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z;UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;FREQ=DAILY;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY;COUNT=10;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=not-a-date", null, "PT1H", 0, 0, low))
+        // Unknown duration: missing, unparseable, or negative stays ambiguous
+        // even when UNTIL is long past.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, null, 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "garbage", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "-P7D", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, "P", 0, 0, low))
+        // Open-ended and RDATE-bearing rules never prove expiry.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", "20261225T090000Z", "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore(null, null, "PT1H", 0, 0, low))
     }
     @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
         val uid = "0123456789abcdef0123456789abcdef"
