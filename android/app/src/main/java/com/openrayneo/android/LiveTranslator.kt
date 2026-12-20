@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import android.os.Handler
+import android.os.SystemClock
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -220,6 +221,8 @@ internal class LiveTranslator(
     private var targetLine = ""
     private var failures = 0
     private var restartTask: Runnable? = null
+    private var bilingualDeadlineTask: Runnable? = null
+    private val bilingualDisplayGate = BilingualDisplayDeadlineGate()
 
     /** Throws with a user-facing message when ASR or the translation model is not configured. */
     fun validate(settings: JSONObject, local: Boolean = false, bundled: Boolean = false, requirePrepared: Boolean = true) {
@@ -528,6 +531,8 @@ internal class LiveTranslator(
         }
         nativeDisplaySegment = null
         restartTask?.let(main::removeCallbacks); restartTask = null
+        bilingualDisplayGate.cancel()
+        bilingualDeadlineTask?.let(main::removeCallbacks); bilingualDeadlineTask = null
         translation.cancel()
         offline.cancel()
         autoKoreanSession?.let(mediaTranslation::end)
@@ -565,6 +570,8 @@ internal class LiveTranslator(
         }
         if (paused) {
             restartTask?.let(main::removeCallbacks); restartTask = null
+            bilingualDisplayGate.cancel()
+            bilingualDeadlineTask?.let(main::removeCallbacks); bilingualDeadlineTask = null
             translation.cancel()
             offline.cancel()
             conversationTranslationId?.let(mediaTranslation::discardPending)
@@ -1061,13 +1068,7 @@ internal class LiveTranslator(
         }
         val localId = conversationTranslationId
         if (localId != null) {
-            val accepted = mediaTranslation.submitBilingual(localId, isKorean(text), text) { result ->
-                if (conversationTranslationId != localId || !ownsConversationFinal(token, sequence, text)) return@submitBilingual
-                sourceLine = text
-                targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) } ?: "(내장 통역 실패)"
-                status = listening(); render(); changed()
-            }
-            if (!accepted) { targetLine = "(내장 통역 실패)"; status = listening(); render(); changed() }
+            submitBuiltInBilingual(token, sequence, text, localId, expectNativeDual = false)
             return
         }
         if (offlineMode) {
@@ -1159,6 +1160,75 @@ internal class LiveTranslator(
         }
     }
 
+    private fun ownsBilingualDisplay(token: Int, pauseEpoch: Long, sequence: Long, text: String,
+                                     id: String, expectNativeDual: Boolean): Boolean =
+        !nativeAudioPaused && pauseEpoch == nativePauseEpoch &&
+            nativeDual == expectNativeDual && conversationTranslationId == id &&
+            ownsConversationFinal(token, sequence, text)
+
+    private fun showBilingualTimeout(expectNativeDual: Boolean) {
+        if (!expectNativeDual) targetLine = "(내장 통역 지연)"
+        status = if (expectNativeDual) "내장 한영 번역 지연 · 원문 표시" else listening()
+        render(); changed()
+    }
+
+    /** Shared built-in bilingual submission with a 15 s display deadline across normal and nativeDual paths. */
+    private fun submitBuiltInBilingual(token: Int, sequence: Long, text: String,
+                                       id: String, expectNativeDual: Boolean) {
+        val pauseEpoch = nativePauseEpoch
+        val displayTicket = bilingualDisplayGate.arm(BILINGUAL_DISPLAY_DEADLINE_MS)
+        bilingualDeadlineTask?.let(main::removeCallbacks)
+        val deadlineTask = object : Runnable {
+            override fun run() {
+                if (bilingualDeadlineTask === this) bilingualDeadlineTask = null
+                if (!bilingualDisplayGate.expire(displayTicket)) return
+                if (!ownsBilingualDisplay(token, pauseEpoch, sequence, text, id, expectNativeDual)) return
+                showBilingualTimeout(expectNativeDual)
+            }
+        }
+        bilingualDeadlineTask = deadlineTask
+        main.postDelayed(deadlineTask, BILINGUAL_DISPLAY_DEADLINE_MS)
+        val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
+            if (!ownsBilingualDisplay(token, pauseEpoch, sequence, text, id, expectNativeDual)) return@submitBilingual
+            if (!bilingualDisplayGate.complete(displayTicket)) {
+                if (bilingualDisplayGate.expire(displayTicket)) {
+                    if (bilingualDeadlineTask === deadlineTask) {
+                        main.removeCallbacks(deadlineTask)
+                        bilingualDeadlineTask = null
+                    }
+                    showBilingualTimeout(expectNativeDual)
+                }
+                return@submitBilingual
+            }
+            if (bilingualDeadlineTask === deadlineTask) {
+                main.removeCallbacks(deadlineTask)
+                bilingualDeadlineTask = null
+            }
+            sourceLine = text
+            val translated = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }
+            if (expectNativeDual) {
+                targetLine = translated.orEmpty()
+                if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
+                status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
+            } else {
+                targetLine = translated ?: "(내장 통역 실패)"
+                status = listening()
+            }
+            render(); changed()
+        }
+        if (!accepted) {
+            bilingualDisplayGate.cancel(displayTicket)
+            if (bilingualDeadlineTask === deadlineTask) {
+                main.removeCallbacks(deadlineTask)
+                bilingualDeadlineTask = null
+            }
+            if (!expectNativeDual) targetLine = "(내장 통역 실패)"
+            status = if (expectNativeDual) "내장 한영 번역 대기 실패 · 원문 표시" else listening()
+            if (!expectNativeDual) render()
+            changed()
+        }
+    }
+
     /** Keep one final while loading. Do not replace a newer live hypothesis with an old translation. */
     private fun submitNativeDual(token: Int, sequence: Long, text: String) {
         if (!nativeDual || !ownsConversationFinal(token, sequence, text)) return
@@ -1168,15 +1238,7 @@ internal class LiveTranslator(
             return
         }
         nativePendingFinal = null
-        val accepted = mediaTranslation.submitBilingual(id, isKorean(text), text) { result ->
-            if (!nativeDual || conversationTranslationId != id ||
-                !ownsConversationFinal(token, sequence, text)) return@submitBilingual
-            targetLine = result.getOrNull()?.takeIf { it.isNotBlank() }?.let { clip(it, TARGET_LIMIT) }.orEmpty()
-            if (targetLine.isNotBlank() && diagnosticFirstTranslationMs < 0) diagnosticFirstTranslationMs = diagnosticElapsed()
-            status = if (targetLine.isBlank()) "내장 한영 번역 실패 · 원문 표시" else listening()
-            render(); changed()
-        }
-        if (!accepted) { status = "내장 한영 번역 대기 실패 · 원문 표시"; changed() }
+        submitBuiltInBilingual(token, sequence, text, id, expectNativeDual = true)
     }
 
     companion object {
@@ -1185,6 +1247,7 @@ internal class LiveTranslator(
         private const val MAX_FAILURES = 5
         private const val SOURCE_LIMIT = 80
         private const val TARGET_LIMIT = 120
+        internal const val BILINGUAL_DISPLAY_DEADLINE_MS = 15_000L
         fun clip(text: String, limit: Int): String { val value = text.trim(); return if (value.length <= limit) value else "…" + value.takeLast(limit - 1) }
         /** True when the text has no Hangul or Latin letters but does have CJK ideographs or kana. */
         fun misheard(text: String) = text.none { it in '가'..'힣' || it in 'a'..'z' || it in 'A'..'Z' } &&
@@ -1203,6 +1266,42 @@ internal fun conversationFinalOwnsDisplay(active: Boolean, generation: Int, toke
                                           latestFinal: Long, sequence: Long, sourceFinal: Boolean,
                                           sourceLine: String, text: String): Boolean =
     active && generation == token && latestFinal == sequence && sourceFinal && sourceLine == text
+
+/** Bounds built-in bilingual display waiting to 15 s across normal and nativeDual paths. */
+internal class BilingualDisplayDeadlineGate(
+    private val nowUptimeMs: () -> Long = { SystemClock.uptimeMillis() }
+) {
+    private var ticket = 0L
+    private var expiredTicket = 0L
+    private var deadlineAtMs = 0L
+
+    fun arm(timeoutMs: Long = LiveTranslator.BILINGUAL_DISPLAY_DEADLINE_MS): Long {
+        ticket++
+        expiredTicket = 0L
+        deadlineAtMs = nowUptimeMs() + timeoutMs
+        return ticket
+    }
+
+    fun expire(armedTicket: Long): Boolean {
+        if (armedTicket <= 0L || armedTicket != ticket || expiredTicket == armedTicket) return false
+        expiredTicket = armedTicket
+        return true
+    }
+
+    fun complete(armedTicket: Long): Boolean {
+        if (armedTicket <= 0L || armedTicket != ticket || expiredTicket == armedTicket) return false
+        if (nowUptimeMs() >= deadlineAtMs) return false
+        ticket++
+        return true
+    }
+
+    fun cancel(armedTicket: Long? = null) {
+        if (armedTicket != null && armedTicket != ticket) return
+        ticket++
+        expiredTicket = 0L
+        deadlineAtMs = 0L
+    }
+}
 
 /** Actual decoder PCM shape owns the lane count; no inferred wearer identity.
  * Separate filter histories reuse the recording engine's resampler. A shape

@@ -363,4 +363,36 @@ class NativeDualCaptionPolicyTest {
             secondary.check(22_000L, AsrWorkTiming(queuedSamples = 320, peakQueuedSamples = 320, processedSamples = 0L, workNanos = 0L, initialized = true))
         )
     }
+
+    @Test fun bilingualDisplayDeadlineGateBlocksLateResultAfterExpiryAndPause() {
+        var nowMs = 1_000L
+        val gate = BilingualDisplayDeadlineGate { nowMs }
+        val first = gate.arm(15_000L)
+        nowMs = 15_999L
+        assertTrue(gate.complete(first))
+        assertFalse(gate.expire(first))
+        assertFalse(gate.complete(first))
+
+        // At or past 15,000 ms, complete() must fail even before the deadline Runnable runs.
+        nowMs = 20_000L
+        val callbackAtDeadline = gate.arm(15_000L)
+        nowMs = 35_000L
+        assertFalse(gate.complete(callbackAtDeadline))
+        assertTrue(gate.expire(callbackAtDeadline))
+        assertFalse(gate.expire(callbackAtDeadline))
+        assertFalse(gate.complete(callbackAtDeadline))
+
+        val superseded = gate.arm(15_000L)
+        val newer = gate.arm(15_000L)
+        gate.cancel(superseded)
+        assertFalse(gate.expire(superseded))
+        assertFalse(gate.complete(superseded))
+        assertTrue(gate.complete(newer))
+
+        val beforePause = gate.arm(15_000L)
+        gate.cancel()
+        assertFalse(gate.expire(beforePause))
+        assertFalse(gate.complete(beforePause))
+        assertEquals(15_000L, LiveTranslator.BILINGUAL_DISPLAY_DEADLINE_MS)
+    }
 }
