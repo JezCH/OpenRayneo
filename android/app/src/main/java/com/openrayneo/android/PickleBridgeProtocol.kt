@@ -88,7 +88,7 @@ internal object PickleBridgeProtocol {
     // Keep only the exact reference and a fixed server-reported status, never its body.
     enum class ReportedStatus(val wire: String, val label: String, val code: Char) {
         PENDING("pending", "대기", 'p'), RUNNING("running", "진행 중", 'r'),
-        DONE("done", "완료 보고 · 효과 미검증", 'd'), FAILED("failed", "실패 보고", 'f'),
+        DONE("done", "완료 보고 · 효과 미검증", 'd'), FAILED("failed", "실패 또는 사용자 확인 필요 보고", 'f'),
         NEEDS_CONFIRMATION("needs_confirmation", "사용자 확인 필요", 'c'),
         UNKNOWN("unknown", "상태 미확인", 'u'), NOT_FOUND("not_found", "조회에서 미발견", 'n')
     }
