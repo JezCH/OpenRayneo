@@ -4418,8 +4418,10 @@ internal class BridgeService : Service() {
             // The running capture continues under the newest wake generation only.
             if (!wakeOwnership.capture(wake, now)) { nativeWakeStatus = "안경 호출 세대가 바뀌어 이어가지 않음"; notifyUI(); return }
             // Stop speech only when the next capture actually owns the wake.
+            // Stop speech and the previous decoder generation before opening the next round
+            // so PCM already published by the old decoder cannot land after the new boundary.
             if (speechOutput.speaking) speechOutput.stop()
-            conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.stop(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
+            voiceAudio.stop(); conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
         } else {
             try { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
             catch (error: Exception) { refuseWake(wake, "start-failed"); conversations.report(error.message ?: "기본 응답 수신 실패") }
