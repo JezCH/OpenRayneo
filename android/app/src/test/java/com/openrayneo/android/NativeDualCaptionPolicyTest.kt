@@ -363,4 +363,29 @@ class NativeDualCaptionPolicyTest {
             secondary.check(22_000L, AsrWorkTiming(queuedSamples = 320, peakQueuedSamples = 320, processedSamples = 0L, workNanos = 0L, initialized = true))
         )
     }
+
+    @Test fun bilingualDisplayDeadlineGateBlocksLateResultAfterExpiryAndPause() {
+        val gate = BilingualDisplayDeadlineGate()
+        val first = gate.arm()
+        assertTrue(gate.complete(first))
+        assertFalse(gate.expire(first))
+        assertFalse(gate.complete(first))
+
+        val timedOut = gate.arm()
+        assertTrue(gate.expire(timedOut))
+        assertFalse(gate.expire(timedOut))
+        assertFalse(gate.complete(timedOut))
+
+        val superseded = gate.arm()
+        val newer = gate.arm()
+        assertFalse(gate.expire(superseded))
+        assertFalse(gate.complete(superseded))
+        assertTrue(gate.complete(newer))
+
+        val beforePause = gate.arm()
+        gate.cancel()
+        assertFalse(gate.expire(beforePause))
+        assertFalse(gate.complete(beforePause))
+        assertEquals(15_000L, LiveTranslator.BILINGUAL_DISPLAY_DEADLINE_MS)
+    }
 }
