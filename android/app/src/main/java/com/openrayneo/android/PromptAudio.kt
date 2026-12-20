@@ -110,13 +110,13 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     private var roundActions = 0
     private var roundFrames = 0L
     // Ingress-monitor owned. Count accepted duration even before codec input.
-    private var admittedLifeLogFrames = 0L
+    private var admittedFrames = 0L
 
     @Synchronized fun start(channels: Int = 2, lifeLog: Boolean = false) {
         val current = ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
-        lifeLogMode = lifeLog; lifeLogRoundOpen = false; roundActions = 0; admittedLifeLogFrames = 0L
+        lifeLogMode = lifeLog; lifeLogRoundOpen = false; roundActions = 0; admittedFrames = 0L
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
         worker.post {
             release()
@@ -219,7 +219,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         if (!reservation.reserve(duration)) {
             signalLoss(current, "오디오 디코더 대기 한도 초과 · 음성 누락"); return
         }
-        if (lifeLogMode) admittedLifeLogFrames += duration * 48_000L / 1_000_000L
+        admittedFrames += duration * 48_000L / 1_000_000L
         val copy = packet.copyOf()
         val submitted = worker.postAtTime({
             try {
@@ -330,21 +330,21 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         return false
     }
 
-    @Synchronized fun stop() {
+    @Synchronized fun stop(reportDiscarded: Boolean = false) {
         // A hard stop may discard admitted packets or buffered codec output.
         // Do not equate an empty task queue with complete PCM delivery.
-        val incomplete = lifeLogMode && state.active && state.error == null &&
-            admittedLifeLogFrames != state.samples
+        val incomplete = (lifeLogMode || reportDiscarded) && state.active && state.error == null &&
+            admittedFrames != state.samples
         ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
-        lifeLogMode = false; lifeLogRoundOpen = false; roundActions = 0; admittedLifeLogFrames = 0L
+        lifeLogMode = false; lifeLogRoundOpen = false; roundActions = 0; admittedFrames = 0L
         state = State()
         opticalLease = OpticalLease(0L,0L)
         worker.post { release(); releaseSpectrum() }
-        if (incomplete) onLoss?.invoke("종일 기록 종료 시 미처리 음성 있음 · 확보된 원본만 저장")
+        if (incomplete) onLoss?.invoke("녹음 종료 시 미처리 음성 있음 · 확보된 원본만 저장")
     }
-    fun close() { stop(); thread.quitSafely() }
+    fun close(reportDiscarded: Boolean = false) { stop(reportDiscarded); thread.quitSafely() }
     // Never silently compress a lost audio interval into later PCM. Halt
     // this generation and expose the loss before its consumer finalizes.
     @Synchronized private fun signalLoss(current: Int, message: String, dropped: Boolean = true) {
