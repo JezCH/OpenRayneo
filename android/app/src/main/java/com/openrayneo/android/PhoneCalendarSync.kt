@@ -206,7 +206,7 @@ internal class PhoneCalendarSync(private val context: Context) {
          * occurrence ends, so expiry also needs a trustworthy duration bound
          * (Events.DURATION and/or a valid DTEND-DTSTART range). A present but
          * unparseable or negative duration, a missing bound, an RDATE, or a
-         * malformed or conflicting RRULE (duplicate keys, COUNT together with
+         * malformed or conflicting RRULE (empty or duplicate keys, COUNT together with
          * UNTIL, strict date violations such as Feb 30) all return false,
          * keeping the conservative fallback (#726 P3, PR #743 P2 correction).
          * The latest plausible UNTIL reading (UTC, floating, or date-only),
@@ -226,6 +226,7 @@ internal class PhoneCalendarSync(private val context: Context) {
                 val eq = part.indexOf('=')
                 if (eq <= 0 || eq == part.length - 1) return false
                 val key = part.substring(0, eq).trim().uppercase(Locale.ROOT)
+                if (key.isEmpty()) return false
                 if (!keys.add(key)) return false
                 when (key) {
                     "UNTIL" -> until = part.substring(eq + 1).trim()
