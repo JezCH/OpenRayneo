@@ -14,8 +14,10 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.concurrent.atomic.AtomicLong
 
 /** Explicitly selected system calendars; phone data never leaves the local glasses link. */
@@ -122,7 +124,8 @@ internal class PhoneCalendarSync(private val context: Context) {
         val low = start - 86_400_000L
         val high = end + 86_400_000L
         // A recurring master may start before the query window and have no DTEND.
-        // Its presence makes an empty Instances result ambiguous, not proof of deletion.
+        // Its presence makes an empty Instances result ambiguous, not proof of deletion,
+        // unless its RRULE UNTIL is provably before the widened window (#726 P3).
         val rawWhere = "$where AND ${CalendarContract.Events.DELETED} = 0 AND " +
             "((${CalendarContract.Events.DTEND} > 0 AND ${CalendarContract.Events.DTSTART} < ? AND ${CalendarContract.Events.DTEND} > ?) OR " +
             "((${CalendarContract.Events.DTEND} IS NULL OR ${CalendarContract.Events.DTEND} = 0) AND ${CalendarContract.Events.DTSTART} >= ? AND ${CalendarContract.Events.DTSTART} < ?) OR " +
@@ -135,9 +138,15 @@ internal class PhoneCalendarSync(private val context: Context) {
             "휴대폰 일정 보완 조회 실패 · 기존 안경 일정 유지"
         }
         return fallback.use {
-            val hadRows = it.count > 0
+            var ambiguous = false
             val items = buildList {
                 while (it.moveToNext()) {
+                    // Any returned row keeps the fallback ambiguous (existing schedules
+                    // preserved) except a non-canceled recurring master whose UNTIL is
+                    // provably before the widened window: it cannot produce an instance
+                    // here, so it must not block deletion propagation forever (#726 P3).
+                    if (it.getInt(6) != CalendarContract.Events.STATUS_CANCELED &&
+                        !recurringMasterExpiredBefore(it.getString(7), it.getString(8), low)) ambiguous = true
                     if (it.getInt(6) == CalendarContract.Events.STATUS_CANCELED || it.isNull(2) ||
                         !it.getString(7).isNullOrBlank() || !it.getString(8).isNullOrBlank() ||
                         !it.isNull(9) || !it.getString(10).isNullOrBlank() ||
@@ -148,7 +157,7 @@ internal class PhoneCalendarSync(private val context: Context) {
                         it.getLong(2), it.getInt(4) != 0)?.let(::add)
                 }
             }
-            OccurrenceSnapshot(ordered(items), fallback = hadRows)
+            OccurrenceSnapshot(ordered(items), fallback = ambiguous)
         }
     }
     private fun ledger(device: String): List<Owned> =
@@ -186,6 +195,37 @@ internal class PhoneCalendarSync(private val context: Context) {
                 val hashes = claims[id] ?: return@mapNotNull null
                 id.takeIf { signature(row) in hashes }
             }.toSet()
+        /**
+         * True only when an RRULE UNTIL is provably before the widened window:
+         * no RDATE (explicit extra dates could still fall in the window), a
+         * parseable UNTIL, and the UNTIL instant - read as latest-plausible
+         * across UTC, floating and date-only forms plus a two-day margin -
+         * still before [lowMs]. Anything unparseable returns false, keeping
+         * the conservative fallback (#726 P3).
+         */
+        fun recurringMasterExpiredBefore(rrule: String?, rdate: String?, lowMs: Long): Boolean {
+            if (rrule.isNullOrBlank() || !rdate.isNullOrBlank()) return false
+            val until = rrule.split(';').firstOrNull { it.startsWith("UNTIL=", ignoreCase = true) }
+                ?.substring(6)?.trim().orEmpty()
+            if (until.isEmpty()) return false
+            val latestPlausible = try {
+                when {
+                    until.endsWith("Z") -> LocalDateTime.parse(until.dropLast(1),
+                        DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"))
+                        .toInstant(ZoneOffset.UTC).toEpochMilli()
+                    until.contains('T') -> LocalDateTime.parse(until,
+                        DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss"))
+                        .toInstant(ZoneOffset.UTC).toEpochMilli()
+                    else -> LocalDate.parse(until, DateTimeFormatter.BASIC_ISO_DATE)
+                        .atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+                }
+            } catch (_: Exception) { return false }
+            // A UTC UNTIL is exact; floating and date-only forms can denote
+            // local times up to a day later than their UTC reading. Two days
+            // covers every zone offset, so expiry is recognized only when the
+            // master ended well before the window in any interpretation.
+            return latestPlausible + 2 * 86_400_000L < lowMs
+        }
     }
     private fun owns(entry: Owned, row: JSONObject): Boolean =
         row.optLong("eventID", -1) == entry.id && signature(row) in entry.signatures

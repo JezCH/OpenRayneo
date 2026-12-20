@@ -1177,6 +1177,23 @@ class StandaloneDeviceProtocolTest {
         assertTrue(PhoneCalendarSync.matchingManagedIds(claims, emptyList()).isEmpty())
         assertTrue(PhoneCalendarSync.matchingManagedIds(claims, listOf(org.json.JSONObject().put("eventID", 8L).put("createTime", 1796600000000L))).isEmpty())
     }
+    @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
+        // The widened fallback window starts one day before the seven-day window.
+        val low = java.time.LocalDate.of(2026, 12, 19).atStartOfDay(java.time.ZoneOffset.UTC)
+            .toInstant().toEpochMilli()
+        // UNTIL long before the window is expired in every UNTIL form.
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", null, low))
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000", "", low))
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY;COUNT=10;UNTIL=20260101", null, low))
+        // UNTIL inside the two-day safety margin, or in the window, stays ambiguous.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261218T000000Z", null, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20261225T000000Z", null, low))
+        // Open-ended, RDATE-bearing and unparseable rules never prove expiry.
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY", null, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z", "20261225T090000Z", low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=not-a-date", null, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore(null, null, low))
+    }
     @Test fun stockScheduleSuggestionMatchesOneTypedUidAndDoesNotTreatOtherActionsAsApproval() {
         val uid = "0123456789abcdef0123456789abcdef"
         val policy = NativeScheduleSuggestion
