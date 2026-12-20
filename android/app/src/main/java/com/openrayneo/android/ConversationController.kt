@@ -33,7 +33,7 @@ internal class ConversationController(private val context: Context, private val 
     private val gate = VoiceGate()
     @Volatile private var gating = false
     /** Glasses speech flags (one per 20 ms frame) for always-on audio; ignored unless gating is on. */
-    fun voiceActivity(frames: List<Boolean>) {
+    fun voiceActivity(frames: List<Boolean?>) {
         if (gating && state.running && !closing && !replaying) {
             val token = generation
             // The batch's flags arrive before its decoder emits PCM. Order them
@@ -1418,42 +1418,59 @@ internal class SelfVoiceGate(private val marginDb: Double,
  * decoder emits its PCM, which gives the lead-in for free. Without flags, audio passes unchanged.
  */
 internal class VoiceGate {
-    private val flags = java.util.concurrent.ConcurrentLinkedDeque<Boolean>()
+    private enum class Flag { SPEECH, SILENCE, UNKNOWN }
+    private val flags = java.util.ArrayDeque<Flag>()
     // Writer-thread state.
     private var position = 0
     private var open = true
     private var hold = 0
+    private var bypassRound = false
     @Volatile private var total = 0L
     @Volatile private var passed = 0L
-    fun offer(frames: List<Boolean>) {
-        flags.addAll(frames)
-        // Dropped decoder packets would leave flags behind their audio; resync instead of drifting.
-        while (flags.size > MAX_PENDING) flags.pollFirst()
+    fun offer(frames: List<Boolean?>) {
+        if (bypassRound) return
+        // Evicting the oldest flags shifts all remaining masks onto earlier PCM.
+        // On overflow, preserve speech by passing this round's audio unfiltered.
+        if (frames.size > MAX_PENDING - flags.size) {
+            flags.clear(); bypassRound = true; open = true; hold = 0
+            return
+        }
+        frames.forEach { flags.addLast(when (it) {
+            true -> Flag.SPEECH
+            false -> Flag.SILENCE
+            null -> Flag.UNKNOWN
+        }) }
     }
-    fun reset() { flags.clear(); position = 0; open = true; hold = 0; total = 0; passed = 0 }
+    fun reset() { clearFlags(); total = 0; passed = 0 }
     /** Writer-thread round boundary. Retain session statistics, not the old
      * frame position or speech hangover. */
-    fun clearFlags() { flags.clear(); position = 0; open = true; hold = 0 }
-    fun summary() = if (total == 0L) "" else "안경 음성 감지: 전체의 ${passed * 100 / total}%를 인식에 사용"
+    fun clearFlags() { flags.clear(); position = 0; open = true; hold = 0; bypassRound = false }
+    fun summary() = if (bypassRound) "안경 음성 감지 동기화 불확실 · 현재 라운드 필터링 중지"
+        else if (total == 0L) "" else "안경 음성 감지: 확인된 프레임의 ${passed * 100 / total}%를 인식에 사용"
     /** Writer thread. Returns a copy with non-speech frames zeroed. */
     fun apply(pcm: ConversationPCM): ConversationPCM {
-        if (total == 0L && flags.isEmpty()) return pcm
-        val out = pcm.channels.map { it.copyOf() }
+        if (bypassRound) return pcm
+        var out: List<FloatArray>? = null
         for (index in 0 until pcm.frames) {
             if (position == 0) {
                 val next = flags.pollFirst()
-                if (next == null) open = true
-                else {
+                if (next == null || next == Flag.UNKNOWN) {
+                    open = true
+                    if (hold > 0) hold--
+                } else {
                     total++
-                    if (next || flags.asSequence().take(LEAD).any { it }) hold = HANG
+                    if (next == Flag.SPEECH || flags.asSequence().take(LEAD).any { it == Flag.SPEECH }) hold = HANG
                     open = hold > 0; if (hold > 0) hold--
                     if (open) passed++
                 }
             }
-            if (!open) out.forEach { it[index] = 0f }
+            if (!open) {
+                val muted = out ?: pcm.channels.map { it.copyOf() }.also { out = it }
+                muted.forEach { it[index] = 0f }
+            }
             position = (position + 1) % FRAME
         }
-        return ConversationPCM(out)
+        return out?.let { ConversationPCM(it) } ?: pcm
     }
     private companion object {
         const val FRAME = 320       // 20 ms at 16 kHz
