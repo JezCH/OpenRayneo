@@ -1192,6 +1192,53 @@ class StandaloneDeviceProtocolTest {
             .put("createTime", 1796600000000L).put("title", "회의")
             .put("startTime", 1796601600L).put("endTime", 1796605200L))).isEmpty())
     }
+    @Test fun calendarSyncKeepsIncompleteRowsForeignAndReadBackFailClosed() {
+        fun complete(id: Long, title: String = "회의") = org.json.JSONObject()
+            .put("eventID", id).put("createTime", 1796600000000L).put("title", title)
+            .put("startTime", 1796601600L).put("endTime", 1796605200L)
+        fun withoutId(row: org.json.JSONObject) = row.apply { remove("eventID") }
+        fun copy(row: org.json.JSONObject) = org.json.JSONObject(row.toString())
+        val owned = complete(7L)
+        val foreignComplete = complete(8L)
+        val missingId = withoutId(complete(9L))
+        val badId = complete(10L).put("eventID", "not-an-id")
+        val incompleteClaimed = org.json.JSONObject().put("eventID", 11L).put("createTime", 1796600000000L)
+        val actual = listOf(owned, foreignComplete, missingId, badId, incompleteClaimed)
+        // Foreign/used split must not throw on rows without a parseable
+        // eventID: they stay foreign/preserved, the owned row stays out,
+        // and every parseable ID is reserved against collision.
+        val (foreign, used) = PhoneCalendarSync.foreignAndUsedIds(actual, setOf(7L))
+        assertEquals(4, foreign.size)
+        assertTrue(missingId in foreign)
+        assertTrue(badId in foreign)
+        assertTrue(incompleteClaimed in foreign)
+        assertFalse(owned in foreign)
+        assertEquals(setOf(7L, 8L, 11L), used)
+        // Complete rows: exact read-back confirms; a changed owned row
+        // (signature) or foreign row (fields) does not, and an observed
+        // row that lost its eventID neither throws nor confirms.
+        val outgoing = listOf(complete(7L), complete(8L))
+        assertTrue(PhoneCalendarSync.readBackConfirmed(outgoing, outgoing.map { copy(it) }, setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(outgoing,
+            listOf(complete(7L, "수정됨"), copy(complete(8L))), setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(outgoing,
+            listOf(copy(complete(7L)), withoutId(complete(8L))), setOf(7L)))
+        // Incomplete claimed-ID row: exact preservation confirms, but both
+        // sides fingerprint-null (null == null) must not confirm a change.
+        val incompleteOutgoing = listOf(complete(7L), incompleteClaimed)
+        assertTrue(PhoneCalendarSync.readBackConfirmed(incompleteOutgoing,
+            listOf(copy(complete(7L)), copy(incompleteClaimed)), setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(incompleteOutgoing,
+            listOf(copy(complete(7L)), copy(incompleteClaimed).put("startTime", 1796601600L)), setOf(7L)))
+        // Missing eventID likewise: only exact preservation confirms.
+        val noIdOutgoing = listOf(complete(7L), missingId)
+        assertTrue(PhoneCalendarSync.readBackConfirmed(noIdOutgoing,
+            listOf(copy(complete(7L)), copy(missingId)), setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(noIdOutgoing,
+            listOf(copy(complete(7L)), copy(missingId).put("title", "변경")), setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(noIdOutgoing,
+            listOf(copy(complete(7L))), setOf(7L)))
+    }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.
         val low = java.time.LocalDate.of(2026, 12, 19).atStartOfDay(java.time.ZoneOffset.UTC)
