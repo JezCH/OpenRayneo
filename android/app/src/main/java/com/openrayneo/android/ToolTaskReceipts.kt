@@ -226,11 +226,33 @@ internal class ToolTaskReceipts(
         receipt.executor == EXECUTOR &&
             receipt.contextId in setOf("agent:" + RemoteMcpWorkspace.TASK, "model:" + RemoteMcpWorkspace.TASK)
 
+    // Only a retained submit identity or a completed exact-task observation can
+    // authorize the next explicitly reviewed read. A miss cannot establish identity.
+    private fun trackingReference(receipt: TaskReceiptBook.Receipt): PickleBridgeProtocol.TaskReference? {
+        if (!isRemoteReceipt(receipt) ||
+            receipt.execution !in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)) return null
+        PickleBridgeProtocol.parseReference(receipt.resultRef)?.let { return it }
+        if (receipt.execution != TaskReceiptBook.Execution.COMPLETED) return null
+        return PickleBridgeProtocol.parseObservation(receipt.resultRef)
+            ?.takeUnless { it.status == PickleBridgeProtocol.ReportedStatus.NOT_FOUND }?.reference
+    }
+
     fun canObservePickle(proposal: JSONObject): Boolean {
         if (!pickleTrackingReady()) return false
         val reference = PickleBridgeProtocol.savedStatusReference(proposal) ?: return false
-        return book.receipts().any { isRemoteReceipt(it) && it.resultRef == reference.encoded &&
-            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN) }
+        return book.receipts().any { trackingReference(it) == reference }
+    }
+
+    fun bindPickleRecovery(id: String, proposal: JSONObject, result: JSONObject?): Boolean {
+        if (!pickleTrackingReady() || PickleBridgeProtocol.recoveryStatusReference(proposal) == null) return false
+        val current = book.receipt(id) ?: return false
+        if (!isRemoteReceipt(current) || current.execution != TaskReceiptBook.Execution.RUNNING ||
+            current.approval == null ||
+            current.fingerprint != TaskReceiptBook.fingerprint(RemoteMcpWorkspace.TASK, canonical(proposal))) return false
+        val observation = PickleBridgeProtocol.observedStatus(proposal, result) ?: return false
+        // Return a validated miss normally, but never create a tracking identity from it.
+        if (observation.status == PickleBridgeProtocol.ReportedStatus.NOT_FOUND) return current.resultRef == null
+        return book.bindResultRef(id, observation.encoded)
     }
 
     private fun runningPickleObservation(id: String, proposal: JSONObject): TaskReceiptBook.Receipt? {
@@ -295,14 +317,18 @@ internal class ToolTaskReceipts(
     private fun trackedPickleTasks(snapshot: List<TaskReceiptBook.Receipt>, endpoint: String?): List<TrackedPickle> {
         val rows = snapshot.filter(::isRemoteReceipt)
         val observations = latestPickleObservations(rows)
-        return rows.asSequence().filter {
-            it.execution in setOf(TaskReceiptBook.Execution.COMPLETED, TaskReceiptBook.Execution.OUTCOME_UNKNOWN)
-        }.sortedByDescending { it.createdAt }.mapNotNull { receipt ->
-            val reference = PickleBridgeProtocol.parseReference(receipt.resultRef) ?: return@mapNotNull null
+        // Prefer the original submit date when it survives. If it does not, the
+        // earliest retained matching observation is only a local tracking date.
+        val identities = rows.mapNotNull { receipt ->
+            val reference = trackingReference(receipt) ?: return@mapNotNull null
             if (endpoint != null && !reference.matchesEndpoint(endpoint)) return@mapNotNull null
+            Triple(reference, receipt.createdAt, PickleBridgeProtocol.parseReference(receipt.resultRef) != null)
+        }.sortedWith(compareByDescending<Triple<PickleBridgeProtocol.TaskReference, Long, Boolean>> { it.third }
+            .thenBy { it.second }).distinctBy { it.first.encoded }
+        return identities.sortedByDescending { it.second }.map { (reference, createdAt, _) ->
             val observed = observations[reference.encoded]
-            TrackedPickle(reference, receipt.createdAt, observed?.observation?.status, observed?.at, observed?.settled == false)
-        }.distinctBy { it.reference.encoded }.toList()
+            TrackedPickle(reference, createdAt, observed?.observation?.status, observed?.at, observed?.settled == false)
+        }
     }
 
     // Explicit work-status reads include retained submissions across disconnected endpoints.
