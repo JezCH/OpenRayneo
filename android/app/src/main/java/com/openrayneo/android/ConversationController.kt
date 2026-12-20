@@ -33,9 +33,20 @@ internal class ConversationController(private val context: Context, private val 
     private val gate = VoiceGate()
     @Volatile private var gating = false
     /** Glasses speech flags (one per 20 ms frame) for always-on audio; ignored unless gating is on. */
-    fun voiceActivity(frames: List<Boolean>) { if (gating && state.running && !closing && !replaying) gate.offer(frames) }
-    /** Main thread, when an always-on round starts or ends: queued audio is discarded there, so drop its flags too. */
-    fun voiceRoundBoundary() = gate.clearFlags()
+    fun voiceActivity(frames: List<Boolean>) {
+        if (gating && state.running && !closing && !replaying) {
+            val token = generation
+            // The batch's flags arrive before its decoder emits PCM. Order them
+            // with accepted PCM on the writer, not ahead of earlier round work.
+            writer.post { if (token == generation) gate.offer(frames) }
+        }
+    }
+    /** Main calls this after stopping the decoder. Its already delivered PCM
+     * still owns the previous round's flags until the writer reaches this barrier. */
+    fun voiceRoundBoundary() {
+        val token = generation
+        writer.post { if (token == generation) gate.clearFlags() }
+    }
     private val power = context.getSystemService(android.os.PowerManager::class.java)
     private val battery = context.getSystemService(android.os.BatteryManager::class.java)
     private var resourcePauseReason: String? = null
@@ -1420,8 +1431,9 @@ internal class VoiceGate {
         while (flags.size > MAX_PENDING) flags.pollFirst()
     }
     fun reset() { flags.clear(); position = 0; open = true; hold = 0; total = 0; passed = 0 }
-    /** Thread safe; keeps statistics. */
-    fun clearFlags() = flags.clear()
+    /** Writer-thread round boundary. Retain session statistics, not the old
+     * frame position or speech hangover. */
+    fun clearFlags() { flags.clear(); position = 0; open = true; hold = 0 }
     fun summary() = if (total == 0L) "" else "안경 음성 감지: 전체의 ${passed * 100 / total}%를 인식에 사용"
     /** Writer thread. Returns a copy with non-speech frames zeroed. */
     fun apply(pcm: ConversationPCM): ConversationPCM {
