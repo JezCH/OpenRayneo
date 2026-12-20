@@ -1219,6 +1219,13 @@ class StandaloneDeviceProtocolTest {
         // duplicate-UNTIL or COUNT+UNTIL detection.
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z; UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=DAILY; COUNT=10;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        // PR #743 re-review P3 residue: a part whose key is only whitespace
+        // trims to an empty key, so the rule is malformed and stays ambiguous
+        // even when its UNTIL alone would be long expired. A merely spaced
+        // real key still parses after trimming.
+        assertTrue(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY; UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY; =x;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
+        assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;\t=x;UNTIL=20260101T000000Z", null, "PT1H", 0, 0, low))
         // Malformed or conflicting rules never prove expiry.
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260230T000000Z", null, "PT1H", 0, 0, low))
         assertFalse(PhoneCalendarSync.recurringMasterExpiredBefore("FREQ=WEEKLY;UNTIL=20260101T000000Z;UNTIL=20261225T000000Z", null, "PT1H", 0, 0, low))
