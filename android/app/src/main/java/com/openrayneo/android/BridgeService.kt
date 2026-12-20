@@ -2959,6 +2959,11 @@ internal class BridgeService : Service() {
                 val record = conversations.state
                 if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
+            }, inputLoss = { message ->
+                if (conversations.acceptsLiveInput()) {
+                    conversations.captureInputLoss(message)
+                    conversations.transportError(message)
+                }
             })
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
