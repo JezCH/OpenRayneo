@@ -1455,8 +1455,9 @@ internal class VoiceGate {
     fun offer(frames: List<Boolean?>) {
         if (bypassRound) return
         // Evicting the oldest flags shifts all remaining masks onto earlier PCM.
-        // On overflow, preserve speech by passing this round's audio unfiltered.
-        if (frames.size > MAX_PENDING - flags.size) {
+        // An empty activity batch signals unsupported PCM timing. On either
+        // condition, preserve speech by passing this round unfiltered.
+        if (frames.isEmpty() || frames.size > MAX_PENDING - flags.size) {
             flags.clear(); bypassRound = true; open = true; hold = 0
             return
         }
