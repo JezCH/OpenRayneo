@@ -103,23 +103,27 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     private var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
     private var outputRate = 48_000
     private val info = MediaCodec.BufferInfo()
+    // LifeLog retains one capture generation across ordinary peer rounds.
+    // Admission is synchronized; the codec and decoded count are worker-owned.
+    private var lifeLogMode = false
+    private var lifeLogRoundOpen = false
+    private var roundActions = 0
+    private var roundFrames = 0L
+    // Ingress-monitor owned. Count accepted duration even before codec input.
+    private var admittedLifeLogFrames = 0L
 
-    @Synchronized fun start(channels: Int = 2) {
+    @Synchronized fun start(channels: Int = 2, lifeLog: Boolean = false) {
         val current = ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
+        lifeLogMode = lifeLog; lifeLogRoundOpen = false; roundActions = 0; admittedLifeLogFrames = 0L
         state = State(active = true, channels = channels, startedAt = SystemClock.elapsedRealtime())
         worker.post {
             release()
             releaseSpectrum()
             if (current != generation) return@post
             try {
-                decodeChannels = channels
-                val format = glassesOpusFormat(channels)
-                val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
-                codec = decoder
-                decoder.configure(format, null, null, 0); decoder.start()
-                timestamp = 0; outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
+                if (!lifeLog) openDecoder(channels)
             } catch (error: Exception) {
                 release()
                 signalLoss(current, "디코더 시작 실패: ${error.message}", dropped = false)
@@ -127,8 +131,80 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         }
     }
 
+    private fun openDecoder(channels: Int) {
+        decodeChannels = channels
+        val decoder = MediaCodec.createDecoderByType(MediaFormat.MIMETYPE_AUDIO_OPUS)
+        codec = decoder
+        decoder.configure(glassesOpusFormat(channels), null, null, 0); decoder.start()
+        timestamp = 0; roundFrames = 0
+        outputChannels = channels; outputRate = 48_000; outputEncoding = AudioFormat.ENCODING_PCM_16BIT
+    }
+
+    // All three operations are submitted from the existing ingress owner.
+    // Keep the next round's masks and ASR boundary behind the old round's
+    // admitted packets and EOS. A hard stop still retires the entire queue.
+    @Synchronized fun beginLifeLogRound(boundary: () -> Unit) {
+        if (!lifeLogMode || !state.active || state.error != null || lifeLogRoundOpen) return
+        lifeLogRoundOpen = true
+        queueRoundAction { current ->
+            release(); releaseSpectrum()
+            openDecoder(1)
+            roundCallback(current, boundary)
+        }
+    }
+    @Synchronized fun lifeLogActivity(deliver: () -> Unit) {
+        if (!lifeLogMode || !lifeLogRoundOpen || state.error != null) return
+        queueRoundAction { current -> roundCallback(current, deliver) }
+    }
+    @Synchronized fun endLifeLogRound(boundary: () -> Unit) {
+        if (!lifeLogMode || !lifeLogRoundOpen || state.error != null) return
+        lifeLogRoundOpen = false
+        queueRoundAction { current ->
+            val decoder = checkNotNull(codec)
+            val complete = if (timestamp == 0L) true else LifeLogRoundDrain.finish(
+                SystemClock::elapsedRealtime,
+                { current == generation && state.error == null },
+                {
+                    val index = decoder.dequeueInputBuffer(5_000)
+                    if (index >= 0) decoder.queueInputBuffer(index, 0, 0, timestamp, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                    index >= 0
+                },
+                { deadline -> drain(decoder, current, outputWaitUs = 2_000L, deadlineMs = deadline) },
+                { roundFrames == timestamp * 48_000L / 1_000_000L })
+            release(); releaseSpectrum()
+            if (complete) roundCallback(current, boundary)
+        }
+    }
+    /** Called under the ingress monitor; the existing packet budget is shared
+     * by all rounds of this capture. Bound metadata/control tasks separately. */
+    private fun queueRoundAction(action: (Int) -> Unit) {
+        val current = generation
+        if (roundActions >= 256) {
+            signalLoss(current, "종일 기록 라운드 대기 한도 초과 · 음성 누락 가능"); return
+        }
+        roundActions++
+        val submitted = worker.postAtTime({
+            try {
+                if (current == generation && state.error == null) action(current)
+            } catch (error: Exception) {
+                release(); releaseSpectrum()
+                signalLoss(current, "종일 기록 라운드 처리 실패 · 음성 누락 가능: ${error.message}")
+            } finally {
+                synchronized(this) { if (current == generation) roundActions-- }
+            }
+        }, budget, SystemClock.uptimeMillis())
+        if (!submitted) {
+            roundActions--
+            signalLoss(current, "종일 기록 라운드 등록 실패 · 음성 누락 가능")
+        }
+    }
+    @Synchronized private fun roundCallback(current: Int, callback: () -> Unit) {
+        if (current == generation && state.error == null) callback()
+    }
+
     @Synchronized fun accept(packet: ByteArray) {
-        if (!state.active || packet.isEmpty() || state.error != null) return
+        if (!state.active || packet.isEmpty() || state.error != null ||
+            (lifeLogMode && !lifeLogRoundOpen)) return
         val current = generation
         val now = SystemClock.elapsedRealtime()
         state = state.copy(receivedPackets = state.receivedPackets + 1,
@@ -143,6 +219,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         if (!reservation.reserve(duration)) {
             signalLoss(current, "오디오 디코더 대기 한도 초과 · 음성 누락"); return
         }
+        if (lifeLogMode) admittedLifeLogFrames += duration * 48_000L / 1_000_000L
         val copy = packet.copyOf()
         val submitted = worker.postAtTime({
             try {
@@ -181,19 +258,25 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         }
     }
 
-    private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L) {
-        while (current == generation && state.error == null) {
+    private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L,
+                      deadlineMs: Long = Long.MAX_VALUE): Boolean {
+        while (current == generation && state.error == null && SystemClock.elapsedRealtime() < deadlineMs) {
             val index = decoder.dequeueOutputBuffer(info, outputWaitUs)
-            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return
+            if (index == MediaCodec.INFO_TRY_AGAIN_LATER) return false
             if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                 val format = decoder.outputFormat
                 outputChannels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
                 outputRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                 outputEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else AudioFormat.ENCODING_PCM_16BIT
             } else if (index >= 0) {
+                val eos = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
                 try {
                     check(outputChannels in 1..2 && outputRate == 48_000 && outputEncoding == AudioFormat.ENCODING_PCM_16BIT) { "디코딩 출력이 요청한 PCM16 형식과 일치하지 않음" }
-                    if (info.size == 0) continue
+                    if (info.size == 0) {
+                        if (eos) return true
+                        continue
+                    }
+                    check(info.size % (2 * outputChannels) == 0) { "디코딩 PCM 프레임 길이 오류" }
                     val pcm = decoder.getOutputBuffer(index)!!.order(ByteOrder.LITTLE_ENDIAN)
                     pcm.position(info.offset); pcm.limit(info.offset + info.size)
                     val count = info.size / (2 * outputChannels)
@@ -232,6 +315,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                         if (it.error != null) return@publish it
                         val now = SystemClock.elapsedRealtime()
                         consume(left, right)
+                        roundFrames += count
                         it.copy(channels = actualChannels, samples = it.samples + count, left = sqrt(leftPower / count) / 32768,
                             right = sqrt(rightPower / count) / 32768, lastAudio = now,
                             firstPcmAt = if (it.firstPcmAt == 0L) now else it.firstPcmAt,
@@ -240,17 +324,25 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                             error = null)
                     }
                 } finally { decoder.releaseOutputBuffer(index, false) }
+                if (eos) return true
             }
         }
+        return false
     }
 
     @Synchronized fun stop() {
+        // A hard stop may discard admitted packets or buffered codec output.
+        // Do not equate an empty task queue with complete PCM delivery.
+        val incomplete = lifeLogMode && state.active && state.error == null &&
+            admittedLifeLogFrames != state.samples
         ++generation
         worker.removeCallbacksAndMessages(budget)
         budget = DecoderQueueBudget()
+        lifeLogMode = false; lifeLogRoundOpen = false; roundActions = 0; admittedLifeLogFrames = 0L
         state = State()
         opticalLease = OpticalLease(0L,0L)
         worker.post { release(); releaseSpectrum() }
+        if (incomplete) onLoss?.invoke("종일 기록 종료 시 미처리 음성 있음 · 확보된 원본만 저장")
     }
     fun close() { stop(); thread.quitSafely() }
     // Never silently compress a lost audio interval into later PCM. Halt
@@ -270,6 +362,25 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     }
     private fun release() { codec?.let { runCatching { it.stop() }; runCatching { it.release() } }; codec = null }
 
+}
+
+internal object LifeLogRoundDrain {
+    private const val LIMIT_MS = 1_000L
+    fun finish(now: () -> Long, current: () -> Boolean, tryEos: () -> Boolean,
+               drain: (Long) -> Boolean, complete: () -> Boolean): Boolean {
+        val deadline = now() + LIMIT_MS
+        var submitted = false
+        while (current() && now() < deadline) {
+            if (!submitted) submitted = tryEos()
+            if (drain(deadline)) {
+                if (!current()) return false
+                check(submitted && complete()) { "종일 기록 종료 PCM 길이 불일치" }
+                return true
+            }
+        }
+        if (!current()) return false
+        error("종일 기록 디코더 종료 확인 지연 · 음성 누락 가능")
+    }
 }
 
 internal fun glassesOpusFormat(channels: Int): MediaFormat {

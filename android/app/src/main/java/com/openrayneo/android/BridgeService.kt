@@ -2929,7 +2929,11 @@ internal class BridgeService : Service() {
             onLoss = { message -> conversations.captureInputLoss(message) }
         }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
-            voiceAudio.stop(); conversations.voiceRoundBoundary(); voiceAudio.start(1); conversations.nextRound()
+            val receivedAt = System.currentTimeMillis()
+            voiceAudio.beginLifeLogRound {
+                conversations.voiceRoundBoundary()
+                conversations.nextRound(receivedAt = receivedAt)
+            }
         }, { ended ->
             if (ended) {
                 val wakeNow = SystemClock.elapsedRealtime()
@@ -2939,8 +2943,12 @@ internal class BridgeService : Service() {
                 cancelNativeChat()
                 voiceAlwaysOnStart.nativeEnded(conversations.state.activeRecord?.id)
                 conversations.stop()
-            } else { voiceAudio.stop(); conversations.voiceRoundBoundary(); conversations.endRound() }
-        }, { voiceAudio.accept(it) }, { conversations.voiceActivity(it) }, { conversations.transportError(it) }, ::onLog,
+            } else voiceAudio.endLifeLogRound {
+                conversations.voiceRoundBoundary(); conversations.endRound()
+            }
+        }, { if (conversations.acceptsLiveInput()) voiceAudio.accept(it) }, { flags ->
+            if (conversations.acceptsLiveInput()) voiceAudio.lifeLogActivity { conversations.voiceActivity(flags) }
+        }, { conversations.transportError(it) }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
@@ -2951,6 +2959,11 @@ internal class BridgeService : Service() {
                 val record = conversations.state
                 if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
+            }, inputLoss = { message ->
+                if (conversations.acceptsLiveInput()) {
+                    conversations.captureInputLoss(message)
+                    conversations.transportError(message)
+                }
             })
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (mediaCaptionState.busy) stopMediaCaption(translator.status)
@@ -4590,7 +4603,7 @@ internal class BridgeService : Service() {
                     if (!(source == ConversationSource.NATIVE &&
                             (nativeRouteWaiting || nativeVoiceOnRetiredNavigation(voiceTransport.wakeId))))
                         dispatch(GlassesEvent.PauseDisplay)
-                    voiceAudio.start(1); voiceTransport.start(source)
+                    voiceAudio.start(1, lifeLog = source == ConversationSource.ALWAYS_ON); voiceTransport.start(source)
                 }
             }
         } else {
@@ -8804,7 +8817,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
-        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); voiceAudio.close(); supervisor.close()
+        nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); voiceAudio.close(); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
     }

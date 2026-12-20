@@ -46,18 +46,53 @@ internal object StockAssistantExit {
     }
 }
 
-/** Optional A3 masks describe frames, not identities. Unknown is not silence. */
+internal fun lifeLogBatchFrameCount(bytes: ByteArray?, declaredCount: Any?): Int? {
+    if (bytes == null || bytes.size !in 240..31 * 240 || bytes.size % 240 != 0) return null
+    val count = bytes.size / 240
+    if (declaredCount == null) return count
+    val value = when (declaredCount) {
+        is Number -> declaredCount.toDouble()
+        is String -> declaredCount.toDoubleOrNull() ?: return null
+        else -> return null
+    }
+    return count.takeIf { value == it.toDouble() }
+}
+
+internal fun lifeLogUsesBatch(hasFrameCount: Boolean, hasVpuMask: Boolean,
+                              hasVadMask: Boolean, hasMode: Boolean): Boolean =
+    hasFrameCount || hasVpuMask || hasVadMask || hasMode
+
+/** JSONObject numeric coercion must not turn a malformed mask into silence. */
+internal fun lifeLogMaskValue(value: Any?): Long? = when (value) {
+    is Int -> value.toLong()
+    is Long -> value
+    is String -> value.toLongOrNull()
+    else -> null
+}
+
+/** Optional A3 masks describe frames, not identities. Both are required
+ * to establish silence; an incomplete pair is not evidence of silence. */
 internal fun lifeLogFrameActivity(count: Int, vpu: Long?, vad: Long?): List<Boolean?> {
-    val mask = if (vpu == null && vad == null) null else (vpu ?: 0L) or (vad ?: 0L)
+    val mask = if (vpu == null || vad == null) null else vpu or vad
     return List(count) { index -> mask?.let { ((it shr index) and 1L) != 0L } }
 }
+
+internal fun lifeLogLegacyActivity(vpu: Long?, vad: Long?): List<Boolean?> =
+    listOf(if (vpu in 0L..1L && vad in 0L..1L) vpu == 1L || vad == 1L else null)
+
+/** Empty activity is an explicit round bypass, not an empty audio packet.
+ * Preserve valid Opus of other durations without shifting 20ms masks. */
+internal fun lifeLogTimedActivity(bytes: ByteArray, flags: List<Boolean?>, frameBytes: Int): List<Boolean?> =
+    if (flags.indices.all { index ->
+            runCatching { opusPacketDurationUs(bytes, index * frameBytes, frameBytes) == 20_000L }.getOrDefault(false)
+        }) flags else emptyList()
 
 /** Native assistant and LifeLog wire ownership. No account login or official cloud relay. */
 internal class GlassesVoiceTransport(
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
     private val wake: () -> Unit, private val beginRound: () -> Unit,
     private val endRound: (Boolean) -> Unit, private val audio: (ByteArray) -> Unit,
-    /** Per-frame speech flags (vpuMask | vadMask) of an always-on batch, delivered before its audio. */
+    /** Per-20ms speech flags before audio; empty list bypasses filtering for this round. */
     private val activity: (List<Boolean?>) -> Unit,
     private val failure: (String) -> Unit,
     /** App log for assistant control messages we send (live partials excluded). */
@@ -66,6 +101,8 @@ internal class GlassesVoiceTransport(
     /** A real peer exit before local capture is admitted must still close
      * the wake ledger; it must not stop an unrelated always-on recording. */
     private val uncapturedPeerExit: () -> Unit = {},
+    /** A malformed batch of the owned LifeLog task is lost input, not just a control error. */
+    private val inputLoss: (String) -> Unit = failure,
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
@@ -345,16 +382,28 @@ internal class GlassesVoiceTransport(
             163 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null) {
                 val task = body.optString("taskId")
                 if (task.isNotBlank() && task != lifeTask) return
-                val bytes = message.audio ?: return
-                val count = body.optInt("frameCount", bytes.size / 240)
-                if (count !in 1..31 || bytes.size != count * 240) { failure("종일 기록 오디오 프레임 길이 이상으로 이번 라운드를 중지함"); return }
-                val vpu = body.optLong("vpuMask", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
-                val vad = body.optLong("vadMask", Long.MIN_VALUE).takeUnless { it == Long.MIN_VALUE }
-                // Preserve one activity slot per admitted frame, including
-                // absent masks. An invalid explicit mask cannot prove silence.
-                val invalidMask = (!body.isNull("vpuMask") && vpu == null) ||
-                    (!body.isNull("vadMask") && vad == null)
-                activity(if (invalidMask) List<Boolean?>(count) { null } else lifeLogFrameActivity(count, vpu, vad))
+                val bytes = message.audio
+                if (bytes == null || bytes.isEmpty()) {
+                    inputLoss("종일 기록 오디오 배치 누락 또는 프레임 길이 오류")
+                    return
+                }
+                // Stock 1.1.0 z1.h: without any batch keys the whole payload
+                // is one legacy packet, with optional scalar vpu/vad flags.
+                if (!lifeLogUsesBatch(body.has("frameCount"), body.has("vpuMask"),
+                        body.has("vadMask"), body.has("mode"))) {
+                    val flags = lifeLogLegacyActivity(lifeLogMaskValue(body.opt("vpu")), lifeLogMaskValue(body.opt("vad")))
+                    activity(lifeLogTimedActivity(bytes, flags, bytes.size))
+                    audio(bytes)
+                    return
+                }
+                val count = lifeLogBatchFrameCount(bytes, if (body.isNull("frameCount")) null else body.opt("frameCount"))
+                if (count == null) {
+                    inputLoss("종일 기록 오디오 배치 누락 또는 프레임 길이 오류")
+                    return
+                }
+                val flags = lifeLogFrameActivity(count, lifeLogMaskValue(body.opt("vpuMask")),
+                    lifeLogMaskValue(body.opt("vadMask")))
+                activity(lifeLogTimedActivity(bytes, flags, 240))
                 repeat(count) { index -> audio(bytes.copyOfRange(index * 240, (index + 1) * 240)) }
             }
             165 -> if (source == ConversationSource.ALWAYS_ON && lifeTask != null && (body.optString("taskId").isBlank() || body.optString("taskId") == lifeTask)) {
