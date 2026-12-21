@@ -1291,6 +1291,32 @@ class StandaloneDeviceProtocolTest {
         val nestedChanged = complete(7L).put("meta", org.json.JSONObject().put("b", 2).put("a", 3))
         assertTrue(PhoneCalendarSync.sameRowMultiset(listOf(nestedB), listOf(nestedA)))
         assertFalse(PhoneCalendarSync.sameRowMultiset(listOf(nestedChanged), listOf(nestedA)))
+        // Number notation must not matter: a device returning 7.0-style
+        // values where the outgoing row has integers is the same row
+        // (#755 review P3). Value equality, still type-sensitive.
+        val numericDouble = complete(7L).put("startTime", 1796601600.0)
+        assertTrue(PhoneCalendarSync.sameRowMultiset(listOf(numericDouble), listOf(complete(7L))))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(
+            listOf(numericDouble, copy(complete(7L))), listOf(complete(7L), complete(7L))))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(
+            listOf(numericDouble, numericDouble), listOf(complete(7L))))
+        val nestedNumA = complete(7L).put("meta", org.json.JSONObject().put("a", 1))
+        val nestedNumB = complete(7L).put("meta", org.json.JSONObject().put("a", 1.0))
+        val nestedNumChanged = complete(7L).put("meta", org.json.JSONObject().put("a", 2.0))
+        val nestedStringA = complete(7L).put("meta", org.json.JSONObject().put("a", "1"))
+        val nestedBoolA = complete(7L).put("meta", org.json.JSONObject().put("a", true))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(listOf(nestedNumB), listOf(nestedNumA)))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(listOf(nestedNumChanged), listOf(nestedNumA)))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(listOf(nestedStringA), listOf(nestedNumA)))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(listOf(nestedBoolA), listOf(nestedNumA)))
+        // The same value equality applies to incomplete-row exact
+        // preservation in read-back: notation alone does not break it.
+        val incompleteNumeric = copy(incompleteClaimed).put("createTime", 1796600000000.0)
+        assertTrue(PhoneCalendarSync.readBackConfirmed(
+            listOf(incompleteClaimed), listOf(incompleteNumeric), setOf(7L)))
+        assertFalse(PhoneCalendarSync.readBackConfirmed(
+            listOf(incompleteClaimed),
+            listOf(copy(incompleteClaimed).put("createTime", 1796600000001.0)), setOf(7L)))
     }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.

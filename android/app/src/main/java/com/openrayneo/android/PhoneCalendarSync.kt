@@ -11,6 +11,7 @@ import android.os.Looper
 import android.provider.CalendarContract
 import org.json.JSONArray
 import org.json.JSONObject
+import java.math.BigDecimal
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.LocalDate
@@ -298,8 +299,22 @@ internal class PhoneCalendarSync(private val context: Context) {
             }
             a is JSONArray && b is JSONArray ->
                 a.length() == b.length() && (0 until a.length()).all { i -> jsonValueEquals(a.get(i), b.get(i)) }
-            a is Number && b is Number -> a.toString() == b.toString()
+            a is Number && b is Number -> jsonNumberEquals(a, b)
             else -> a == b
+        }
+        // Numbers compare by value, not notation: a device returning 7.0
+        // or 1.7966E12 where the outgoing row has 7 / 1796600000000 is the
+        // same row, and the old toString() comparison missed the unchanged
+        // shortcut (and incomplete-row exact preservation) on every sync
+        // (#755 review P3). BigDecimal.compareTo ignores scale, so value
+        // equality stays an equivalence and greedy multiset matching stays
+        // exact; values BigDecimal cannot parse (NaN/Infinity spellings)
+        // fall back to the old toString() comparison. Type-sensitive
+        // branches above/below are unchanged: "7" != 7, true != 1.
+        private fun jsonNumberEquals(a: Number, b: Number): Boolean = try {
+            BigDecimal(a.toString()).compareTo(BigDecimal(b.toString())) == 0
+        } catch (_: Exception) {
+            a.toString() == b.toString()
         }
         /**
          * True only when the final possible occurrence end is provably before
