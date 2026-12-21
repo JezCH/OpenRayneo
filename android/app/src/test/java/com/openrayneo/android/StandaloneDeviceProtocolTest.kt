@@ -1261,6 +1261,20 @@ class StandaloneDeviceProtocolTest {
             duplicateNoId.map { copy(it) }, setOf(7L)))
         assertFalse(PhoneCalendarSync.readBackConfirmed(duplicateNoId,
             listOf(copy(missingId), copy(missingId).put("title", "변경")), setOf(7L)))
+        // Pre-send unchanged shortcut must also be a multiset: a duplicate
+        // identical row on the device must not collapse into the single
+        // outgoing copy (the old set comparison reported it unchanged and
+        // never sent the list that would remove the duplicate).
+        assertFalse(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(7L)), copy(complete(7L))), listOf(complete(7L))))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(7L)), copy(complete(7L))), listOf(complete(7L), complete(7L))))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(8L)), copy(complete(7L))), listOf(complete(7L), complete(8L))))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(7L))), listOf(complete(7L, "수정됨"))))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(7L))), listOf(complete(7L), complete(8L))))
     }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.

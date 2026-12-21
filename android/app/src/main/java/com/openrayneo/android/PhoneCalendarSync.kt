@@ -262,6 +262,29 @@ internal class PhoneCalendarSync(private val context: Context) {
                 }
             }
         }
+        // Pre-send unchanged shortcut in synchronize(): compare actual and
+        // outgoing rows as a multiset, not a set. The set comparison let a
+        // duplicate identical owned row on the device (e.g. a double-apply
+        // of an uncertain write) collapse away, so sync reported the rows
+        // unchanged and never sent the outgoing list that would remove the
+        // duplicate -- the same duplicate-row family #753 closed in
+        // readBackConfirmed, here in the shortcut that path never reaches.
+        // Row equality stays the existing toString() semantics; only
+        // multiplicity now matters.
+        fun sameRowMultiset(actual: List<JSONObject>, outgoing: List<JSONObject>): Boolean {
+            if (actual.size != outgoing.size) return false
+            val counts = HashMap<String, Int>()
+            for (row in actual) {
+                val key = row.toString()
+                counts[key] = (counts[key] ?: 0) + 1
+            }
+            for (row in outgoing) {
+                val key = row.toString()
+                val remaining = counts[key] ?: return false
+                if (remaining == 1) counts.remove(key) else counts[key] = remaining - 1
+            }
+            return counts.isEmpty()
+        }
         private fun jsonValueEquals(a: Any?, b: Any?): Boolean = when {
             a is JSONObject && b is JSONObject -> {
                 if (a.length() != b.length()) false else {
@@ -438,7 +461,7 @@ internal class PhoneCalendarSync(private val context: Context) {
             "안경 일정 전송 한도 초과 · 동기화할 캘린더를 줄이세요"
         }
         check(stillAllowed())
-        if (actual.map { it.toString() }.toSet() == outgoing.map { it.toString() }.toSet()) {
+        if (sameRowMultiset(actual, outgoing)) {
             save(device, next)
             return JSONObject().put("readBack", true).put("message", "$countMessage · 기존 안경 일정 유지")
         }
