@@ -12,6 +12,7 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -31,6 +32,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -91,6 +93,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
     } else scheduleStart != null && scheduleEnd != null && scheduleEnd.isAfter(scheduleStart)
     // A title requester belongs to the selected workspace, not a disposed sibling tab.
     val editor = remember(page) { BringIntoViewRequester() }
+    val todoHudTarget = remember { BringIntoViewRequester() }
+    val calendarTarget = remember { BringIntoViewRequester() }
+    val scrollScope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val startField = remember { BringIntoViewRequester() }
@@ -211,18 +216,26 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
             }
         }
     }
-    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        OpticalPanel {
-            SectionLabel("안경 콘텐츠 상태")
-            OpticalStateLine(deviceConnectionStatus(model.state).label, when {
-                !connected -> OpticalStatusTone.ACTION
-                state.busy -> OpticalStatusTone.WAITING
-                else -> OpticalStatusTone.READY
-            })
-            Note(if (connected) state.notice else "안경 연결 후 현재 콘텐츠를 확인하세요. 아래 데이터는 현재 기기 값으로 확인되지 않았습니다.")
-            ToolButton(onClick = { model.attempt { model.service().content.refresh() } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text(if (state.busy) "기기 응답 대기 중…" else "안경 콘텐츠 다시 읽기") }
-            if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+    Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        // Device readback is shared context, not the primary task on every page.
+        // Preserve the warning and the actual refresh operation.
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(0.dp)) {
+            Box(Modifier.heightIn(min = OpticalMetrics.touchTarget), contentAlignment = Alignment.CenterStart) {
+                OpticalStateLine(deviceConnectionStatus(model.state).label, when {
+                    !connected -> OpticalStatusTone.ACTION
+                    state.busy -> OpticalStatusTone.WAITING
+                    else -> OpticalStatusTone.READY
+                })
+            }
+            TextButton(onClick = { model.attempt { model.service().content.refresh() } }, enabled = editable,
+                modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) {
+                Text(if (state.busy) "기기 응답 대기 중…" else "안경 콘텐츠 다시 읽기")
+            }
         }
+        if (!connected) Note("안경 연결 후 현재 콘텐츠를 확인하세요. 아래 데이터는 현재 기기 값으로 확인되지 않았습니다.")
+        else if (state.notice.isNotBlank()) Note(state.notice)
+        if (state.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp)) {
             listOf("레이아웃", "할 일", "일정", "날씨").forEachIndexed { i, name ->
@@ -244,10 +257,15 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
                 if (!todoEditor || draft.unresolved) {
-                    if (AppUpdate.supported) TodoHudPanel(model, device, editable, phoneInputActive)
-                    SectionLabel("할 일 목록 · ${state.todos.size}개")
-                    ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 할 일 작성") }
-                    if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                    Text("할 일 목록 · ${state.todos.size}개", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToolButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 할 일 작성") }
+                        if (AppUpdate.supported) TextButton(onClick = { scrollScope.launch { todoHudTarget.bringIntoView() } },
+                            modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) { Text("안경 표시") }
+                    }
+                    if (!draft.unresolved && (draft.dirty || editId != null)) TextButton(onClick = { showEditor(true); editRequest++ },
+                        modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) {
                         Text("편집 중인 할 일로 이동")
                     }
                     if (state.todos.isEmpty()) Note("할 일 없음")
@@ -275,6 +293,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
+                    if (AppUpdate.supported) Column(Modifier.fillMaxWidth().bringIntoViewRequester(todoHudTarget)) {
+                        TodoHudPanel(model, device, editable, phoneInputActive)
+                    }
                 }
                 if (todoEditor || draft.unresolved) OpticalPanel {
                         SectionLabel(if (editId == null) "새 할 일" else "할 일 편집")
@@ -296,17 +317,22 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
             }
             2 -> {
-                PhoneCalendarPanel(model, device, editable)
                 // Keep the editing surface independent from the list. Unknown outcomes
                 // retain the list because readback is part of recovery.
                 if (!scheduleEditor || draft.unresolved) {
-                    SectionLabel("안경 일정 · ${state.schedules.size}개")
-                    ToolOutlinedButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy, modifier = Modifier.fillMaxWidth()) { Text("새 일정 작성") }
-                    if (!draft.unresolved && (draft.dirty || editId != null)) ToolOutlinedButton(onClick = { showEditor(true); editRequest++ }, modifier = Modifier.fillMaxWidth()) {
+                    Text("안경 일정 · ${state.schedules.size}개", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ToolButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 일정 작성") }
+                        TextButton(onClick = { scrollScope.launch { calendarTarget.bringIntoView() } },
+                            modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) { Text("동기화 설정") }
+                    }
+                    if (!draft.unresolved && (draft.dirty || editId != null)) TextButton(onClick = { showEditor(true); editRequest++ },
+                        modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) {
                         Text("편집 중인 일정으로 이동")
                     }
                     if (state.schedules.isEmpty()) Note("일정 없음")
-                    state.schedules.forEach { row ->
+                    state.schedules.sortedBy { it.getLong("startTime") }.forEach { row ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(row.optString("title"), style = MaterialTheme.typography.titleMedium)
                             Note(java.time.Instant.ofEpochSecond(row.getLong("startTime")).atZone(ZoneId.systemDefault()).format(formatter) + " — " +
@@ -374,6 +400,9 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                     Text(if (draft.unresolved) "같은 요청 확인 재시도" else if (editId == null) "안경에 추가" else "일정 저장")
                 }
                 if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 일정으로 전환") }
+                }
+                Column(Modifier.fillMaxWidth().bringIntoViewRequester(calendarTarget)) {
+                    PhoneCalendarPanel(model, device, editable)
                 }
             }
             3 -> {
