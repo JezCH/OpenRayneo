@@ -295,7 +295,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     onClick = { filtersExpanded = !filtersExpanded },
                     modifier = Modifier.heightIn(min = 48.dp)) {
                     val count = (if (modeFilter != null) 1 else 0) + (if (personFilterId != null) 1 else 0)
-                    Text(if (filtersExpanded) "필터 닫기" else if (count > 0) "필터 $count개 적용" else "필터")
+                    Text(if (filtersExpanded) "필터 닫기" else if (count > 0) "필터 ${count}개 적용" else "필터")
                     Icon(if (filtersExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
                 }
             }
