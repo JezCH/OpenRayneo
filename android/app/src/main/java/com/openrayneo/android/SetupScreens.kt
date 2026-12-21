@@ -384,7 +384,7 @@ internal fun SettingsScreen(
         }
         if (showAppearance) {
         SectionLabel("화면 모드")
-        OpticalPanel {
+        Column {
             Column(Modifier.fillMaxWidth().selectableGroup()) {
                 listOf("system" to "시스템 설정 따르기", "light" to "라이트", "dark" to "다크").forEach { (key, title) ->
                     OpticalRadioRow(selected = model.appearance == key, onClick = { model.changeAppearance(key) },
@@ -426,50 +426,14 @@ private data class SettingsDestination(
 
 @Composable
 private fun SettingsGroup(content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = OpticalFrameShape,
-        color = MaterialTheme.colorScheme.surfaceContainerLowest,
-        contentColor = MaterialTheme.colorScheme.onSurface,
-    ) {
-        Column(content = content)
-    }
+    Column(Modifier.fillMaxWidth(), content = content)
 }
 
 @Composable
 private fun SettingsRow(title: String, summary: String, icon: ImageVector,
                         symbol: OpticalCommand? = null, click: () -> Unit) {
-    val colors = MaterialTheme.colorScheme
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
-    val horizontalInset = if (compact) 8.dp else 12.dp
-    val iconWidth = if (compact) 24.dp else 32.dp
-    val rowGap = if (compact) 8.dp else 12.dp
-    val frame = if (focused) Modifier.border(2.dp, colors.primary, OpticalControlShape) else Modifier
-    // Keep the reading plane wide at large font scales; the row itself is the action.
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp).clip(OpticalControlShape)
-            .background(opticalPressFill(pressed, colors.surfaceContainerLowest, colors.surfaceContainerHigh))
-            .then(frame)
-            .clickable(interactionSource = interaction, indication = androidx.compose.foundation.LocalIndication.current,
-                role = Role.Button, onClick = click)
-            .padding(horizontal = horizontalInset, vertical = 10.dp),
-        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(rowGap),
-    ) {
-        Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
-            if (symbol != null) OpticalCommandGlyph(symbol, colors.primary, Modifier.size(23.dp))
-            else Icon(icon, null, tint = colors.primary, modifier = Modifier.size(23.dp))
-        }
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = colors.onSurface)
-            if (summary.isNotBlank()) Text(summary, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-        }
-        if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(20.dp))
-    }
-    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset), color = colors.outlineVariant)
+    OpticalNavigationRow(title, summary, icon, symbol = symbol, onClick = click)
+    HorizontalDivider(Modifier.padding(start = 38.dp), color = MaterialTheme.colorScheme.outlineVariant)
 }
 
 @Composable
