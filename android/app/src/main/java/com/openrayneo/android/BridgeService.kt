@@ -4421,7 +4421,8 @@ internal class BridgeService : Service() {
             // Stop speech and the previous decoder generation before opening the next round
             // so PCM already published by the old decoder cannot land after the new boundary.
             if (speechOutput.speaking) speechOutput.stop()
-            voiceAudio.stop(); conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
+            if (voiceAudio.stopForNativeReinvoke()) conversations.noteNativeReinvokeGap()
+            conversations.nextRound(wake); agent.harness.cancel("route"); agent.harness.cancelPassiveHints(); voiceAudio.start(1); voiceTransport.start(ConversationSource.NATIVE)
         } else {
             try { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
             catch (error: Exception) { refuseWake(wake, "start-failed"); conversations.report(error.message ?: "기본 응답 수신 실패") }

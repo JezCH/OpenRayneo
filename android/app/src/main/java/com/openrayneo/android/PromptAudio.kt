@@ -331,9 +331,19 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     }
 
     @Synchronized fun stop(reportDiscarded: Boolean = false) {
+        if (stopAndDetectDiscarded(lifeLogMode || reportDiscarded)) {
+            onLoss?.invoke("녹음 종료 시 미처리 음성 있음 · 확보된 원본만 저장")
+        }
+    }
+
+    /** Stops an active capture for native wake reinvocation without invoking [onLoss],
+     * returning true when admitted packets had not yet been fully decoded to PCM. */
+    @Synchronized fun stopForNativeReinvoke(): Boolean = stopAndDetectDiscarded(checkDiscarded = true)
+
+    private fun stopAndDetectDiscarded(checkDiscarded: Boolean): Boolean {
         // A hard stop may discard admitted packets or buffered codec output.
         // Do not equate an empty task queue with complete PCM delivery.
-        val incomplete = (lifeLogMode || reportDiscarded) && state.active && state.error == null &&
+        val incomplete = checkDiscarded && state.active && state.error == null &&
             admittedFrames != state.samples
         ++generation
         worker.removeCallbacksAndMessages(budget)
@@ -342,7 +352,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
         state = State()
         opticalLease = OpticalLease(0L,0L)
         worker.post { release(); releaseSpectrum() }
-        if (incomplete) onLoss?.invoke("녹음 종료 시 미처리 음성 있음 · 확보된 원본만 저장")
+        return incomplete
     }
     fun close(reportDiscarded: Boolean = false) { stop(reportDiscarded); thread.quitSafely() }
     // Never silently compress a lost audio interval into later PCM. Halt
