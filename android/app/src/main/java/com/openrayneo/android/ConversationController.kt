@@ -566,7 +566,9 @@ internal class ConversationController(private val context: Context, private val 
         val token = generation
         writer.post { val base = samples; worker.post {
             if (token != generation || !state.running || closing) return@post
-            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt)) }; saveRecord()
+            record = record?.let { it.copy(audioAnchors = it.audioAnchors.filter { a -> a.offsetMS != base / 16 } + AudioAnchor(base / 16, receivedAt),
+                audioIncomplete = it.audioIncomplete || nativeReinvokeAudioIncomplete,
+                transcriptIncomplete = it.transcriptIncomplete || nativeReinvokeTranscriptIncomplete) }; saveRecord()
             if (liveBackfill) return@post
             engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             if (state.source == ConversationSource.NATIVE) {
