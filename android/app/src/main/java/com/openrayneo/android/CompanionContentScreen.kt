@@ -293,7 +293,8 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
                     }
-                    if (AppUpdate.supported) Column(Modifier.fillMaxWidth().bringIntoViewRequester(todoHudTarget)) {
+                    if (AppUpdate.supported) Column(Modifier.fillMaxWidth()) {
+                        Spacer(Modifier.height(1.dp).bringIntoViewRequester(todoHudTarget))
                         TodoHudPanel(model, device, editable, phoneInputActive)
                     }
                 }
@@ -401,7 +402,8 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
                 }
                 if (editId != null || draft.dirty || draft.unresolved) TextButton(onClick = { chooseDraft(ContentEditDraft()) }, enabled = !state.busy) { Text("새 일정으로 전환") }
                 }
-                Column(Modifier.fillMaxWidth().bringIntoViewRequester(calendarTarget)) {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(1.dp).bringIntoViewRequester(calendarTarget))
                     PhoneCalendarPanel(model, device, editable)
                 }
             }
