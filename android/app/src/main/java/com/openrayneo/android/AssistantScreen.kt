@@ -143,6 +143,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
             else model.service().cancelAnswer(source)
         }
     }
+    val pendingHere = if (mobile) s.agentReviews.size else s.approvals.size
     val pendingTotal = s.aiApprovalCount
     val activeTools = s.aiActiveToolCount
     val unresolvedTools = s.aiAttentionCount
