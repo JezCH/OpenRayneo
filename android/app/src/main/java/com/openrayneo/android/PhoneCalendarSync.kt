@@ -269,21 +269,23 @@ internal class PhoneCalendarSync(private val context: Context) {
         // unchanged and never sent the outgoing list that would remove the
         // duplicate -- the same duplicate-row family #753 closed in
         // readBackConfirmed, here in the shortcut that path never reaches.
-        // Row equality stays the existing toString() semantics; only
-        // multiplicity now matters.
+        // Row equality is exact deep JSON equality: toString() keyed the
+        // old counts, so a device returning keys in a different order
+        // missed the shortcut and resent an identical list (#754 review
+        // P3, fail-safe but wasteful). Deep equality is an equivalence,
+        // so consuming each actual row once is exact multiset matching.
         fun sameRowMultiset(actual: List<JSONObject>, outgoing: List<JSONObject>): Boolean {
             if (actual.size != outgoing.size) return false
-            val counts = HashMap<String, Int>()
-            for (row in actual) {
-                val key = row.toString()
-                counts[key] = (counts[key] ?: 0) + 1
+            val used = BooleanArray(actual.size)
+            return outgoing.all { expected ->
+                val matchIndex = actual.indices.firstOrNull { index ->
+                    !used[index] && jsonValueEquals(actual[index], expected)
+                }
+                if (matchIndex == null) false else {
+                    used[matchIndex] = true
+                    true
+                }
             }
-            for (row in outgoing) {
-                val key = row.toString()
-                val remaining = counts[key] ?: return false
-                if (remaining == 1) counts.remove(key) else counts[key] = remaining - 1
-            }
-            return counts.isEmpty()
         }
         private fun jsonValueEquals(a: Any?, b: Any?): Boolean = when {
             a is JSONObject && b is JSONObject -> {
@@ -455,15 +457,19 @@ internal class PhoneCalendarSync(private val context: Context) {
             outgoing.add(row)
             next.add(Owned(item.key, checkNotNull(eventIdOrNull(row)), setOf(checkNotNull(signature(row)))))
         }
+        check(stillAllowed())
+        // The unchanged shortcut needs no transmission, so it precedes the
+        // 65,000-byte send-size gate below: a device list already holding
+        // these exact rows (e.g. many manually created foreign rows) must
+        // report "unchanged" instead of failing a send that will not happen.
+        if (sameRowMultiset(actual, outgoing)) {
+            save(device, next)
+            return JSONObject().put("readBack", true).put("message", "$countMessage · 기존 안경 일정 유지")
+        }
         val body = JSONObject().put("scheduleTotal", outgoing.size).put("isLastBatch", true)
             .put("eventList", JSONArray(outgoing))
         check(body.toString().toByteArray(Charsets.UTF_8).size <= 65_000) {
             "안경 일정 전송 한도 초과 · 동기화할 캘린더를 줄이세요"
-        }
-        check(stillAllowed())
-        if (sameRowMultiset(actual, outgoing)) {
-            save(device, next)
-            return JSONObject().put("readBack", true).put("message", "$countMessage · 기존 안경 일정 유지")
         }
         val pending = (recognized.map { it.first } + next).groupBy { it.id }.values.map { entries ->
             entries.last().copy(signatures = entries.flatMap { it.signatures }.toSet())
