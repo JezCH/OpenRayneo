@@ -66,6 +66,7 @@ private fun OpticalHomeToday(open: (String) -> Unit) {
 
 /** Read-only projection of the existing device-backed planning store.
  * Cached rows are not a fresh device read. Editing stays in canonical routes. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weather: Boolean = false) {
     val state = model.state.content
