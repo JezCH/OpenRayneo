@@ -1201,35 +1201,54 @@ private fun ConversationTurn(question: String, answer: String, origin: String? =
 
 /** Persistent work has its own entry point. All approval and receipt actions use
  * the same state and handlers as the assistant; no second queue or storage. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistant: () -> Unit) {
     val s = model.state
     var historyExpanded by rememberSaveable { mutableStateOf(false) }
     var attentionExpanded by rememberSaveable { mutableStateOf(true) }
-    LazyColumn(modifier = Modifier.fillMaxSize().imePadding(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    // Urgent work must precede optional planning, even if a retained receipt
+    // is not reflected in the aggregate counter. No additional execution path.
+    val hasCurrentWork = s.aiHasWorkAttention || s.computerRunning || s.phoneRunning ||
+        s.agentReviews.isNotEmpty() || s.approvals.isNotEmpty() ||
+        s.agentReceipts.any { it.kind != AiWorkQueuePolicy.Kind.HISTORY }
+    val planning: LazyListScope.() -> Unit = {
         item(key = "work-planning") {
-            OpticalPanel {
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("오늘의 계획", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
                 WorkspacePlanSummary(model, open)
-                ToolOutlinedButton(onClick = { open("follow-up-inbox") }, modifier = Modifier.fillMaxWidth()) { Text("추천 일정 및 할 일") }
+                TextButton(onClick = { open("follow-up-inbox") },
+                    modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)) {
+                    Icon(Icons.Outlined.AutoAwesome, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("추천 일정 및 할 일")
+                }
             }
         }
+    }
+    LazyColumn(modifier = Modifier.fillMaxSize().imePadding(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
         item(key = "work-current") {
-            OpticalPanel {
-                Text("작업 및 승인", style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { heading() })
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(0.dp)) {
+                    Box(Modifier.heightIn(min = OpticalMetrics.touchTarget), contentAlignment = Alignment.CenterStart) {
+                        Text("작업 및 승인", style = MaterialTheme.typography.titleMedium,
+                            modifier = Modifier.semantics { heading() })
+                    }
+                    ToolButton(onClick = openAssistant) { Text("EDITH에 작업 요청") }
+                }
                 if (!s.available) OpticalStateLine("서비스 상태 확인 중", OpticalStatusTone.WAITING)
                 else {
                     if (s.aiApprovalCount > 0) OpticalStateLine("승인 대기 ${s.aiApprovalCount}건", OpticalStatusTone.ACTION)
                     if (s.aiActiveToolCount > 0) OpticalStateLine("도구 실행 ${s.aiActiveToolCount}건", OpticalStatusTone.ACTIVE)
                     if (s.aiAttentionCount > 0) OpticalStateLine("대기·재확인 ${s.aiAttentionCount}건", OpticalStatusTone.WAITING)
                     if (s.computerRunning || s.phoneRunning) OpticalStateLine("AI 응답 또는 PC 작업 처리 중", OpticalStatusTone.ACTIVE)
-                    if (!s.aiHasWorkAttention && !s.computerRunning && !s.phoneRunning) Note("현재 확인할 실행·승인 요청 없음")
+                    if (!hasCurrentWork) Note("현재 확인할 실행·승인 요청 없음")
                 }
-                ToolButton(onClick = openAssistant, modifier = Modifier.fillMaxWidth()) { Text("EDITH에 작업 요청") }
             }
         }
         s.agentReviews.forEach { review ->
@@ -1238,6 +1257,7 @@ internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistan
         s.approvals.forEach { request ->
             item(key = "approval:${request.id}") { ApprovalCard(model, request) }
         }
+        if (!hasCurrentWork) planning()
         if (s.agentReceipts.isEmpty()) item(key = "work-results-empty") {
             SectionLabel("작업 결과")
             Note(if (s.available) "현재 보존된 작업 기록 없음" else "서비스 연결 후 작업 기록 확인")
@@ -1245,6 +1265,7 @@ internal fun WorkWorkspace(model: AppModel, open: (String) -> Unit, openAssistan
         if (s.agentReceipts.isNotEmpty()) agentReceiptItems(model, s.agentReceipts,
             historyExpanded, { historyExpanded = !historyExpanded },
             attentionExpanded, { attentionExpanded = !attentionExpanded }, open)
+        if (hasCurrentWork) planning()
     }
 }
 
