@@ -1275,6 +1275,22 @@ class StandaloneDeviceProtocolTest {
             listOf(copy(complete(7L))), listOf(complete(7L, "수정됨"))))
         assertFalse(PhoneCalendarSync.sameRowMultiset(
             listOf(copy(complete(7L))), listOf(complete(7L), complete(8L))))
+        // Row equality is content equality, not toString() key order: a
+        // device returning the same keys in another order is still the
+        // same row (#754 review P3), at any depth, with multiplicity.
+        fun reordered() = org.json.JSONObject()
+            .put("endTime", 1796605200L).put("startTime", 1796601600L).put("title", "회의")
+            .put("createTime", 1796600000000L).put("eventID", 7L)
+        assertTrue(PhoneCalendarSync.sameRowMultiset(listOf(reordered()), listOf(complete(7L))))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(
+            listOf(copy(complete(7L)), reordered()), listOf(complete(7L), complete(7L))))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(
+            listOf(reordered(), reordered()), listOf(complete(7L))))
+        val nestedA = complete(7L).put("meta", org.json.JSONObject().put("a", 1).put("b", 2))
+        val nestedB = complete(7L).put("meta", org.json.JSONObject().put("b", 2).put("a", 1))
+        val nestedChanged = complete(7L).put("meta", org.json.JSONObject().put("b", 2).put("a", 3))
+        assertTrue(PhoneCalendarSync.sameRowMultiset(listOf(nestedB), listOf(nestedA)))
+        assertFalse(PhoneCalendarSync.sameRowMultiset(listOf(nestedChanged), listOf(nestedA)))
     }
     @Test fun expiredRecurringMasterUntilStopsBlockingCalendarFallback() {
         // The widened fallback window starts one day before the seven-day window.
