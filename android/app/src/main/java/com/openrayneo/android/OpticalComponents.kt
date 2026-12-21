@@ -136,6 +136,49 @@ internal fun OpticalSearchField(value: String, onValueChange: (String) -> Unit, 
     )
 }
 
+/** Navigation is a quiet list row, not an outlined execution button. Keep
+ * the entire row actionable, readable at large font scales and keyboard focus
+ * visible; the optional status is actual caller-provided information. */
+@Composable
+internal fun OpticalNavigationRow(
+    title: String,
+    subtitle: String,
+    icon: ImageVector,
+    symbol: OpticalCommand? = null,
+    status: (@Composable () -> Unit)? = null,
+    onClick: () -> Unit,
+) {
+    val colors = MaterialTheme.colorScheme
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val compact = LocalConfiguration.current.screenWidthDp <= OpticalMetrics.compactScreenWidthDp ||
+        LocalDensity.current.fontScale > OpticalMetrics.expandedFontScale
+    val shape = OpticalControlShape
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)
+            .clip(shape)
+            .background(opticalPressFill(pressed, Color.Transparent, colors.surfaceContainerHigh))
+            .then(if (focused) Modifier.border(OpticalMetrics.focusStroke, colors.primary, shape) else Modifier)
+            .clickable(interactionSource = interaction, indication = LocalIndication.current,
+                role = Role.Button, onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 8.dp),
+        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Box(Modifier.size(24.dp), contentAlignment = Alignment.Center) {
+            if (symbol != null) OpticalCommandGlyph(symbol, colors.primary, Modifier.size(24.dp))
+            else Icon(icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(title, style = MaterialTheme.typography.titleSmall)
+            if (subtitle.isNotBlank()) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+            status?.invoke()
+        }
+        Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant, modifier = Modifier.size(18.dp))
+    }
+}
+
 /** Quiet secondary information plane. Its asymmetric edge echoes the
  * primary aperture without repeating the focal rails or competing with text.
  */
