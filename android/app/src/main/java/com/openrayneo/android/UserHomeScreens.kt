@@ -91,9 +91,10 @@ internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weath
         }
     } else Note("할 일·일정은 연결 후 각 화면에서 확인")
     if (weather) OpticalHomeToday(open)
-    else OpticalQuickPair(
-        first = { modifier -> ToolOutlinedButton(onClick = { open("content-tasks") }, modifier = modifier) { Text("할 일") } },
-        second = { modifier -> ToolOutlinedButton(onClick = { open("content-schedule") }, modifier = modifier) { Text("일정") } })
+    else FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = { open("content-tasks") }) { Icon(Icons.Outlined.Checklist, null); Spacer(Modifier.width(4.dp)); Text("할 일") }
+        TextButton(onClick = { open("content-schedule") }) { Icon(Icons.Outlined.CalendarToday, null); Spacer(Modifier.width(4.dp)); Text("일정") }
+    }
 }
 
 private data class HomeActivityAction(
@@ -245,9 +246,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     // Reclaim vertical space for editing and active-session recovery.
                     val centered = idleCommand && !imeOpen && model.phoneDraft.isBlank()
                     val coreSize = when {
-                        centered && wide && screenHeight >= 760 -> 176.dp
-                        centered && wide && screenHeight >= 640 -> 152.dp
-                        centered -> 112.dp
+                        centered && wide && screenHeight >= 760 -> 128.dp
+                        centered && wide && screenHeight >= 640 -> 112.dp
+                        centered -> 88.dp
                         else -> 64.dp
                     }.coerceAtMost(availableWidth)
                     val expressive = centered && wide && tone != OpticalStatusTone.ERROR &&
@@ -367,13 +368,13 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             })
         }
         item(key = "today-tools") {
-            OpticalPanel {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionLabel("오늘의 브리핑")
                 WorkspacePlanSummary(model, open, weather = true)
             }
         }
         item(key = "assistant-continuity") {
-            OpticalPanel {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SectionLabel("대화 및 제안")
                 FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion() }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -406,9 +407,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item(key = "home-system-channels") {
             val ai = selectedAiStatus(model)
             val connection = deviceConnectionStatus(s)
-            OpticalPanel {
-                Text("현재 시스템", style = MaterialTheme.typography.titleSmall,
-                    modifier = Modifier.semantics { heading() })
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 HomeStatusChannel("AI 연결", "AI 설정",
                     onClick = { open(if (model.aiLegacy) "agent-api" else "model") }) {
                     OpticalStateLine(ai.label, statusTone(ai.phase))
@@ -455,7 +454,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             item { FeatureLink("앱 업데이트", subtitle, Icons.Outlined.Settings) { open("app-update") } }
         }
         item {
-            ContentCard {
+            Column {
                 OpticalSwitchRow(checked = s.focusMode, enabled = linked && s.available,
                     onCheckedChange = { enabled ->
                         model.attempt { model.service().applyFocusCommand(if (enabled) FocusPolicy.Command.FOCUS_ON else FocusPolicy.Command.FOCUS_OFF) }
@@ -466,12 +465,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             }
         }
         item {
-            ContentCard {
-                Text("기록 및 기억", style = MaterialTheme.typography.titleMedium)
-                Note("저장된 기록 " + c.records.size + "개")
-                if (c.recovery.needsAttention) Note(c.recovery.notice())
-                TextButton(onClick = { navigate(2) }) { Text("기록 찾아보기") }
-            }
+            FeatureLink("기록 찾아보기", "저장된 기록 " + c.records.size + "개", Icons.Outlined.FolderOpen) { navigate(2) }
+            if (c.recovery.needsAttention) Note(c.recovery.notice())
         }
     }
     requested?.let { mode ->
@@ -539,52 +534,23 @@ private data class ToolDestination(
 /** Group related destinations without giving every navigation row its own card. */
 @Composable
 private fun ToolDestinationGroup(title: String, destinations: List<ToolDestination>) {
-    val compact = LocalConfiguration.current.screenWidthDp <= 360 || LocalDensity.current.fontScale > 1.3f
-    val iconWidth = if (compact) 24.dp else 32.dp
-    val rowGap = if (compact) 8.dp else 12.dp
-    val horizontalInset = 4.dp
     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
         Text(title, style = MaterialTheme.typography.titleSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(top = 4.dp, bottom = 2.dp).semantics { heading() })
         destinations.forEachIndexed { index, destination ->
             key(destination.id) {
-                val colors = MaterialTheme.colorScheme
-                val interaction = remember { MutableInteractionSource() }
-                val focused by interaction.collectIsFocusedAsState()
-                val pressed by interaction.collectIsPressedAsState()
-                val face = opticalPressFill(pressed, colors.background, colors.surfaceContainerHigh)
-                Surface(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
-                        .clip(OpticalControlShape)
-                        .clickable(interactionSource = interaction, indication = LocalIndication.current,
-                            role = androidx.compose.ui.semantics.Role.Button, onClick = destination.open),
-                    color = face,
-                    shape = OpticalControlShape,
-                    border = if (focused || pressed) BorderStroke(if (focused) 2.dp else 1.dp, colors.primary) else null,
-                ) {
-                    Row(Modifier.padding(vertical = 10.dp, horizontal = horizontalInset),
-                        verticalAlignment = if (compact) Alignment.Top else Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(rowGap)) {
-                        Box(Modifier.size(iconWidth), contentAlignment = Alignment.Center) {
-                            if (destination.symbol != null)
-                                OpticalCommandGlyph(destination.symbol, colors.primary, Modifier.size(24.dp))
-                            else Icon(destination.icon, null, tint = colors.primary, modifier = Modifier.size(24.dp))
-                        }
-                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text(destination.title, style = MaterialTheme.typography.titleMedium)
-                            if (destination.capabilities.isNotBlank()) Text(destination.capabilities, style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                            if (destination.signal != null)
-                                OpticalStateLine(destination.signal.label, statusTone(destination.signal.phase))
-                            else destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = colors.primary) }
-                        }
-                        if (!compact) Icon(Icons.Outlined.ChevronRight, null, tint = colors.onSurfaceVariant,
-                            modifier = Modifier.size(20.dp))
+                val status: (@Composable () -> Unit)? = if (destination.signal == null && destination.status == null) null else {
+                    {
+                        if (destination.signal != null)
+                            OpticalStateLine(destination.signal.label, statusTone(destination.signal.phase))
+                        else destination.status?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary) }
                     }
                 }
+                OpticalNavigationRow(destination.title, destination.capabilities, destination.icon,
+                    symbol = destination.symbol, status = status, onClick = destination.open)
                 if (index < destinations.lastIndex)
-                    HorizontalDivider(Modifier.padding(start = horizontalInset + iconWidth + rowGap, end = horizontalInset),
-                        color = colors.outlineVariant)
+                    HorizontalDivider(Modifier.padding(start = 38.dp), color = MaterialTheme.colorScheme.outlineVariant)
             }
         }
     }
@@ -711,9 +677,6 @@ internal fun ToolsScreen(model: AppModel, open: (String) -> Unit, navigate: (Int
     LazyColumn(modifier = Modifier.imePadding(), contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item {
-            Text("전체 기능 ${CompanionRoutePolicy.primaryTools.size}개 · 세부 실행 방식",
-                style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(bottom = 6.dp).semantics { heading() })
             OpticalSearchField(query, { query = it }, "기능 찾기")
             if (terms.isNotEmpty()) Text("검색 결과 ${matches.sumOf { it.second.size } + settingShortcuts.size}개",
                 style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
