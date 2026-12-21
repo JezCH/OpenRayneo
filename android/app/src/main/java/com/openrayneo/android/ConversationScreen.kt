@@ -196,7 +196,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 }
                 Box {
                     IconButton(onClick = { libraryMenu = true }, modifier = Modifier.size(OpticalMetrics.touchTarget)) {
-                        Icon(androidx.compose.material.icons.Icons.Outlined.MoreVert, "지식 메뉴")
+                        Icon(Icons.Outlined.MoreVert, "지식 메뉴")
                     }
                     DropdownMenu(expanded = libraryMenu, onDismissRequest = { libraryMenu = false }) {
                         DropdownMenuItem(text = { Text("추천 후보 · 일정과 할 일") },
@@ -295,12 +295,12 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     onClick = { filtersExpanded = !filtersExpanded },
                     modifier = Modifier.heightIn(min = 48.dp)) {
                     val count = (if (modeFilter != null) 1 else 0) + (if (personFilterId != null) 1 else 0)
-                    Text(if (filtersExpanded) "필터 닫기" else if (count > 0) "필터 ($count)" else "필터")
+                    Text(if (filtersExpanded) "필터 닫기" else if (count > 0) "필터 $count개 적용" else "필터")
                     Icon(if (filtersExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
                 }
             }
             if (knowledgeMode == "records") {
-            if (filtersExpanded || modeFilter != null || personFilterId != null) {
+            if (filtersExpanded) {
             // Filter the recorded mode, not words in a title or the microphone source.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(null to "모든 유형", ConversationMode.DAILY to "일상 기록",
@@ -328,8 +328,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (personFilterId != null) TextButton(onClick = { personFilterId = null }) { Text("인물 선택 해제") }
             }
             if (selectedPerson != null) UiDetails("인물 검색 범위", "해당 인물이 말한 기록만 표시합니다. 이름 언급은 원문 검색을 이용하세요.")
-            else if (personFilterId != null) Note("선택한 인물 정보가 현재 없습니다. 인물 선택을 해제하거나 다시 선택하세요.")
             }
+            if (personFilterId != null && selectedPerson == null) Note("선택한 인물 정보가 현재 없습니다. 필터에서 선택을 해제하거나 다시 선택하세요.")
             if (searchActive && chosenTopic == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(searchAllDates, { searchAllDates = true }, label = { Text("전체 기간") })
                 FilterChip(!searchAllDates, { searchAllDates = false }, label = { Text("선택한 기간") })
@@ -364,10 +364,10 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         }
         item(key = "memory-topics") {
             TextButton(onClick = { topicsExpanded = !topicsExpanded }, modifier = Modifier.heightIn(min = 48.dp)) {
-                Text(if (topicsExpanded) "주제 접기" else chosenTopic?.title ?: "주제로 찾기")
+                Text(if (topicsExpanded) "주제 접기" else chosenTopic?.let { "주제 · ${it.title}" } ?: "주제로 찾기")
                 Icon(if (topicsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
             }
-            if (topicsExpanded || chosenTopic != null) TopicPanel(topicState, topicId) { topicId = it }
+            if (topicsExpanded) TopicPanel(topicState, topicId) { topicId = it }
         }
         if (chosenTopic != null) {
             val linkedRecords = matchingRecords.filter { it.id in chosenTopic.recordIds }.sortedByDescending { it.createdAt }
@@ -460,7 +460,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TextButton(onClick = { monthly = !monthly }, modifier = Modifier.heightIn(min = 48.dp)) {
-                    Text(if (monthly) "월별 ▾" else "일별 ▾")
+                    Text(if (monthly) "일별 보기" else "월별 보기")
                 }
                 TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
             }
