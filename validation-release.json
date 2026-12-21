@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v3444",
+  "tag_name": "validation-v3536",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* EDITH: open reviewed Muse answers in the existing glasses text preview by @JezCH in https://github.com/JezCH/OpenRayneo/pull/662\n* EDITH: read existing Hermes runs without inference or replay by @JezCH in https://github.com/JezCH/OpenRayneo/pull/663\n* EDITH: connect free Tavily web search through existing Android MCP approval by @JezCH in https://github.com/JezCH/OpenRayneo/pull/665\n* EDITH: show verified remaining actions in the existing daily briefing by @JezCH in https://github.com/JezCH/OpenRayneo/pull/670\n* EDITH: present reviewed MCP results with bounded source references by @JezCH in https://github.com/JezCH/OpenRayneo/pull/671\n* EDITH: check the current DSH Go conversation against the phone task by @JezCH in https://github.com/JezCH/OpenRayneo/pull/666\n* EDITH: restore the last recorded selected AI work after app restart by @JezCH in https://github.com/JezCH/OpenRayneo/pull/667\n* EDITH: select repeat-work files with a local reconciliation GUI by @JezCH in https://github.com/JezCH/OpenRayneo/pull/668\n* EDITH: add ToolResultBudgetTest coverage for #659 multi-list abbreviation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/674\n* Fix native subtitle admission after synchronous ASR startup failure by @JezCH in https://github.com/JezCH/OpenRayneo/pull/676\n* Fix stale device-setting confirmation and preserve stock privacy LED levels by @JezCH in https://github.com/JezCH/OpenRayneo/pull/677\n* Fix stock notification instance deduplication without dropping new identical-text posts by @JezCH in https://github.com/JezCH/OpenRayneo/pull/679\n* Absorb stock call-state hints into notification preview redaction by @JezCH in https://github.com/JezCH/OpenRayneo/pull/680\n* Absorb stock 60-minute package-specific notification instance suppression by @JezCH in https://github.com/JezCH/OpenRayneo/pull/681\n* Absorb stock Voice Memo flag focus into the AI summary request by @JezCH in https://github.com/JezCH/OpenRayneo/pull/685\n* Observe command-only privacy_config reports and refresh mic state by @JezCH in https://github.com/JezCH/OpenRayneo/pull/678\n* Reset notification delivery only on actual listener readiness loss by @JezCH in https://github.com/JezCH/OpenRayneo/pull/684\n* Absorb stock explicit countdown deletion into local clock by @JezCH in https://github.com/JezCH/OpenRayneo/pull/686\n* P0: correlate stock navigation END after a valid default-mode START rejection by @JezCH in https://github.com/JezCH/OpenRayneo/pull/687\n* P0: retire navigation feed when a dependent HUD page fails by @JezCH in https://github.com/JezCH/OpenRayneo/pull/688\n* P0: resume an exact waiting Assistant wake on confirmed navigation END by @JezCH in https://github.com/JezCH/OpenRayneo/pull/689\n* EDITH: apply game UX recognition principles to function pictograms by @JezCH in https://github.com/JezCH/OpenRayneo/pull/690\n* P0: explicit stock Assistant exit for an unclaimed peer page by @JezCH in https://github.com/JezCH/OpenRayneo/pull/691\n* P0: retain authenticated BLE on RFCOMM socket creation IO failure by @JezCH in https://github.com/JezCH/OpenRayneo/pull/692\n* Absorb stock topic favourite management into Android records by @JezCH in https://github.com/JezCH/OpenRayneo/pull/693\n* P0: preserve native navigation and Assistant terminal evidence under progress floods by @JezCH in https://github.com/JezCH/OpenRayneo/pull/694\n* STOCK-PARITY-01: 녹음 마커에 텍스트 메모 추가 (순정 Voice Memo 4.2) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/695\n* P0: retire navigation feed when its HUD is ended or yielded to an external page by @JezCH in https://github.com/JezCH/OpenRayneo/pull/696\n* Android: preserve correlated brightness status and distinguish indicator LED by @JezCH in https://github.com/JezCH/OpenRayneo/pull/697\n* P0: recognize validated late startup mode during native navigation close by @JezCH in https://github.com/JezCH/OpenRayneo/pull/698\n* Fix LRC UI evidence traversal after IME dismissal by @JezCH in https://github.com/JezCH/OpenRayneo/pull",
+  "body": "## What's Changed\n* STOCK-PARITY-01: require complete readback for voice and tool device controls by @JezCH in https://github.com/JezCH/OpenRayneo/pull/716\n* Guard stock device-setting voice mutations against question-form input by @JezCH in https://github.com/JezCH/OpenRayneo/pull/717\n* EDITH: separate HUD preparation from transmission blockers by @JezCH in https://github.com/JezCH/OpenRayneo/pull/718\n* Fence prompter state commits to the originating link generation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/719\n* STOCK-PARITY-01: share existing explicit media aliases across subject forms by @JezCH in https://github.com/JezCH/OpenRayneo/pull/720\n* EDITH: explain actual lock-screen notification privacy by @JezCH in https://github.com/JezCH/OpenRayneo/pull/721\n* EDITH: keep todo identity on every long HUD page by @JezCH in https://github.com/JezCH/OpenRayneo/pull/722\n* EDITH: preserve active route processing across screen-off by @JezCH in https://github.com/JezCH/OpenRayneo/pull/723\n* STOCK-PARITY-01: accept explicit Korean object particles for clock intents by @JezCH in https://github.com/JezCH/OpenRayneo/pull/724\n* STOCK-PARITY-01: validate Assistant exit before releasing peer ownership (1.1.0) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/725\n* STOCK-PARITY-01: recover calendar Events fallback from stock 1.1.0 by @JezCH in https://github.com/JezCH/OpenRayneo/pull/726\n* STOCK-PARITY-01: 라이브 자막·통역 Auto-clear (순정 4.1, 새 음성 없으면 안경 화면 지우기) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/715\n* feat(stock): 대화 기록 텍스트 공유 (Sessions 공유 흡수) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/727\n* feat(records): 긴 대화 기록은 TXT 파일 저장으로 (#727 후속) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/728\n* feat(records): 공유 텍스트에 연결된 분석·내 메모 포함 (#727/#728 후속) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/729\n* EDITH: preserve a bounded thinking pause in native Korean AI questions by @JezCH in https://github.com/JezCH/OpenRayneo/pull/730\n* fix(record-share): TXT 저장 launcher 안정 호스트 + 해시 티켓 게이트 (#728 후속, 하키) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/731\n* P0: keep stock subtitle/AI-hint starts pending until the microphone read settles by @JezCH in https://github.com/JezCH/OpenRayneo/pull/732\n* P0: preserve a held Assistant wake across pre-admission audio on cold FULL transition by @JezCH in https://github.com/JezCH/OpenRayneo/pull/733\n* P0: drain already accepted stock recorder ranges after input rejection by @JezCH in https://github.com/JezCH/OpenRayneo/pull/734\n* P0: roll back failed caption translation lease acquisition before capture admission by @JezCH in https://github.com/JezCH/OpenRayneo/pull/735\n* fix: TXT 저장 선택기 중복 시작 차단·실행 실패 시 티켓 해제 (#731 후속) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/736\n* perf(records): 공유 '메모 포함' 체크박스 판정에서 전사 본문 재생성 제거 (하키) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/737\n* P0: retire a submitted stock AI hint SID even when capture preparation fails by @JezCH in https://github.com/JezCH/OpenRayneo/pull/738\n* P0: preserve admitted offline recording ranges when later ingress is rejected by @JezCH in https://github.com/JezCH/OpenRayneo/pull/739\n* Fix LifeLog speech-mask ownership across queued PCM round boundaries by @JezCH in https://github.com/JezCH/OpenRayneo/pull/740\n* Drain admitted LifeLog audio before normal peer round boundaries by @JezCH in https://github.com/JezCH/OpenRayneo/pull/741\n* Fence BLE identity and CCCD callbacks to one ordered initialization by @JezCH in https://github.com/JezCH/OpenRayneo/pull/742\n* Release send-only device request waits on link loss by @JezCH in https://github.com/JezCH/OpenRayneo/pull/744\n* Distinguish Pickle task receipt, reported failure and actual effect by @JezCH in https://github.com/JezCH/OpenRayneo/pull/745\n* Stop expired recurring calendar masters from blocking fallback sync (#726 P3) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/743\n* fix(captions): bound built-in bilingual and nativeDual disp",
   "assets": [
     {
-      "name": "delta-3279-to-3444.orp",
+      "name": "delta-3321-to-3536.orp",
       "state": "uploaded",
-      "size": 52230076,
-      "digest": "sha256:dc421dbaafcab191b79195035173f244bbcb5193cbc8895b98ec27911e3e77e4",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/delta-3279-to-3444.orp"
+      "size": 52312000,
+      "digest": "sha256:bcebe733b5f950f42cec54b923d290609c0227488adf0bcc1bf7a0c6cfd46a23",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/delta-3321-to-3536.orp"
     },
     {
-      "name": "delta-3321-to-3444.orp",
+      "name": "delta-3332-to-3536.orp",
       "state": "uploaded",
-      "size": 52230076,
-      "digest": "sha256:3df7116d3867f99563364da273f568b28ea372aad55d469be059063d654cff2a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/delta-3321-to-3444.orp"
+      "size": 52312000,
+      "digest": "sha256:a380784e77cc04ce485af80485b4095cfc675f57fa00289ffe55639f3584dda1",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/delta-3332-to-3536.orp"
     },
     {
-      "name": "delta-3332-to-3444.orp",
+      "name": "delta-3444-to-3536.orp",
       "state": "uploaded",
-      "size": 52230076,
-      "digest": "sha256:0924b643e88ac10e26b9a074b3522b6aa625dcfeaae4a106375cf1aacfd4e3a4",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/delta-3332-to-3444.orp"
+      "size": 14396088,
+      "digest": "sha256:5aa624a09704af595e2b7cbc5b2cdcb83d0fc232fcaf8c516463395be03b58ca",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/delta-3444-to-3536.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7527,
-      "digest": "sha256:cb94efdd21aafd1363ce99f31b1356d2e87e937951cd085bff3cbde379c9963a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/openrayneo-badging.txt"
+      "digest": "sha256:6bacd2fffa01380734f8afe863e2b13b167eaa95f0f8e77777be06ac1af1ddb2",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 23364,
       "digest": "sha256:6578cb9642a808f1d59b0185c1f157fa99b41b19248509898534e5a7eef9b74a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1346163231,
-      "digest": "sha256:8534dd96333f0bc5c853b79f8c2d6442473d46d3d613b898c8f34568c7f960c9",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/OpenRayneo-validation.apk"
+      "size": 1346245155,
+      "digest": "sha256:de8e348f76193ecc78f13cd446302715a4ff26e772b77ec62761da771ec5b4d8",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:04c4f678d897447cb182da7a7df6f5544d07734a1fe64f92e4110d3c801dcc48",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3444/update-manifest.json"
+      "digest": "sha256:db23cc26ad79ee0d9cb61e9fdbda248a96c3715cc13fadb485eb27437bde04c8",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3536/update-manifest.json"
     }
   ]
 }
