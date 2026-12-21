@@ -570,13 +570,7 @@ internal fun FeatureTile(
 /** Compact action with a readable label, purpose and navigation affordance. */
 @Composable
 internal fun FeatureLink(title: String, subtitle: String, icon: ImageVector, click: () -> Unit) {
-    OutlinedCard(onClick = click, modifier = Modifier.fillMaxWidth()) {
-        ListItem(headlineContent = { Text(title, style = MaterialTheme.typography.titleMedium) },
-            supportingContent = { Text(subtitle) },
-            leadingContent = { Icon(icon, null, tint = MaterialTheme.colorScheme.primary) },
-            trailingContent = { Icon(Icons.Outlined.ChevronRight, null) },
-            colors = ListItemDefaults.colors(containerColor = Color.Transparent))
-    }
+    OpticalNavigationRow(title, subtitle, icon, onClick = click)
 }
 
 /** Optional background or setup detail; never use for required consent or warnings. */
