@@ -1141,7 +1141,8 @@ def nexus_zoom_control(root, size, control, direction=1):
         lx1, ly1, lx2, ly2 = bounds(level)
         cy = (ly1 + ly2) // 2
         mid = (vy1 + vy2) // 2
-        if vy1 + 95 <= cy <= vy2 - 95:
+        margin = max(95, int((vy2 - vy1) * .15))
+        if vy1 + margin <= cy <= vy2 - margin:
             break
         delta = mid - cy
         vx1, _, vx2, _ = nexus_viewport(root, size)
