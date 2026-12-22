@@ -45,8 +45,7 @@ internal class NativeLiveNavigation(
         @Volatile var retiredForLocation = false
     }
     companion object {
-        // Phone-side recovery policy, not a firmware TTL. Bound the wait and
-        // retain the accepted route, never its expired directions or pixels.
+        // Legacy diagnostic threshold; elapsed GPS loss no longer ends a route.
         const val LOCATION_RECOVERY_MS = 60_000L
         const val WEAK_STATUS_INTERVAL_MS = 2_000L
     }
@@ -67,7 +66,9 @@ internal class NativeLiveNavigation(
     @Volatile private var inFlight: Write? = null
     private var deadline = 0L
     @Volatile private var closed = false
-    private var lastFreshAt = -1L
+    @Volatile var transportWaiting = false
+        private set
+    private var rasterUnavailable = false
     private var arrivalSent = false
     private var preferRaster = false
     /** A07: a route-registering guidance frame completed its socket write on this session. */
@@ -79,15 +80,14 @@ internal class NativeLiveNavigation(
     /** Returns at most one packet, never renews an old observation's TTL. */
     fun next(sequence: Int, now: Long): Write? {
         if (closed || failure != null || session.phase != NativeNavigationStartup.Session.Phase.READY) return null
-        if (lastFreshAt < 0) lastFreshAt = now
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         val observationEpoch = route.observationEpoch
-        if (observation != null) lastFreshAt = maxOf(lastFreshAt, observation.guidance.observedAtMs)
         // An explicitly observed location loss can use the same bounded
         // recovery budget even before the first real guidance write. Do not
         // send a weak-status packet until that route registration succeeds.
         // Pending matcher/render work alone is not a loss observation.
-        val weak = if (observation == null) route.weakLocationStatus(now) else null
+        val weak = if (observation == null) route.weakLocationStatus(now)
+            ?: NativePhoneGuidance.locationUnavailable(now, routeMatchUncertain = true) else null
         if (weak != null) locationRecoveryPending = true
         else if (locationRecoveryPending && observation != null && observation.guidance.observedAtMs > lastMeasuredGuidance) {
             locationRecoveryPending = false
@@ -95,21 +95,18 @@ internal class NativeLiveNavigation(
             preferRaster = false // restore fresh guidance before refreshing the map
         }
         if (inFlight != null) {
-            if (now >= deadline) failure = "순정 내비 전송 시간 초과"
+            // The socket owner already bounds actual writes and recovers the link.
+            // Never release a still-owned write ticket or replay uncertain bytes.
+            if (now >= deadline) transportWaiting = true
             return null
         }
         // Preserve a confirmed source termination instead of misreporting it
         // as missing updates. Do not start a replacement while a write is pending.
         route.failureReason?.let { failure = it; return null }
-        val missingLimit = if (locationRecoveryPending) LOCATION_RECOVERY_MS else 10_000L
-        if (now - lastFreshAt >= missingLimit) {
-            failure = if (locationRecoveryPending) "GPS 위치 복구 시간 초과" else "실시간 경로 갱신 중단"
-            return null
-        }
-        if (session.rasterState == NativeRasterTransfer.State.FAILED) {
-            failure = "순정 지도 전송 거부 또는 시간 초과"
-            return null
-        }
+        // Missing measurements and display-only failures do not terminate an
+        // accepted route. Expiry, confirmed deviation, peer END and user stop
+        // retain their original terminal paths.
+        if (session.rasterState == NativeRasterTransfer.State.FAILED) rasterUnavailable = true
         if (arrivalSent) return null
         // Do not start or continue transmitting stale pixels after the live
         // source expires. A partially transmitted expired frame is not reused.
@@ -120,10 +117,7 @@ internal class NativeLiveNavigation(
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
             (lastRasterEpoch != observationEpoch || lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
-            if (!session.discardExpiredPartialRaster()) {
-                failure = "순정 지도 원본 갱신 중단"
-                return null
-            }
+            if (!session.discardExpiredPartialRaster()) rasterUnavailable = true
             // The previous partial frame is retired, not replayed. Guidance
             // can continue and a fresh PNG uses the next frame sequence.
         }
@@ -153,6 +147,7 @@ internal class NativeLiveNavigation(
             return Write(packet, guidance.observedAtMs, observationEpoch = observationEpoch)
         }
         fun rasterWrite(): Write? {
+            if (rasterUnavailable) return null
             val view = session.rasterView
             if (view != null && observation.mapFreshAt(now) &&
                 (view.generation != lastView || observation.mapObservedAtMs > lastMapAt) &&
@@ -195,7 +190,7 @@ internal class NativeLiveNavigation(
     /** Check immediately before the actual SPP socket submission. Never
      * refresh a queued packet's TTL or send a previous route after close. */
     fun canWrite(write: Write, now: Long): Boolean {
-        if (closed || failure != null || inFlight !== write || write.observedAtMs < 0L) return false
+        if (closed || failure != null || transportWaiting || inFlight !== write || write.observedAtMs < 0L) return false
         // A newer peer view supersedes queued map fragments and status queries.
         // This fence cannot recall a socket write that has already started.
         if (write.raster != null && session.rasterView?.generation != write.raster.generation) return false
@@ -212,6 +207,7 @@ internal class NativeLiveNavigation(
     fun written(write: Write, success: Boolean, now: Long, notSubmitted: Boolean = false) {
         if (closed || inFlight !== write) return
         inFlight = null
+        transportWaiting = false
         val supersededView = write.raster != null && session.rasterView?.generation != write.raster.generation
         if (!success && notSubmitted && (supersededView || write.retiredForLocation ||
             now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS)) {
@@ -225,7 +221,8 @@ internal class NativeLiveNavigation(
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
         if (success && write.raster == null && !write.weakLocation) guidanceWriteCompleted = true
-        if (!success) failure = "순정 내비 전송 실패"
+        if (!success && write.raster != null) rasterUnavailable = true
+        else if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
     fun close() { if (!closed) { closed = true; inFlight = null; runCatching { route.close() } } }

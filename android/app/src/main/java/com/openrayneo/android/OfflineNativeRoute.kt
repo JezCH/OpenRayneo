@@ -216,7 +216,7 @@ internal class OfflineNativeRoute(
                         }
                     }
                     if (accepted != null) {
-                        diagnostic("gps-fix-valid")
+                        diagnostic("gps-fix-valid observedAtMs=${accepted.observedAtMs} elapsedMs=${SystemClock.elapsedRealtime()}")
                         lastSeenAt = accepted.observedAtMs
                         locationInvalid = false
                         latest = accepted
@@ -244,7 +244,7 @@ internal class OfflineNativeRoute(
         worker.execute {
             val result = runCatching {
                 val assessment = matcher.assess(fix, SystemClock.elapsedRealtime(), previous)
-                diagnostic(if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable reason=${assessment.matchIssue?.name ?: "UNKNOWN"}")
+                diagnostic((if (assessment.progress != null) "gps-route-matched" else if (assessment.confidentlyOffRoute) "gps-off-route-candidate" else "gps-route-match-unavailable reason=${assessment.matchIssue?.name ?: "UNKNOWN"}") + " observedAtMs=${fix.observedAtMs} elapsedMs=${SystemClock.elapsedRealtime()}")
                 val guidance = assessment.progress?.let { snapshot(it, wire, fix.speedMpsX100) }
                 if (assessment.progress != null && guidance == null) diagnostic("guidance-encoding-rejected")
                 assessment to guidance
@@ -343,7 +343,7 @@ internal class OfflineNativeRoute(
             val mini = image(NativeRasterFrame.View.MINI)
             val full = image(NativeRasterFrame.View.OVERVIEW)
             if (mini != null || full != null)
-                diagnostic("raster-ready miniBytes=${mini?.size ?: 0} overviewBytes=${full?.size ?: 0}")
+                diagnostic("raster-ready observedAtMs=${fix.observedAtMs} elapsedMs=${SystemClock.elapsedRealtime()} miniBytes=${mini?.size ?: 0} overviewBytes=${full?.size ?: 0}")
             val result = Rendered(fix.observedAtMs, mini, full)
             main.post {
                 renderBusy = false

@@ -9,6 +9,10 @@ import android.location.Location
 import android.location.LocationManager
 import android.location.LocationRequest
 import android.os.Handler
+import android.os.HandlerThread
+import android.content.BroadcastReceiver
+import android.content.Intent
+import android.content.IntentFilter
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
@@ -136,198 +140,216 @@ internal object OfflineRouteLocation {
         check(providers.isNotEmpty()) { "위치 서비스를 활성화하세요." }
         val stream = RouteLocationPolicy.Stream(NativePhoneGuidance.VALID_FOR_MS)
         val closed = AtomicBoolean(false)
-        val registered = mutableListOf<android.location.LocationListener>()
-        val registeredProviders = mutableListOf<String>()
-        // The location FGS grants ongoing access, but does not keep our own
-        // matcher, raster worker and Bluetooth guidance pump awake between
-        // callbacks. Keep a bounded lease only for this user-requested route.
-        // Never turn on the display or override the system location policy.
+        // Provider callbacks and the lease watchdog share a private serial owner,
+        // not the UI looper. Route state remains on the service main loop.
+        val thread = HandlerThread("EDITH-route-location").apply { start() }
+        val handler = Handler(thread.looper)
+        val executor = java.util.concurrent.Executor { task -> handler.post(task) }
+        val guard = Any()
         val power = context.getSystemService(PowerManager::class.java)
-        val healthHandler = Handler(Looper.getMainLooper())
         val lease = runCatching {
             power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "EDITH:Navigation")
                 ?.apply { setReferenceCounted(false) }
-        }.getOrElse {
-            diagnostic("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
-            null
+        }.getOrNull()
+        class Source(val provider: String) {
+            lateinit var listener: android.location.LocationListener
+            fun removeListener() { if (::listener.isInitialized) manager.removeUpdates(listener) }
+            var registered = false
+            var lastRegistration = -1L
+            var lastCallback = -1L
+            var lastValid = -1L
+            var lastRejection = "none"
+            var attempts = 0
+            var nextAttempt = 0L
+            var wasEnabled = false
         }
-        val leaseGuard = Any()
-        val watchStartedAt = SystemClock.elapsedRealtime()
-        var lastCallbackAt = -1L
-        var lastAcceptedAt = -1L
-        // One refresh per silent outage. Only a new accepted live fix rearms it.
-        // Keep the original route, listener identity and measured timestamps.
-        var silentRefreshAttempted = false
-        var rawCount = 0
-        var rejectedCount = 0
-        var lastHealth: String? = null
-        var previousElapsed = SystemClock.elapsedRealtime()
-        var previousUptime = SystemClock.uptimeMillis()
-        fun renewLease() {
-            synchronized(leaseGuard) {
-                if (!closed.get() && lease != null) {
-                    runCatching { lease.acquire(60_000L) }.onFailure {
-                        diagnostic("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
+        val sources = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER)
+            .filter { runCatching { manager.hasProvider(it) }.getOrDefault(false) }
+            .map { Source(it) }
+        var lastRenewal = -1L
+        var lastPolicy = ""
+        var lastHealthAt = -1L
+        var lastStatus = ""
+        var receiverRegistered = false
+        fun emit(detail: String) = diagnostic("$detail elapsedMs=${SystemClock.elapsedRealtime()}")
+        fun deliver(fix: OfflineRouteProgress.Fix?, switched: Boolean) {
+            context.mainExecutor.execute {
+                if (!closed.get()) {
+                    val now = SystemClock.elapsedRealtime()
+                    if (fix == null || (now >= fix.observedAtMs &&
+                        now - fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS)) {
+                        receive(fix, switched)
+                    } else {
+                        emit("gps-fix-expired-before-route")
+                        // Preserve a source-switch fence even if its fix expired in the queue.
+                        if (switched) receive(null, false)
                     }
                 }
+            }
+        }
+        fun register(source: Source, now: Long): Boolean {
+            source.lastRegistration = now
+            val ok = runCatching {
+                manager.requestLocationUpdates(source.provider, preciseRequest(), executor, source.listener)
+            }.onFailure {
+                emit("gps-register-failed provider=${source.provider} reason=${it.javaClass.simpleName}")
+            }.isSuccess
+            if (ok) source.registered = true
+            return ok
+        }
+        fun renew(now: Long) {
+            if (lastRenewal >= 0L && now - lastRenewal < 15_000L) return
+            lastRenewal = now
+            runCatching { lease?.acquire(60_000L) }.onFailure {
+                emit("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
             }
         }
         val healthTick = object : Runnable {
             override fun run() {
-                if (closed.get()) return
-                renewLease()
-                val now = SystemClock.elapsedRealtime()
-                val uptime = SystemClock.uptimeMillis()
-                val suspendedMs = (now - previousElapsed - (uptime - previousUptime)).coerceAtLeast(0L)
-                val callbackAge = if (lastCallbackAt < 0) -1L else now - lastCallbackAt
-                val fixAge = if (lastAcceptedAt < 0) -1L else now - lastAcceptedAt
-                val status = when {
-                    !precise(context) || !manager.isLocationEnabled -> "permission-or-disabled"
-                    now - maxOf(watchStartedAt, lastCallbackAt) >= 15_000L -> "no-callback"
-                    fixAge < 0 || fixAge >= NativePhoneGuidance.VALID_FOR_MS -> "no-fresh-fix"
-                    else -> "healthy"
-                }
-                val policy = "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} " +
-                    "locationMode=${power?.locationPowerSaveMode} idle=${power?.isDeviceIdleMode} " +
-                    "wakeHeld=${lease?.isHeld == true}"
-                val policyMode = power?.locationPowerSaveMode
-                val screenRestricted = power?.isInteractive == false &&
-                    (policyMode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF ||
-                     policyMode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF ||
-                     policyMode == PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF)
-                // Don't churn subscriptions while Android is explicitly
-                // limiting location, or when callbacks still arrive but fixes
-                // are inaccurate. Reuse the same provider/listener pair:
-                // LocationManager replaces its request rather than adding one.
-                if (status == "no-callback" && !silentRefreshAttempted &&
-                    !screenRestricted && power?.isDeviceIdleMode != true &&
-                    precise(context) && manager.isLocationEnabled) {
-                    synchronized(leaseGuard) {
-                        if (!closed.get()) {
-                            val eligible = registeredProviders.zip(registered)
-                                .filter { (provider, _) -> enabled(manager, provider) }
-                            if (eligible.isNotEmpty()) {
-                                silentRefreshAttempted = true
-                                val restored = eligible.count { (provider, listener) ->
-                                    runCatching {
-                                        manager.requestLocationUpdates(provider, preciseRequest(),
-                                            context.mainExecutor, listener)
-                                    }.isSuccess
-                                }
-                                diagnostic("gps-watch-refresh attempted=${eligible.size} registered=$restored")
+                synchronized(guard) {
+                    if (closed.get()) return
+                    val now = SystemClock.elapsedRealtime()
+                    renew(now)
+                    val allowed = precise(context) && manager.isLocationEnabled
+                    val mode = power?.locationPowerSaveMode
+                    val restricted = power?.isInteractive == false &&
+                        (mode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF ||
+                         mode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF ||
+                         mode == PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF)
+                    val blocked = !allowed || restricted || power?.isDeviceIdleMode == true
+                    val policy = "allowed=$allowed restricted=$restricted idle=${power?.isDeviceIdleMode} " +
+                        "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} locationMode=$mode"
+                    val policyChanged = policy != lastPolicy
+                    lastPolicy = policy
+                    sources.forEach { source ->
+                        val enabledNow = allowed && enabled(manager, source.provider)
+                        val enabledChanged = enabledNow != source.wasEnabled
+                        source.wasEnabled = enabledNow
+                        if (!enabledNow) {
+                            if (stream.invalidate(source.provider)) deliver(null, false)
+                            source.lastRejection = "permission-or-disabled"
+                        } else if (!blocked) {
+                            if (policyChanged || enabledChanged) {
+                                source.attempts = 0
+                                source.nextAttempt = now
+                            }
+                            // Each silent provider has its own bounded recovery budget.
+                            // Inaccurate but arriving fixes are not a registration failure.
+                            val silent = !source.registered ||
+                                now - maxOf(source.lastRegistration, source.lastCallback) >= 15_000L
+                            if (silent && source.attempts < 3 && now >= source.nextAttempt) {
+                                source.attempts++
+                                source.nextAttempt = now + (15_000L shl (source.attempts - 1))
+                                val restored = register(source, now)
+                                emit("gps-watch-refresh provider=${source.provider} attempt=${source.attempts} registered=$restored")
                             }
                         }
                     }
+                    val status = "$policy wakeHeld=${lease?.isHeld == true}"
+                    if (status != lastStatus || lastHealthAt < 0 || now - lastHealthAt >= 15_000L) {
+                        sources.forEach { source ->
+                            val callbackAge = if (source.lastCallback < 0) -1L else now - source.lastCallback
+                            val fixAge = if (source.lastValid < 0) -1L else now - source.lastValid
+                            emit("gps-watch-health provider=${source.provider} $status callbackAgeMs=$callbackAge " +
+                                "fixAgeMs=$fixAge rejection=${source.lastRejection} attempts=${source.attempts}")
+                        }
+                        lastStatus = status
+                        lastHealthAt = now
+                    }
+                    if (!closed.get()) handler.postDelayed(this, 2_000L)
                 }
-                val key = "$status $policy"
-                if (lastHealth != key || status != "healthy" || suspendedMs >= 1_000L) {
-                    diagnostic("gps-watch-health $key callbackAgeMs=$callbackAge fixAgeMs=$fixAge " +
-                        "callbacks=$rawCount rejected=$rejectedCount suspendedMs=$suspendedMs")
-                }
-                lastHealth = key
-                previousElapsed = now
-                previousUptime = uptime
-                rawCount = 0
-                rejectedCount = 0
-                if (!closed.get()) healthHandler.postDelayed(this, 15_000L)
+            }
+        }
+        val policyReceiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                handler.removeCallbacks(healthTick)
+                handler.post(healthTick)
             }
         }
         fun releaseWatchResources() {
-            healthHandler.removeCallbacks(healthTick)
-            synchronized(leaseGuard) {
+            synchronized(guard) {
+                handler.removeCallbacksAndMessages(null)
+                if (receiverRegistered) runCatching { context.unregisterReceiver(policyReceiver) }
+                sources.forEach { source ->
+                    runCatching { source.removeListener() }
+                }
                 runCatching { if (lease?.isHeld == true) lease.release() }
+                thread.quitSafely()
             }
-            registered.forEach { runCatching { manager.removeUpdates(it) } }
         }
         try {
-            providers.forEach { provider ->
-                val listener = object : android.location.LocationListener {
-                    override fun onLocationChanged(location: Location) {
-                        if (closed.get()) return
-                        lastCallbackAt = SystemClock.elapsedRealtime()
-                        rawCount++
-                        if (!precise(context) || !enabled(manager, provider)) {
-                            rejectedCount++
-                            if (stream.invalidate(provider)) {
-                                diagnostic("gps-source-invalid provider=$provider reason=permission-or-disabled")
-                                receive(null, false)
-                            }
-                            return
-                        }
-                        val now = SystemClock.elapsedRealtime()
-                        val stamp = location.elapsedRealtimeNanos / 1_000_000L
-                        val reason = rejection(location, now)
-                        if (reason != null) {
-                            rejectedCount++
-                            if (stream.invalidate(provider, stamp)) {
-                                diagnostic("gps-source-invalid provider=$provider reason=$reason")
-                                receive(null, false)
-                            }
-                            return
-                        }
-                        when (stream.accept(provider, stamp, now, location.accuracy.toDouble())) {
-                            RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                            RouteLocationPolicy.Stream.Decision.ACCEPT -> {
-                                lastAcceptedAt = stamp
-                                silentRefreshAttempted = false
-                                receive(toFix(location), false)
-                            }
-                            RouteLocationPolicy.Stream.Decision.SWITCH -> {
-                                lastAcceptedAt = stamp
-                                silentRefreshAttempted = false
-                                diagnostic("gps-source-switch provider=$provider")
-                                receive(toFix(location), true) // Reset terminal/anchor evidence atomically.
+            synchronized(guard) {
+                sources.forEach { source ->
+                    source.listener = object : android.location.LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            synchronized(guard) {
+                                if (closed.get()) return
+                                val now = SystemClock.elapsedRealtime()
+                                source.lastCallback = now
+                                val stamp = location.elapsedRealtimeNanos / 1_000_000L
+                                val reason = if (!precise(context) || !enabled(manager, source.provider))
+                                    "permission-or-disabled" else rejection(location, now)
+                                if (reason != null) {
+                                    source.lastRejection = reason
+                                    emit("gps-fix-rejected provider=${source.provider} reason=$reason observedAtMs=$stamp")
+                                    if (stream.invalidate(source.provider, stamp)) deliver(null, false)
+                                    return
+                                }
+                                source.lastRejection = "none"
+                                if (stamp > source.lastValid) {
+                                    source.lastValid = stamp
+                                    source.attempts = 0
+                                    source.nextAttempt = 0L
+                                }
+                                val decision = stream.accept(source.provider, stamp, now, location.accuracy.toDouble())
+                                if (decision != RouteLocationPolicy.Stream.Decision.IGNORE) {
+                                    emit("gps-fix-accepted provider=${source.provider} observedAtMs=$stamp")
+                                    deliver(toFix(location), decision == RouteLocationPolicy.Stream.Decision.SWITCH)
+                                }
                             }
                         }
-                    }
-                    override fun onProviderDisabled(providerName: String) {
-                        if (!closed.get() && stream.invalidate(provider)) {
-                            diagnostic("gps-source-invalid provider=$provider reason=disabled")
-                            receive(null, false)
+                        override fun onProviderDisabled(providerName: String) {
+                            synchronized(guard) {
+                                if (!closed.get() && stream.invalidate(source.provider)) deliver(null, false)
+                            }
+                            handler.removeCallbacks(healthTick)
+                            handler.post(healthTick)
+                        }
+                        override fun onProviderEnabled(providerName: String) {
+                            handler.removeCallbacks(healthTick)
+                            handler.post(healthTick)
                         }
                     }
                 }
-                // One unavailable provider must not prevent a working one.
-                if (runCatching {
-                    manager.requestLocationUpdates(provider, preciseRequest(), context.mainExecutor, listener)
-                }.isSuccess) {
-                    registered.add(listener)
-                    registeredProviders.add(provider)
+                val now = SystemClock.elapsedRealtime()
+                sources.forEach { source ->
+                    source.wasEnabled = source.provider in providers
+                    if (source.wasEnabled) register(source, now)
                 }
-            }
-            check(registered.isNotEmpty()) { "위치 갱신 요청 실패" }
-            diagnostic("gps-watch-registered providers=" + registeredProviders.joinToString(","))
-            renewLease()
-            healthHandler.postDelayed(healthTick, 15_000L)
-            // Route calculation just acquired a real location, but a new
-            // listener may wait several seconds for its first callback.
-            // Seed from the newest still-valid framework observation once;
-            // never restamp a cached fix or let it replace a newer callback.
-            context.mainExecutor.execute {
-                if (!closed.get() && precise(context)) {
-                    val candidate = registeredProviders.mapNotNull { provider ->
-                        if (!enabled(manager, provider)) null else
-                            runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
-                                ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
-                                ?.let { provider to it }
-                    }.maxByOrNull { it.second.elapsedRealtimeNanos }
-                    if (candidate != null) {
-                        val (provider, location) = candidate
-                        val now = SystemClock.elapsedRealtime()
-                        if (!closed.get() && precise(context) && enabled(manager, provider) &&
-                            rejection(location, now) == null) {
-                            when (stream.accept(provider, location.elapsedRealtimeNanos / 1_000_000L, now, location.accuracy.toDouble())) {
-                                RouteLocationPolicy.Stream.Decision.IGNORE -> Unit
-                                RouteLocationPolicy.Stream.Decision.ACCEPT -> {
-                                    lastAcceptedAt = location.elapsedRealtimeNanos / 1_000_000L
-                                    receive(toFix(location), false)
-                                }
-                                RouteLocationPolicy.Stream.Decision.SWITCH -> {
-                                    lastAcceptedAt = location.elapsedRealtimeNanos / 1_000_000L
-                                    diagnostic("gps-source-switch provider=$provider")
-                                    receive(toFix(location), true)
-                                }
-                            }
+                check(sources.any { it.registered }) { "위치 갱신 요청 실패" }
+                renew(now)
+                val filter = IntentFilter().apply {
+                    addAction(Intent.ACTION_SCREEN_ON)
+                    addAction(Intent.ACTION_SCREEN_OFF)
+                    addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+                    addAction(PowerManager.ACTION_DEVICE_IDLE_MODE_CHANGED)
+                    addAction(LocationManager.MODE_CHANGED_ACTION)
+                    addAction(LocationManager.PROVIDERS_CHANGED_ACTION)
+                }
+                receiverRegistered = runCatching {
+                    context.registerReceiver(policyReceiver, filter, null, handler, Context.RECEIVER_NOT_EXPORTED)
+                }.isSuccess
+                handler.post(healthTick)
+                handler.post {
+                    synchronized(guard) {
+                        if (!closed.get() && precise(context)) {
+                            val candidate = sources.filter { it.registered && enabled(manager, it.provider) }
+                                .mapNotNull { source ->
+                                    runCatching { manager.getLastKnownLocation(source.provider) }.getOrNull()
+                                        ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
+                                        ?.let { source to it }
+                                }.maxByOrNull { it.second.elapsedRealtimeNanos }
+                            candidate?.let { (source, location) -> source.listener.onLocationChanged(location) }
                         }
                     }
                 }
@@ -380,6 +402,9 @@ internal object OfflineRouteLocation {
         fun signal() { if (wake.availablePermits() == 0) wake.release() }
         val closed = AtomicBoolean(false)
         val registered = mutableListOf<android.location.LocationListener>()
+        val thread = HandlerThread("EDITH-route-acquire").apply { start() }
+        val callbackHandler = Handler(thread.looper)
+        val callbackExecutor = java.util.concurrent.Executor { task -> callbackHandler.post(task) }
         try {
             providers.forEach { provider ->
                 val listener = object : android.location.LocationListener {
@@ -416,7 +441,7 @@ internal object OfflineRouteLocation {
                     }
                 }
                 if (runCatching {
-                    manager.requestLocationUpdates(provider, preciseRequest(NativeRoutePreparationTiming.GPS_WAIT_MS), context.mainExecutor, listener)
+                    manager.requestLocationUpdates(provider, preciseRequest(NativeRoutePreparationTiming.GPS_WAIT_MS), callbackExecutor, listener)
                 }.isSuccess) registered.add(listener) else count(provider + "-registration-failed")
             }
             if (registered.isEmpty()) { report("registration-failed"); return null }
@@ -444,6 +469,7 @@ internal object OfflineRouteLocation {
         } finally {
             closed.set(true)
             registered.forEach { runCatching { manager.removeUpdates(it) } }
+            thread.quitSafely()
         }
     }
 }
