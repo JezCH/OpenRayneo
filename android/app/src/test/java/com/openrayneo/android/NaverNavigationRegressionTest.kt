@@ -889,6 +889,7 @@ class NaverNavigationRegressionTest {
         session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
             .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
         val png = fixturePng(true)
+        var currentPng = png
         assertTrue(png.size in 8193..65536)
         var observedAt = 1000L
         var arrival = false
@@ -898,7 +899,7 @@ class NaverNavigationRegressionTest {
             override val token = "fixture-route"
             override fun observation() = NativeLiveNavigation.Observation(
                 NativePhoneGuidance.Snapshot(observedAt, if (arrival) 4 else 1, 0, 0, 0, -1,
-                    100, 300, -1, "", "", "fixture", false, arrival), png, null)
+                    100, 300, -1, "", "", "fixture", false, arrival), currentPng, null)
             override fun close() {}
         }
         val live = NativeLiveNavigation(session, route)
@@ -1011,13 +1012,24 @@ class NaverNavigationRegressionTest {
             live.written(guidanceAfterRejection, true, 11120L)
             assertNull(live.failure)
             assertNull(live.next(sequence++, 11130L))
+            // Invalid local PNG bytes must not abort the journey either.
+            currentPng = byteArrayOf(1, 2, 3)
             session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 3).toString(), null, 1, 0, 2))
-            val freshView = checkNotNull(live.next(sequence, 11140L))
+            assertNull(live.next(sequence++, 11140L))
+            assertTrue(live.mapRecoveryPending)
+            assertNull(live.failure)
+            observedAt = 11200L
+            val afterInvalid = checkNotNull(live.next(sequence++, 11210L))
+            assertEquals(0x34, message(afterInvalid).type)
+            live.written(afterInvalid, true, 11220L)
+            currentPng = png
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 4).toString(), null, 1, 0, 2))
+            val freshView = checkNotNull(live.next(sequence, 11230L))
             assertEquals(0x35, message(freshView).type)
-            assertEquals(3L, org.json.JSONObject(message(freshView).json!!).getLong("view_generation"))
+            assertEquals(4L, org.json.JSONObject(message(freshView).json!!).getLong("view_generation"))
             // A real/ambiguous socket failure remains terminal for this
             // device session. The connection owner handles route recovery.
-            live.written(freshView, false, 11150L)
+            live.written(freshView, false, 11240L)
             assertNotNull(live.failure)
         }
         live.close()

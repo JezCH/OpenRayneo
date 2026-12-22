@@ -1232,6 +1232,33 @@ internal class BridgeService : Service() {
         }
     }
 
+    private fun liveNavigationStatus(live: NativeLiveNavigation): String {
+        if (live.transportWaiting) return "안경 전송 복구 대기 · 기존 경로 유지"
+        if (live.locationRecoveryPending) {
+            val reason = when {
+                checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) !=
+                    android.content.pm.PackageManager.PERMISSION_GRANTED -> "앱 권한에서 정확한 위치 허용"
+                !foreground || (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) == 0 ->
+                    "앱을 열어 위치 전경 서비스 시작"
+                !offlineGpsEnabled() -> "휴대폰 위치 서비스 켜기"
+                else -> {
+                    val power = getSystemService(android.os.PowerManager::class.java)
+                    val mode = power?.locationPowerSaveMode
+                    val restricted = power?.isInteractive == false &&
+                        mode in setOf(android.os.PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF,
+                            android.os.PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF,
+                            android.os.PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF)
+                    if (restricted || power?.isDeviceIdleMode == true)
+                        "절전 제한 가능성 · 절전 모드/앱 배터리 설정 확인"
+                    else "GPS 또는 경로상 위치 확인 중"
+                }
+            }
+            return "$reason · 기존 경로 유지 · 방향/거리 갱신 대기"
+        }
+        val mapStatus = if (live.mapRecoveryPending) " · 지도 갱신 보류, 방향 안내 유지" else ""
+        return "순정 내비 · " + live.session.displayEvidence + mapStatus
+    }
+
     private fun pumpNativeNavigation() {
         // A waiting stock start is the user's own bounded reason to read the recorder once more:
         // the automatic sequence belongs to the connection, and once it ends nothing else asks.
@@ -1320,8 +1347,8 @@ internal class BridgeService : Service() {
             return
         }
         val now = SystemClock.elapsedRealtime()
-        val displayBefore = probe.session.displayEvidence
         val locationPendingBefore = live.locationRecoveryPending
+        val mapPendingBefore = live.mapRecoveryPending
         val transportPendingBefore = live.transportWaiting
         val write = runCatching { live.next(navProbeTransportSequence++ and 65535, now) }.getOrElse {
             closeNativeStartTest(probe, "순정 내비 경로 데이터 규격 오류")
@@ -1329,13 +1356,13 @@ internal class BridgeService : Service() {
         }
         if (locationPendingBefore != live.locationRecoveryPending)
             diagnosticEvent("navigation-action", if (live.locationRecoveryPending) "gps recovery pending; accepted route retained" else "gps recovery; fresh route observation")
-        if (probe.session.displayEvidence != displayBefore || locationPendingBefore != live.locationRecoveryPending ||
-            transportPendingBefore != live.transportWaiting) {
-            nativeStartTestStatus = if (live.transportWaiting) "안경 전송 복구 대기 · 기존 경로 유지"
-                else if (live.locationRecoveryPending) {
-                    if (!offlineLocationAvailable()) "위치 권한·GPS·배터리 설정 확인 · 기존 경로 유지"
-                    else "GPS 위치 확인 중 · 기존 경로 유지 · 방향/거리 갱신 대기"
-                } else "순정 내비 · " + probe.session.displayEvidence
+        if (mapPendingBefore != live.mapRecoveryPending)
+            diagnosticEvent("navigation-action", "map recovery pending=${live.mapRecoveryPending}; guidance independent")
+        if (transportPendingBefore != live.transportWaiting)
+            diagnosticEvent("navigation-action", "transport waiting=${live.transportWaiting}")
+        val status = liveNavigationStatus(live)
+        if (nativeStartTestStatus != status) {
+            nativeStartTestStatus = status
             notifyUI()
         }
         live.failure?.let { failure ->
@@ -1360,16 +1387,9 @@ internal class BridgeService : Service() {
                 // RayneoConnection already posts completion to this main loop.
                 // A second post can lose a completed write behind a due watchdog.
                 if (nativeStartProbe === probe && !probe.closing) {
-                    val before = probe.session.displayEvidence
-                    val wasTransportWaiting = live.transportWaiting
                     diagnosticEvent("navigation-tx", "stage=complete observedAtMs=${write.observedAtMs} elapsedMs=${SystemClock.elapsedRealtime()} raster=${write.raster != null} success=${result.isSuccess} reason=${result.exceptionOrNull()?.javaClass?.simpleName ?: "none"}")
                     live.written(write, result.isSuccess, SystemClock.elapsedRealtime(),
                         notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted)
-                    if (probe.session.displayEvidence != before || wasTransportWaiting != live.transportWaiting) {
-                        nativeStartTestStatus = if (live.locationRecoveryPending) "GPS 위치 확인 중 · 기존 경로 유지 · 방향/거리 갱신 대기"
-                            else "순정 내비 · " + probe.session.displayEvidence
-                        notifyUI()
-                    }
                     recordNavigationEvidence()
                     pumpNativeNavigation()
                 }
@@ -2177,7 +2197,9 @@ internal class BridgeService : Service() {
         // GPS/foreground-location is checked at START and throughout guidance.
         if (configuredNativeProvider()) return true
         if (verifiedNativeNavCapabilities?.raster == null) return false
-        nativeStartProbe?.takeIf { !it.closing }?.live?.let { return liveNativeSourceMatches(it.route) }
+        nativeStartProbe?.takeIf { !it.closing }?.live?.let {
+            return liveNativeSourceMatches(it.route, requireLocation = false) && nativeRouteSettingsCurrent(it.route)
+        }
         val route = preparedNativeRoute ?: return false
         if (!liveNativeSourceMatches(route)) return false
         val observation = route.observation() ?: return false
