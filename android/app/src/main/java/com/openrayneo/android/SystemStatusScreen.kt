@@ -1134,58 +1134,60 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     }
     val withRows = catalog.features.count { present(it).isNotEmpty() }
     val withIssues = catalog.features.count { f -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP } }
-    Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
-    Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
-    OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
-    TextButton(onClick = { catalogOpen = !catalogOpen },
-        modifier = Modifier.testTag("nexus-catalog-toggle")) {
-        Text(if (catalogOpen) "기능 목록 접기" else "전체 기능 목록 (${catalog.features.size})")
-    }
-        if (catalogOpen || query.isNotBlank()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
-                    ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
-                }
-            }
-            val matching = catalog.search(query, titles).filter { f ->
-                when (filter) {
-                    "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
-                    "observed" -> present(f).isNotEmpty()
-                    "unmapped" -> present(f).isEmpty()
-                    else -> true
-                }
-            }
-            val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
-            fun bucket(f: NexusFeatureCatalog.Feature): String = when {
-                f.id.startsWith("B") -> "base"
-                f.id.drop(1).toInt() <= 14 -> "core"
-                f.id.drop(1).toInt() <= 24 -> "work"
-                else -> "extra"
-            }
-            val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
-            if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                groups.forEach { (id, label) ->
-                    ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
-                }
-            }
-            Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
-            shown.forEach { f ->
-                val (label, tone) = flag(f)
-                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-                    .clickable(role = Role.Button) {
-                        query = ""; catalogOpen = false; select(f.id)
-                        returnToMonitor()
-                    }
-                    .testTag("nexus-catalog-feature-${f.id}")
-                    .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
-                    OpticalStateLine(label, tone)
-                }
-            }
-            if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
-        }
     NexusDesignGraph(current.id, snapshot, ::flag, { id -> query = ""; catalogOpen = false; select(id) }, openEvidence,
         navigation = {
+            // Summary, search and catalog follow the maps so the minimap stays visible immediately
+            // even on narrow 320dp screens at large font sizes.
+            Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
+            Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
+            OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
+            TextButton(onClick = { catalogOpen = !catalogOpen },
+                modifier = Modifier.testTag("nexus-catalog-toggle")) {
+                Text(if (catalogOpen) "기능 목록 접기" else "전체 기능 목록 (${catalog.features.size})")
+            }
+            if (catalogOpen || query.isNotBlank()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
+                        ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
+                    }
+                }
+                val matching = catalog.search(query, titles).filter { f ->
+                    when (filter) {
+                        "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
+                        "observed" -> present(f).isNotEmpty()
+                        "unmapped" -> present(f).isEmpty()
+                        else -> true
+                    }
+                }
+                val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
+                fun bucket(f: NexusFeatureCatalog.Feature): String = when {
+                    f.id.startsWith("B") -> "base"
+                    f.id.drop(1).toInt() <= 14 -> "core"
+                    f.id.drop(1).toInt() <= 24 -> "work"
+                    else -> "extra"
+                }
+                val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
+                if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    groups.forEach { (id, label) ->
+                        ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
+                    }
+                }
+                Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
+                shown.forEach { f ->
+                    val (label, tone) = flag(f)
+                    Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                        .clickable(role = Role.Button) {
+                            query = ""; catalogOpen = false; select(f.id)
+                            returnToMonitor()
+                        }
+                        .testTag("nexus-catalog-feature-${f.id}")
+                        .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                        OpticalStateLine(label, tone)
+                    }
+                }
+                if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
+            }
             // Selection-specific actions follow the map instead of displacing it.
             TextButton(onClick = { openEvidence(null) },
                 modifier = Modifier.testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
