@@ -2087,18 +2087,22 @@ internal class BridgeService : Service() {
     private var automaticRetryAfter = 0L
     private var automaticSuppressed = false
     private var automaticStatus = ""
+    val unifiedCaptionActive get() = automaticSubtitleSid != null && translator.active
+    val unifiedCaptionDetail get() = automaticStatus
+    val unifiedPlaybackAttempt get() = automaticCaptureId != null
 
     private fun automaticSubtitleCurrent(): Boolean =
         automaticSubtitleSid != null && !destroyed && foreground &&
             state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Translation &&
             state.session?.nativeSubtitle?.sid == automaticSubtitleSid &&
-            state.error == null && state.audio.phase != AudioPhase.FAILED && translator.active
+            state.session?.phase != PagePhase.CLOSING && state.error == null && state.audio.phase != AudioPhase.FAILED && translator.active
 
     private fun automaticStatus(detail: String) {
         if (automaticStatus == detail) return
         automaticStatus = detail
-        noteNativeMenu(0x13, detail)
+        diagnosticEvent("caption-input", detail, snapshot = true)
+        notifyUI()
     }
 
     private val automaticPlaybackTick = object : Runnable {
@@ -2129,7 +2133,7 @@ internal class BridgeService : Service() {
         automaticSubtitleSid = sid
         automaticRetryAfter = 0L
         automaticSuppressed = false
-        automaticStatus = ""
+        automaticStatus = "주변 자막 · 재생음 준비 확인 중"
         main.removeCallbacks(automaticPlaybackTick)
         main.post(automaticPlaybackTick)
     }
@@ -2137,6 +2141,7 @@ internal class BridgeService : Service() {
     private fun endAutomaticSubtitle(reason: String?) {
         automaticSubtitleSid = null
         automaticSuppressed = false
+        automaticStatus = ""
         main.removeCallbacks(automaticPlaybackTick)
         if (automaticCaptureId != null) stopMediaCaption(reason)
     }
@@ -2151,6 +2156,7 @@ internal class BridgeService : Service() {
         val options = MediaCaptionOptions(backend = MediaCaptionBackend.SHIZUKU)
         mediaCaptureEpoch = System.currentTimeMillis()
         mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "통합 자막 · 재생음 연결 중")
+        automaticStatus("주변 자막 유지 · 재생음 연결 중")
         try {
             checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options, null, null)))
             mediaCaptureTimeout = Runnable {
@@ -3452,8 +3458,11 @@ internal class BridgeService : Service() {
                 if (beforeSubtitle != null && afterSubtitle != null &&
                     beforeSubtitle.id == afterSubtitle.id && afterSubtitle.nativeSubtitle != null &&
                     afterSubtitle.receivesGlassesAudio &&
-                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused)
+                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused) {
                     translator.setNativeAudioPaused(afterSubtitle.nativePaused)
+                    if (automaticSubtitleSid != null && afterSubtitle.nativePaused && automaticCaptureId != null)
+                        stopMediaCaption("안경 자막 일시정지")
+                }
                 updateAnswerClearTimer()
                 if (state.displayDescription != previous.displayDescription) onLog(state.displayDescription)
                 transition.effects.forEach { effect ->
@@ -6397,7 +6406,7 @@ internal class BridgeService : Service() {
         // totals. The ASR final count belongs to this attempt until the state is cleared.
         val automatic = automaticCaptureId == id
         val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, if (automatic) 0 else translator.mediaFinalCount, reason)
-        mediaCaptionState = cleared
+        mediaCaptionState = if (automatic) MediaCaptionState() else cleared
         mediaCaptureEpoch = 0L
         if (automatic) {
             translator.detachAutomaticPlayback(id)
@@ -6440,6 +6449,7 @@ internal class BridgeService : Service() {
             if (state.session?.nativeSubtitle?.phoneOriginated != true) {
                 translator.stop(); error("실시간 자막 화면을 시작하지 못했습니다")
             }
+            state.session?.nativeSubtitle?.sid?.let(::beginAutomaticSubtitle)
         }
         if (wake && translator.wakeActive) dispatch(GlassesEvent.TranslationText(TranslationView("한국어 호출 대기", KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds")).phrases.first() + ", 질문하세요")))
     }
@@ -6920,6 +6930,7 @@ internal class BridgeService : Service() {
             translator.start(settings.read(), local = local, bundled = bundled)
             dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone("ko-KR", "en-US")))
             check(translator.active && state.intent == DisplayIntent.Translation && state.session?.nativeSubtitle?.phoneOriginated == true) { "번역 화면을 시작하지 못했습니다" }
+            state.session?.nativeSubtitle?.sid?.let(::beginAutomaticSubtitle)
         } catch (error: Exception) {
             translator.stop(error.message ?: "번역 시작 실패")
             if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -8848,13 +8859,14 @@ internal class BridgeService : Service() {
             alwaysOnResumePending, audioLevels.coordinatorState().phase.name, c.mode == ConversationMode.ENROLL)
         val activities = buildList {
             if(c.running || c.stopping || alwaysOnResumePending) add(capture.label)
-            if(mediaCaptionState.busy) add("미디어 자막 " + when(mediaCaptionState.phase) {
+            if(unifiedCaptionActive) add("실시간 자막")
+            else if(mediaCaptionState.busy && !unifiedPlaybackAttempt) add("미디어 자막 " + when(mediaCaptionState.phase) {
                 MediaCapturePhase.CAPTURING -> "실행 중"
                 MediaCapturePhase.STOPPING -> "종료 중"
                 else -> "준비 중"
             })
             if(translator.wakeActive || wakePending) add("호출 대기")
-            else if(translator.active && !mediaCaptionState.busy) add(if(translator.captionOnly) "주변 자막" else "통역")
+            else if(translator.active && !mediaCaptionState.busy && !unifiedCaptionActive) add(if(translator.captionOnly) "주변 자막" else "통역")
             if(speechOutput.speaking) add("음성 출력 중")
             if(c.summarizing) add("기록 요약 중")
             if(agent.running || voiceAiPending) add("AI 응답 대기")

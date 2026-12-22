@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
+import java.util.ArrayDeque
 
 /**
  * One admission lane, not a second recognizer. All samples are mono 16 kHz.

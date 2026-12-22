@@ -117,6 +117,8 @@ internal data class CompanionState(
     val notificationSnapshotAt: Long = 0,
     val notificationReadPhase: NotificationReadPhase = NotificationReadPhase.DISCONNECTED,
     val speechEngineStarted: Boolean = false,
+    val unifiedCaptionActive: Boolean = false,
+    val unifiedCaptionDetail: String = "",
 ) {
     // Derived UI facts: no new persisted or independently mutable state.
     val hasFullLink get() = available && glasses.link.phase == LinkPhase.FULL && !glasses.disconnecting
@@ -132,11 +134,13 @@ internal data class CompanionState(
         aiActiveToolCount, aiAttentionCount, computerRunning)
     val realtimeCaptionActive get() = translationActive && !wakeActive
     val playbackObservation get() = SystemStatusPolicy.playback(mediaCaption.phase.name, mediaCaption.samples.toLong(), mediaCaption.heardNonzero)
-    val captionNeedsAudioCheck get() = available && realtimeCaptionActive && mediaCaption.busy &&
+    val captionNeedsAudioCheck get() = available && realtimeCaptionActive && !unifiedCaptionActive && mediaCaption.busy &&
         SystemStatusPolicy.playbackNeedsCheck(playbackObservation, mediaCaption.samples.toLong())
-    val captionStopEnabled get() = available && realtimeCaptionActive && mediaCaption.phase != MediaCapturePhase.STOPPING
-    val captionStopLabel get() = if (mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료"
+    val captionStopEnabled get() = available && realtimeCaptionActive && (unifiedCaptionActive || mediaCaption.phase != MediaCapturePhase.STOPPING)
+    val captionStopLabel get() = if (!unifiedCaptionActive && mediaCaption.phase == MediaCapturePhase.STOPPING) "자막 종료 중…" else "실시간 자막 종료"
     val realtimeCaptionLabel get() = "실시간 자막 · " + when {
+        unifiedCaptionActive && glasses.session?.nativePaused == true -> "일시정지"
+        unifiedCaptionActive -> "자동 입력"
         mediaCaption.busy -> playbackObservation.status.label
         glasses.session?.nativePaused == true -> "일시정지"
         automaticKoreanCaptions -> "주변 대화 한국어 자동 번역"
@@ -146,6 +150,8 @@ internal data class CompanionState(
     val realtimeCaptionStatus: SystemStatusPolicy.Status get() {
         return when {
             !available -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.UNKNOWN, "미확인")
+            unifiedCaptionActive && glasses.session?.nativePaused == true -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.WAITING, "일시정지")
+            unifiedCaptionActive -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.ACTIVE, "자막 세션 작동 중")
             // Capture startup/shutdown can precede or outlive translator.active.
             mediaCaption.phase == MediaCapturePhase.STARTING || mediaCaption.phase == MediaCapturePhase.STOPPING -> playbackObservation.status
             realtimeCaptionActive && mediaCaption.busy -> playbackObservation.status
@@ -156,7 +162,7 @@ internal data class CompanionState(
             else -> SystemStatusPolicy.Status(SystemStatusPolicy.Phase.OFF, "꺼짐")
         }
     }
-    val captionWorkspace get() = if (mediaCaption.busy || realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR) "caption-media-start" else "captions"
+    val captionWorkspace get() = if (!unifiedCaptionActive && (mediaCaption.busy || realtimeCaptionStatus.phase == SystemStatusPolicy.Phase.ERROR)) "caption-media-start" else "captions"
 
     // Existing conservative Home recording guards, paired with the actual
     // workspace that can resolve them instead of sending every conflict to Memory.
@@ -1101,7 +1107,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 mediaAsrStatus = listOf(s.translator.status, s.translator.mediaTimingSummary()).filter { it.isNotBlank() }.joinToString("\n"),
                 mediaFinalCount = s.translator.mediaFinalCount,
                 mediaTranslation = s.translator.mediaTranslation.state,
-                translationActive = s.translator.active || s.mediaCaptionState.busy,
+                translationActive = s.translator.active || (s.mediaCaptionState.busy && !s.unifiedPlaybackAttempt),
+                unifiedCaptionActive = s.unifiedCaptionActive,
+                unifiedCaptionDetail = s.unifiedCaptionDetail,
                 wakeActive = s.translator.wakeActive,
                 wakePending = s.wakePending,
                 wakeResult = if (!s.translator.wakeActive && !s.wakePending && s.wakeResult.startsWith("호출 대기 ·")) s.translator.status else s.wakeResult,
@@ -1111,8 +1119,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 recordingVisibilityStatus = s.recordingVisibilityStatus,
                 capabilityStatus = s.capabilityStatus,
                 automaticKoreanCaptions = s.translator.automaticKoreanCaptions,
-                captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && !s.mediaCaptionState.busy,
-                captionStatus = if (s.mediaCaptionState.busy) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
+                captionActive = s.translator.active && s.translator.captionOnly && !s.translator.wakeActive && (!s.mediaCaptionState.busy || s.unifiedCaptionActive),
+                captionStatus = if (s.mediaCaptionState.busy && !s.unifiedCaptionActive) "미디어 자막 사용 중" else if (s.translator.captionOnly) s.translator.status else "실시간 자막 꺼짐",
                 translationStatus = if (s.translator.captionOnly) "실시간 번역 꺼짐" else s.translator.status,
                 notificationReadStatus = s.navigation.listenerState.detail,
                 notificationSnapshotAt = s.navigation.lastSnapshotAt,
