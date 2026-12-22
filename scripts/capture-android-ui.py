@@ -1131,8 +1131,7 @@ def nexus_slow_tap(root, token, size, direction=1):
     return tree()[1]
 
 def nexus_zoom_control(root, size, control, direction=1):
-    """Tap one of the zoom toolbar buttons using the visible zoom-level text
-    as the anchor, after centring that toolbar inside the vertical viewport."""
+    """Centre the toolbar vertically, then tap the actual tagged zoom button."""
     level = nexus_tag(root, "nexus-graph-zoom-level", size)
     if level is None:
         node, root = nexus_slow_seek(root, ["nexus-graph-zoom-level"], size, direction)
@@ -1158,11 +1157,25 @@ def nexus_zoom_control(root, size, control, direction=1):
         level = nexus_tag(root, "nexus-graph-zoom-level", size)
         if level is None:
             raise RuntimeError("Nexus zoom toolbar not reachable")
-    lx1, ly1, lx2, ly2 = bounds(level)
-    cy = (ly1 + ly2) // 2
-    cx = {"out": lx1 - 77, "in": lx2 + 77, "center": lx2 + 220, "large": lx2 + 363}[control]
-    adb("shell", "input", "tap", str(cx), str(cy))
-    time.sleep(.8)
+    token = {"out": "nexus-graph-zoom-out", "in": "nexus-graph-zoom-in",
+             "center": "nexus-graph-center", "large": "nexus-graph-large"}[control]
+    button = nexus_tag(root, token, size)
+    if button is None:
+        raise RuntimeError("Nexus zoom control not visible: " + token)
+    if button.get("enabled") == "false":
+        # The upper zoom guard deliberately taps the disabled plus button.
+        # Still require the actual tagged target to lie inside the scroll viewport.
+        width = int(size.split("x")[0])
+        x1, y1, x2, y2 = bounds(button)
+        vx1, vy1, vx2, vy2 = nexus_viewport(root, size)
+        inset = max(2, int(width*.012))
+        v_inset = max(inset, int((vy2-vy1)*.02))
+        if (control != "in" or y2-y1 < width*.09 or y1 < vy1+v_inset or y2 > vy2-v_inset
+                or not vx1+inset <= (x1+x2)//2 <= vx2-inset):
+            raise RuntimeError("Nexus disabled zoom control not safely reachable: " + token)
+    elif nexus_tag(root, token, size, action=True) is None:
+        raise RuntimeError("Nexus zoom control not safely reachable: " + token)
+    tap_node(button)
     return tree()[1]
 
 def nexus_tab_tap(root, token, size):
