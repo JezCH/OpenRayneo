@@ -2113,9 +2113,9 @@ internal class BridgeService : Service() {
         notifyUI()
     }
 
-    private fun stopAutomaticPlayback(reason: String) {
+    private fun stopAutomaticPlayback(reason: String, expected: Boolean = true) {
         if (automaticCaptureId == null || mediaCaptionState.phase == MediaCapturePhase.STOPPING) return
-        automaticNormalStop = true
+        automaticNormalStop = expected
         stopMediaCaption(reason)
     }
 
@@ -2134,15 +2134,40 @@ internal class BridgeService : Service() {
     private fun automaticOutputHint(): CaptionOutputHint = runCatching {
         val attributes = android.media.AudioAttributes.Builder()
             .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
-        val types = automaticAudioManager.getAudioDevicesForAttributes(attributes).map { it.type }
+        val routes = automaticAudioManager.getAudioDevicesForAttributes(attributes).map { device ->
+            when (device.type) {
+                android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> CaptionOutputHint.AUDIBLE
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_HEARING_AID -> CaptionOutputHint.PRIVATE
+                // A2DP by itself could be a speaker. Only inspect the routed
+                // device's class when the existing Bluetooth grant allows it.
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> automaticA2dpHint(device.address)
+                else -> CaptionOutputHint.UNKNOWN
+            }
+        }
         when {
-            types.isEmpty() -> CaptionOutputHint.UNKNOWN
-            types.any { it == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER ||
-                it == android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER } -> CaptionOutputHint.AUDIBLE
-            types.all { it in setOf(android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
-                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET, android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP,
-                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET, android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
-                android.media.AudioDeviceInfo.TYPE_HEARING_AID) } -> CaptionOutputHint.PRIVATE
+            routes.any { it == CaptionOutputHint.AUDIBLE } -> CaptionOutputHint.AUDIBLE
+            routes.isNotEmpty() && routes.all { it == CaptionOutputHint.PRIVATE } -> CaptionOutputHint.PRIVATE
+            else -> CaptionOutputHint.UNKNOWN
+        }
+    }.getOrDefault(CaptionOutputHint.UNKNOWN)
+
+    private fun automaticA2dpHint(address: String): CaptionOutputHint = runCatching {
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address) ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
+            return@runCatching CaptionOutputHint.UNKNOWN
+        val adapter = getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        val deviceClass = adapter?.getRemoteDevice(address)?.bluetoothClass?.deviceClass
+        when (deviceClass) {
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET -> CaptionOutputHint.PRIVATE
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO -> CaptionOutputHint.AUDIBLE
             else -> CaptionOutputHint.UNKNOWN
         }
     }.getOrDefault(CaptionOutputHint.UNKNOWN)
@@ -2162,7 +2187,8 @@ internal class BridgeService : Service() {
                 }.getOrNull()
                 automaticObservedPlaying = playing
                 automaticObservationAt = now
-                translator.automaticPlaybackHint(playing == true, automaticOutputHint())
+                val route = if (playing == true || automaticCaptureId != null) automaticOutputHint() else CaptionOutputHint.UNKNOWN
+                translator.automaticPlaybackHint(playing == true, route)
                 val status = ShizukuPlayback.status()
                 val audioGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                 val ready = status == ShizukuPlayback.Status.READY && audioGranted
@@ -2170,7 +2196,7 @@ internal class BridgeService : Service() {
                 val blocked = translator.automaticPlaybackBlock()
                 when {
                     !ready -> {
-                        stopAutomaticPlayback("재생음 권한 또는 연결 종료")
+                        stopAutomaticPlayback("재생음 권한 또는 연결 종료", expected = false)
                         val notice = if (!audioGranted) "재생음 오디오 권한 필요" else when (status) {
                             ShizukuPlayback.Status.OFFLINE -> "Shizuku 실행 필요"
                             ShizukuPlayback.Status.PERMISSION -> "Shizuku 승인 필요"
@@ -3224,6 +3250,12 @@ internal class BridgeService : Service() {
             disconnect()
         } else if (intent?.action == "STOP_STATUS_CAPTURE") {
             if (foreground) handleNotificationCaptureStop(intent) else stopSelf(startId)
+        } else if (intent?.action == "STOP_MEDIA_CAPTURE") {
+            // The immutable notification is scoped to one attempt, even before
+            // the media service has bound back to this already-running owner.
+            if (foreground && !destroyed) {
+                intent.getStringExtra("id")?.let(::stopMediaCaptureByUser)
+            } else stopSelf(startId)
         } else if (intent?.action == "CANCEL_LOCAL_TIMER") {
             if (foreground) {
                 executeLocalClockCommand(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_CANCEL))
@@ -6441,6 +6473,19 @@ internal class BridgeService : Service() {
         if (mediaCaptionState.id == id) stopMediaCaption(reason)
     }
 
+    fun stopMediaCaptureByUser(id: String) {
+        if (mediaCaptionState.id != id) return
+        // Latch explicit stop even if an earlier failure/idle stop is already
+        // tearing down the same attempt. A late terminal callback cannot retry.
+        if (automaticCaptureId == id) {
+            automaticSuppressed = true
+            automaticNormalStop = false
+            translator.detachAutomaticPlayback(id)
+            automaticStatus("주변 자막 유지 · 재생음 수동 중지")
+        }
+        stopMediaCaption()
+    }
+
     fun mediaCaptureStats(id: String, samples: Long, dropped: Long, rms: Double, firstPcmMs: Long?, heard: Boolean) {
         if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.CAPTURING) return
         mediaCaptionState = mediaCaptionState.copy(samples = samples, dropped = dropped, rms = rms,
@@ -6505,8 +6550,8 @@ internal class BridgeService : Service() {
             automaticNormalStop = false
             if (reason == null && !expected) automaticSuppressed = true
             if (automaticSubtitleCurrent()) {
-                if (expected) automaticStatus("주변 자막 · 재생 대기")
-                else if (automaticSuppressed) automaticStatus("주변 자막 유지 · 재생음 수동 중지")
+                if (automaticSuppressed) automaticStatus("주변 자막 유지 · 재생음 수동 중지")
+                else if (expected) automaticStatus("주변 자막 · 재생 대기")
                 else {
                     automaticRecovery.failed(SystemClock.elapsedRealtime())
                     automaticStatus("주변 자막 유지 · 재생음 연결 실패",

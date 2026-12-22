@@ -111,10 +111,10 @@ internal class AutomaticCaptionInput {
         return result
     }
     /** Only a strong match against recently admitted mic samples can trim media
-     * onset; cap the trim and retain at least 80 ms. Headphones never trim. */
+     * onset; cap the trim and retain at least 80 ms. Unknown or private routes never trim. */
     private fun trimMatchedOnset(frames: List<FloatArray>, now: Long): List<FloatArray> {
         val mic = lastAmbient
-        if (output == CaptionOutputHint.PRIVATE || mic.size < 160 || now - lastAmbientAt > 220) return frames
+        if (output != CaptionOutputHint.AUDIBLE || mic.size < 160 || now - lastAmbientAt > 220) return frames
         val joined = FloatArray(frames.sumOf { it.size })
         var at = 0
         for (frame in frames) { frame.copyInto(joined, at); at += frame.size }

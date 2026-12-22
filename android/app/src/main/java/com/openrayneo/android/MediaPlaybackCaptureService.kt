@@ -144,8 +144,11 @@ internal class MediaPlaybackCaptureService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            if (id != null && intent.getStringExtra("id") == id) requestStop(null)
-            else if (id == null) stopSelf()
+            if (id != null && intent.getStringExtra("id") == id) {
+                val owner = bridge
+                if (owner != null) owner.stopMediaCaptureByUser(checkNotNull(id))
+                else requestStop(null)
+            } else if (id == null) stopSelf()
             return START_NOT_STICKY
         }
         if (id != null) return START_NOT_STICKY
@@ -162,7 +165,7 @@ internal class MediaPlaybackCaptureService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "미디어 자막", NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(this, NOTIFICATION,
-                Intent(this, MediaPlaybackCaptureService::class.java).setAction(ACTION_STOP)
+                Intent(this, BridgeService::class.java).setAction("STOP_MEDIA_CAPTURE")
                     .setData(android.net.Uri.parse("openrayneo-media://stop/" + id)).putExtra("id", id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(this, CHANNEL)

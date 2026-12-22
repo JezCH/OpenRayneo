@@ -104,9 +104,10 @@ internal class LiveTranslator(
 
     // Fixed vocabulary only. Never log credentials or caption text.
     @Synchronized fun automaticPlaybackConfiguration(): String =
-        "engine=${SpeechRounds.engine(config)} language=${SpeechRounds.languageHints(config)} " +
-            "caption=$captionOnly localTranslation=$offlineMode builtIn=${conversationTranslationId != null || nativeDual} " +
-            "separateChannels=${nativeChannelInput != null} compatible=${automaticPlaybackBlock() == null}"
+        "engine=${SpeechRounds.engine(config)} language=${SpeechEnginePolicy.hints(config).filter { it in setOf("ko", "en", "ja", "zh") }.joinToString(",").ifBlank { "auto-or-unknown" }} " +
+            "caption=$captionOnly localTranslation=$offlineMode builtInPrepared=${conversationTranslationId != null || autoKoreanSession != null} " +
+            "builtInRequested=${nativeDual || autoKoreanSession != null} separateChannels=${nativeChannelInput != null} " +
+            "compatible=${automaticPlaybackBlock() == null}"
 
     private var lastCaptionEmissionAt: Long? = null
     /** Stock HUD has only text fields; send an explicitly marked interim status
