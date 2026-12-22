@@ -3042,7 +3042,35 @@ internal class BridgeService : Service() {
     }
     override fun onBind(intent: Intent): IBinder = binder
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == "STOP") {
+        if (intent?.action == CompanionRecoveryAccess.ACTION_WAKE) {
+            // Android presence may start a new process. Fulfil the FGS contract
+            // using connectedDevice only; do not elevate while-in-use location.
+            val wasForeground = foreground
+            if (!foreground) {
+                notificationText = summary()
+                notificationCaptureKey = captureStop()?.let(::captureActionKey)
+                startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                foreground = true
+            }
+            val ticket = CompanionRecoveryAccess.takeWake()
+            var admitted = false
+            if (ticket != null && !destroyed && initialized && !stopAfterDisconnect &&
+                !state.disconnecting && state.link.phase == LinkPhase.DISCONNECTED && ticket.valid()) {
+                val alreadyWaiting = state.link.reconnectWaiting
+                if (alreadyWaiting || supervisor.restoreLast()) {
+                    if (ticket.valid()) {
+                        supervisor.onCompanionAppeared(ticket.address, ticket::valid)
+                        admitted = true
+                    } else if (!alreadyWaiting) supervisor.cancelRetries()
+                }
+            }
+            if (!wasForeground && !admitted && state.link.phase == LinkPhase.DISCONNECTED && !state.link.reconnectWaiting) {
+                foreground = false
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf(startId)
+            }
+            notifyUI()
+        } else if (intent?.action == "STOP") {
             cancelAnswer(AnswerSource.MOBILE_AGENT); closeCodex()
             dispatch(GlassesEvent.StopNavigation)
             stopAfterDisconnect = true
@@ -3444,6 +3472,7 @@ internal class BridgeService : Service() {
         resetAgentProbe()
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "먼저 현재 연결을 끊으세요" }
         if (nativeReconnectRoute != null) cancelNativeStartTest()
+        revokeCompanionRecovery()
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
         updateNotification(); notifyUI()
     }
@@ -3452,12 +3481,17 @@ internal class BridgeService : Service() {
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "연결 시도가 끝나거나 취소된 후 다시 연결하세요" }
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
         startForegroundService(Intent(this, BridgeService::class.java))
+        revokeCompanionRecovery()
         dispatch(GlassesEvent.BeginConnection)
         supervisor.connect(device, bleOnly)
+    }
+    private fun revokeCompanionRecovery() {
+        runCatching { CompanionRecoveryAccess.disable(this) }.onFailure { onLog("자동 감지 해제 설정 저장 실패") }
     }
     fun disconnect() {
         resetAgentProbe()
         resetFocus(); localClock.clear()
+        revokeCompanionRecovery()
         supervisor.forgetRecovery()
         agentServer.cancelDeviceBound("안경 연결 해제")
         cancelPrompterLaunch()
