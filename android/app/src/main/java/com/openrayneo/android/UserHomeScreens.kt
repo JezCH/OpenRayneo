@@ -20,6 +20,10 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.automirrored.outlined.Send
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -104,9 +108,15 @@ private data class HomeActivityAction(
 )
 
 @Composable
-internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit, openQuestion: () -> Unit) {
+internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String) -> Unit, connect: () -> Unit, openQuestion: (Boolean) -> Unit) {
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    fun submitQuestion() {
+        if (model.phoneDraft.isBlank()) return
+        focus.clearFocus()
+        keyboard?.hide()
+        openQuestion(true)
+    }
     val s = model.state
     val linked = s.hasFullLink
     val c = s.conversation
@@ -193,7 +203,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             add(HomeActivityAction("길 안내 세션", "길 안내 제어") { open("navigation") })
         if (s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning)
             add(HomeActivityAction(if (s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY) s.aiQuestionStatus.label else "PC 작업 처리 중",
-                "AI 작업 확인") { navigate(1) })
+                "AI 작업 확인") { open("work") })
         if (s.migration.busy)
             add(HomeActivityAction("기록 이전 중", "기록 이전 확인") { open("record-migration") })
         if (s.mediaTranslation.preparing || s.offlinePreparing)
@@ -287,15 +297,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                         }
                     }
                 }
-                // Stop/recovery stays first. The Home and AI surfaces share one
-                // draft; the arrow opens the actual composer without sending.
+                // Stop/recovery stays first. Submit only on an explicit user
+                // action; the existing EDITH composer owns readiness and send.
                 if (!idleCommand) ToolButton(onClick = runPrimary, enabled = primaryEnabled,
                     modifier = Modifier.fillMaxWidth()) { Text(primaryLabel) }
                 OpticalOutlinedField(model.phoneDraft, { model.phoneDraft = it },
-                    "질문 초안", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    "질문 입력", modifier = Modifier.fillMaxWidth(), maxLines = 2,
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(onSend = { submitQuestion() }),
                     trailingIcon = {
-                        IconButton(onClick = { focus.clearFocus(); keyboard?.hide(); openQuestion() }) {
-                            Icon(Icons.Outlined.ArrowForward, "AI에서 이어서")
+                        IconButton(onClick = { submitQuestion() }, enabled = model.phoneDraft.isNotBlank()) {
+                            Icon(Icons.AutoMirrored.Outlined.Send, "EDITH에 질문 전송")
                         }
                     })
                 if (idleCommand && dailyEntry.kind != SystemStatusPolicy.HomeEntryKind.CONSENT)
@@ -312,10 +324,8 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.aiHasWorkAttention) item(key = "work-attention") {
             // The persistent status strip already reports current work counts.
             // Keep a direct action rather than repeating the same status in a large card.
-            TextButton(onClick = {
-                model.aiWorkOpenRequested = true
-                navigate(1)
-            }, modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
+            TextButton(onClick = { open("work") },
+                modifier = Modifier.fillMaxWidth().heightIn(min = OpticalMetrics.touchTarget)) {
                 Icon(Icons.Outlined.AutoAwesome, null)
                 Spacer(Modifier.width(8.dp))
                 Text(when {
@@ -341,6 +351,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         }
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
+        }
+        item(key = "work-overview-link") {
+            FeatureLink("전체 업무 보기", "진행 · 승인 · 결과 · 일정", Icons.Outlined.Checklist) { open("work") }
         }
         item(key = "core-launch-heading") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
@@ -375,7 +388,7 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         item(key = "assistant-continuity") {
             OpticalPanel {
                 SectionLabel("대화 및 제안")
-                FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion() }
+                FeatureLink("대화 이어가기", "현재 AI 대화 · 답변 및 이전 내용", Icons.AutoMirrored.Outlined.Chat) { openQuestion(false) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 FeatureLink("EDITH의 제안", "기록에서 추천된 일정 및 할 일 확인", Icons.Outlined.AutoAwesome) { open("follow-up-inbox") }
             }
@@ -402,6 +415,11 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
             OpticalLaunchTile("길 안내", "", OpticalCommand.ROUTE, Modifier.fillMaxWidth()) { open("navigation") }
         }
         item { FeatureLink("모든 기능", "자막 · 프롬프터 · 길 안내 · 날씨", Icons.Outlined.Dashboard) { navigate(3) } }
+        item {
+            FeatureLink("Nexus", "전체 기능 연결 · 상태 · 진단", Icons.Outlined.AccountTree) {
+                navigate(CompanionRoutePolicy.NEXUS)
+            }
+        }
         item { SectionLabel("시스템 및 설정") }
         item(key = "home-system-channels") {
             val ai = selectedAiStatus(model)
