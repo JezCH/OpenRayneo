@@ -3045,7 +3045,12 @@ internal class BridgeService : Service() {
     }
     private fun admitCompanionWake(ticket: CompanionRecoveryAccess.Reachability): Boolean {
         if (destroyed || !initialized || !foreground || stopAfterDisconnect) return false
-        if (!ticket.valid() || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return true
+        if (!ticket.valid() || state.disconnecting) return true
+        if (state.link.phase == LinkPhase.CONNECTING) {
+            supervisor.onCompanionAppeared(ticket.address, ticket::valid, ticket.ble, ticket.source, ticket.epoch)
+            return true
+        }
+        if (state.link.phase != LinkPhase.DISCONNECTED) return true
         if (state.link.reconnectWaiting || supervisor.restoreLast(companion = true)) {
             supervisor.onCompanionAppeared(ticket.address, ticket::valid, ticket.ble, ticket.source, ticket.epoch)
         }
@@ -3063,7 +3068,7 @@ internal class BridgeService : Service() {
                 if (runCatching {
                     startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
                 }.isFailure) {
-                    CompanionRecoveryAccess.takeWake()
+                    onLog("자동 감지 백그라운드 서비스 시작 실패 · 다음 OS 감지에서 재평가")
                     stopSelf(startId)
                     return START_NOT_STICKY
                 }

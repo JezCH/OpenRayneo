@@ -71,10 +71,13 @@
         <receiver android:name=".CompanionRecoveryReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
         <receiver android:name=".CompanionRecoveryAclReceiver" android:exported="true">
-            <intent-filter><action android:name="android.bluetooth.device.action.ACL_CONNECTED" /></intent-filter>
+            <intent-filter><action android:name="android.bluetooth.device.action.ACL_CONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECTED" />
+                <action android:name="android.bluetooth.device.action.ACL_DISCONNECT_REQUESTED" /></intent-filter>
         </receiver>
         <service android:name=".OfflineMapReaderService" android:exported="false"
             android:isolatedProcess="true" android:process=":offline_map_reader" />

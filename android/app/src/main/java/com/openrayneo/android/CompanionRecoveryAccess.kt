@@ -40,7 +40,9 @@ internal object CompanionRecoveryAccess {
     private fun log(message: String) { Log.i("EDITH-Recovery", message) }
     private var blocked = false
     private var pauseUntil = 0L
-    private val pending = linkedMapOf<String, Reachability>()
+    private val pending = RecoveryHintInbox<Reachability>({ it.source }, { it.valid() })
+    private var aclEpoch = 0L
+    private var aclPresent = false
     private var lastAdvertisementAt = -30_000L
     private var lastAdvertisementAddress: String? = null
     private var advertisementEpoch = 0L
@@ -121,7 +123,9 @@ internal object CompanionRecoveryAccess {
 
     private fun armScan(c: Context, t: Target) {
         if (scanArmed && scanTarget == t) return
-        if (scanArmed) stopScan(c)
+        // A prior process may have left the same PendingIntent registered.
+        // Replace it once rather than accepting ALREADY_STARTED for stale filters.
+        stopScan(c)
         val scanner = bluetooth(c)?.bluetoothLeScanner ?: return
         val filters = listOf(
             ScanFilter.Builder().setManufacturerData(0x5716, identityBytes(t.classic)).build(),
@@ -130,8 +134,7 @@ internal object CompanionRecoveryAccess {
         val code = scanner.startScan(filters,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setReportDelay(0).build(), scanIntent(c))
-        // SCAN_FAILED_ALREADY_STARTED also means the OS has the registration.
-        scanArmed = code == 0 || code == 1
+        scanArmed = code == 0
         scanTarget = t.takeIf { scanArmed }
         log("filtered-os-scan result=$code")
     }
@@ -143,7 +146,12 @@ internal object CompanionRecoveryAccess {
     /** Reconcile on process entry, boot after unlock, and adapter restart.
      * Never create a new association or a system bond here. */
     fun reconcile(c: Context) {
-        val w = watch(c) ?: return
+        val w = watch(c)
+        if (w == null) {
+            if (scanArmed || prefs(c).getInt("id", -1) >= 0) stopScan(c)
+            pending.clear()
+            return
+        }
         if (association(c, w) == null) {
             log("association-missing; no recovery admitted")
             pending.clear()
@@ -157,7 +165,7 @@ internal object CompanionRecoveryAccess {
         }
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
-    fun adapterOff() { pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
+    fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
     fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + 30_000L; pending.clear() }
     fun resumeManual() { pauseUntil = 0L }
     fun onAuthenticated(c: Context, classic: String) {
@@ -197,7 +205,7 @@ internal object CompanionRecoveryAccess {
     }
     fun disable(c: Context) {
         check(onMain())
-        blocked = true; pending.clear(); armed = null
+        blocked = true; pending.clear(); armed = null; aclPresent = false; aclEpoch++
         val saved = prefs(c)
         val id = saved.getInt("id", -1)
         val address = saved.getString("address", null)
@@ -217,7 +225,7 @@ internal object CompanionRecoveryAccess {
         if (!ticket.valid()) return
         if (live?.invoke(ticket) == true) return
         // Keep the latest verified advertisement, not an expiring 10s ticket.
-        pending[source] = ticket
+        pending.offer(ticket)
         val now = SystemClock.elapsedRealtime()
         if (now - lastWake < 5_000L) return
         lastWake = now
@@ -269,20 +277,29 @@ internal object CompanionRecoveryAccess {
         if (!d.address.equals(t.classic, true)) return
         val transport = intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", BluetoothDevice.TRANSPORT_AUTO)
         if (transport == BluetoothDevice.TRANSPORT_LE) return
+        if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
+            intent.action == BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED) {
+            aclPresent = false; aclEpoch++; pending.remove("acl")
+            log("acl-disconnected classicAddressMatch=true transport=$transport")
+            return
+        }
+        if (!aclPresent) aclEpoch++
+        aclPresent = true
+        val epoch = aclEpoch
         log("acl-connected classicAddressMatch=true bonded=true transport=$transport")
         reconcile(c)
-        offer(c, w, null, "acl") { true }
+        offer(c, w, null, "acl", epoch) { aclPresent && aclEpoch == epoch }
     }
     fun takeWake(): List<Reachability> {
         check(onMain())
-        val result = pending.values.filter { it.valid() }; pending.clear()
-        return result
+        return pending.drain()
     }
     fun onBoot(c: Context) {
         reconcile(c)
-        // If Bluetooth was disabled at boot, the existing supervisor needs to
-        // observe STATE_ON; a dead process cannot rely on that implicit broadcast.
-        if (canRearm(c) && (bluetooth(c)?.isEnabled == false || !scanArmed)) runCatching {
+        // Boot/update must re-establish the single supervisor even if a scan
+        // registered successfully: registration is not proof of callbacks, and
+        // the process must be able to observe subsequent adapter state changes.
+        if (canRearm(c)) runCatching {
             c.startForegroundService(Intent(c, BridgeService::class.java).setAction(ACTION_REARM))
         }.onFailure { log("boot-rearm-start-failed type=" + it.javaClass.simpleName) }
     }
@@ -292,6 +309,10 @@ internal object CompanionRecoveryAccess {
 @Suppress("DEPRECATION")
 class CompanionRecoveryService : CompanionDeviceService() {
     private val adapter by lazy { CompanionRecoveryAccess.adapter(applicationContext) }
+    override fun onDestroy() {
+        adapter.reset()
+        super.onDestroy()
+    }
     override fun onDeviceAppeared(associationInfo: AssociationInfo) {
         Log.i("EDITH-Recovery", "cdm-legacy-appeared")
         adapter.onAssociation(associationInfo.id, associationInfo.deviceMacAddress?.toString(), CompanionPresenceAdapter.Event.APPEARED)
@@ -323,7 +344,7 @@ class CompanionRecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             CompanionRecoveryAccess.ACTION_SCAN -> CompanionRecoveryAccess.onScan(context, intent)
-            Intent.ACTION_BOOT_COMPLETED -> CompanionRecoveryAccess.onBoot(context)
+            Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> CompanionRecoveryAccess.onBoot(context)
         }
     }
 }
@@ -332,6 +353,7 @@ class CompanionRecoveryReceiver : BroadcastReceiver() {
  * protected ACL broadcast is accepted by this exported receiver. */
 class CompanionRecoveryAclReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
-        if (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED) CompanionRecoveryAccess.onAcl(context, intent)
+        if (intent.action in setOf(BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED,
+                BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)) CompanionRecoveryAccess.onAcl(context, intent)
     }
 }

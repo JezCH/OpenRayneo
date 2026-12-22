@@ -64,6 +64,8 @@ internal class ConnectionSupervisor(
     private var aclWakePending = false
     private var aclWakeUsed = false
     private val companionWakeChecks = linkedMapOf<String, () -> Boolean>()
+    private data class DeferredWake(val address: String, val check: () -> Boolean, val ble: String?, val source: String, val epoch: Long)
+    private val deferredWakes = RecoveryHintInbox<DeferredWake>({ it.source }, { runCatching(it.check).getOrDefault(false) })
     private var companionOrigin = false
     private val wakeEpochs = mutableMapOf<String, Long>()
     private var externalWakeAttempts = 0
@@ -95,8 +97,10 @@ internal class ConnectionSupervisor(
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let {
                             val linkTransport = intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", BluetoothDevice.TRANSPORT_AUTO)
                             transport.observeAcl(it, action, linkTransport)
-                            if (action == BluetoothDevice.ACTION_ACL_CONNECTED && linkTransport != BluetoothDevice.TRANSPORT_LE &&
-                                it.address.equals(target?.classicAddress, true)) onSelectedAclConnected(it)
+                            if (linkTransport != BluetoothDevice.TRANSPORT_LE && it.address.equals(target?.classicAddress, true)) {
+                                if (action == BluetoothDevice.ACTION_ACL_CONNECTED) onSelectedAclConnected(it)
+                                else { aclWakePending = false; deferredWakes.remove("acl") }
+                            }
                         }
                     }
                 }
@@ -106,7 +110,7 @@ internal class ConnectionSupervisor(
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                     fastReconnectPending = false
                     aclWakePending = false
-                    companionWakeChecks.clear()
+                    companionWakeChecks.clear(); deferredWakes.clear()
                     CompanionRecoveryAccess.adapterOff()
                     wakeEpochs.clear(); externalWakeAttempts = 0
                     clearWatchDeadline()
@@ -190,7 +194,7 @@ internal class ConnectionSupervisor(
         target = null; waiting = false; automatic = false; failures = 0; fastReconnectPending = false
         scanFallback.reset()
         aclWakePending = false; aclWakeUsed = false; lastAutomaticAttemptAt = 0L
-        companionWakeChecks.clear(); lastCompanionAttemptAt = 0L
+        companionWakeChecks.clear(); deferredWakes.clear(); lastCompanionAttemptAt = 0L
         companionOrigin = false; wakeEpochs.clear(); externalWakeAttempts = 0
         clearWatchDeadline()
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
@@ -221,7 +225,11 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (!address.equals(expected.classicAddress, true)) return
         if (!runCatching(associationStillCurrent).getOrDefault(false)) return
-        if (source in setOf("ble", "cdm") && wakeEpochs[source] != epoch) {
+        if (state.phase == LinkPhase.CONNECTING && !bleOnly && automatic) {
+            deferredWakes.offer(DeferredWake(address, associationStillCurrent, ble, source, epoch))
+            return
+        }
+        if (source in setOf("ble", "cdm", "acl") && wakeEpochs[source] != epoch) {
             wakeEpochs[source] = epoch; externalWakeAttempts = 0
         }
         // Updating target invalidates a running watch's identity reference; do
@@ -328,6 +336,7 @@ internal class ConnectionSupervisor(
         val reason = "기존 시스템 페어링이 해제됨 · 직접 연결 필요"
         linkEvidenceEvent("link-lifecycle", "event=recovery-stopped reason=bond-removed")
         history.event("자동 복구 종료", reason)
+        if (CompanionRecoveryAccess.configured(context)) runCatching { CompanionRecoveryAccess.disable(context) }
         cancelRetries()
         publish(LinkState(LinkPhase.DISCONNECTED, reason, reason))
         report(reason)
@@ -343,12 +352,15 @@ internal class ConnectionSupervisor(
         report(reason)
         failures = (failures + 1).coerceAtMost(cooldowns.lastIndex)
         scheduleWatch(if (fastReconnectPending || aclWakePending) 1_000L else cooldowns[failures], reason)
+        deferredWakes.drain().forEach { onCompanionAppeared(it.address, it.check, it.ble, it.source, it.epoch) }
     }
     private fun startWatch(rearm: Boolean = false) {
         val expected = target ?: return
         if (closed || !waiting || automatic || !adapterEnabled()) return
         clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
+        // Reuse the existing bounded watch cadence to recover an OS scan error.
+        CompanionRecoveryAccess.reconcile(context)
         if (companionOrigin && !CompanionRecoveryAccess.configured(context)) { cancelRetries(); publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨")); return }
         var rejectedCompanionWake = false
         if (fastReconnectPending || aclWakePending || companionWakeChecks.isNotEmpty()) {
@@ -474,7 +486,7 @@ internal class ConnectionSupervisor(
             scanFallback.connected()
             val recovered = automatic
             waiting = false; automatic = false; failures = 0; fastReconnectPending = false; aclWakePending = false; main.removeCallbacks(retry)
-            companionWakeChecks.clear()
+            companionWakeChecks.clear(); deferredWakes.clear()
             externalWakeAttempts = 0; wakeEpochs.clear()
             watchScheduled = false; watching = false; clearWatchDeadline()
             if (!bleOnly && !wasReady) {

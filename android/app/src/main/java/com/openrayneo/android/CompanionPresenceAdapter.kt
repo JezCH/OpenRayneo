@@ -30,6 +30,8 @@ internal class CompanionPresenceAdapter(
     // API 36+: the Android binding maps BLE/BT reachability only, then supplies the ID.
     fun onPresenceEvent(id: Int, event: Event, source: Source = Source.LEGACY) = accept(id, null, event, source)
 
+    fun reset() { validity++; activeWatch = null; present.clear() }
+
     private fun selected() = runCatching(currentWatch).getOrNull()
 
     private fun valid(watch: Watch): Boolean {
@@ -66,4 +68,22 @@ internal class CompanionPresenceAdapter(
             onOwnerThread() && observed == validity && present.isNotEmpty() && valid(watch)
         }
     }
+}
+
+/** Holds reachability evidence while the sole transport owner is busy. Replacing
+ * one source never deletes another source's valid evidence. No time-based expiry
+ * during initialization; validity belongs to the source/consent generation. */
+internal class RecoveryHintInbox<T>(
+    private val source: (T) -> String,
+    private val valid: (T) -> Boolean,
+) {
+    private val hints = linkedMapOf<String, T>()
+    fun offer(hint: T) { if (valid(hint)) hints[source(hint)] = hint }
+    fun remove(source: String) { hints.remove(source) }
+    fun drain(): List<T> {
+        val result = hints.values.filter(valid)
+        hints.clear()
+        return result
+    }
+    fun clear() = hints.clear()
 }
