@@ -241,7 +241,7 @@ internal class MediaPlaybackCaptureService : Service() {
                     pcmWatchdog = null
                     // The existing stop path also invalidates ASR/HUD ownership
                     // and has a bounded service teardown if the reader is stuck.
-                    owner.stopMediaCaption("15초 동안 내부 재생음 PCM 공급 중단 · 재생/캡처 연결 확인 후 다시 시작하세요.")
+                    owner.stopMediaCaptureAttempt(session, "15초 동안 내부 재생음 PCM 공급 중단 · 재생/캡처 연결 확인 필요")
                     return
                 }
                 main.postDelayed(this, MediaPcmProgress.CHECK_MS)

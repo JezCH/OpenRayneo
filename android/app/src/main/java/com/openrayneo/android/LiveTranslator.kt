@@ -85,6 +85,52 @@ internal class LiveTranslator(
     @Volatile var captionOnly = false; private set
     var offlineMode = false; private set
     @Volatile var mediaSessionId: String? = null; private set
+    private var automaticPlaybackId: String? = null
+    private val automaticInput = AutomaticCaptionInput()
+
+    /** Keep the existing local ASR and translation route; do not silently send
+     * newly admitted playback to a cloud recognizer/translator or override the
+     * explicit two-channel mode. */
+    @Synchronized fun canAttachAutomaticPlayback(): Boolean =
+        active && mediaSessionId == null && !wakeActive && nativeChannelInput == null &&
+            SpeechRounds.model(config) != null &&
+            (captionOnly || offlineMode || conversationTranslationId != null || nativeDual)
+
+    @Synchronized fun attachAutomaticPlayback(id: String): Boolean {
+        if (!canAttachAutomaticPlayback() || nativeAudioPaused || automaticPlaybackId != null) return false
+        automaticInput.reset()
+        automaticPlaybackId = id
+        return true
+    }
+
+    @Synchronized fun detachAutomaticPlayback(id: String) {
+        if (automaticPlaybackId != id) return
+        automaticPlaybackId = null
+        automaticInput.reset()
+    }
+
+    @Synchronized fun automaticPlaybackHint(playing: Boolean) { automaticInput.hint(playing) }
+
+    /** Called by the playback worker. No new ASR round, HUD or translation
+     * lease is created. Intentional source suppression is not a capture error. */
+    @Synchronized fun acceptAutomaticPlayback(id: String, pcm: ShortArray, count: Int): Boolean {
+        if (!active || nativeAudioPaused || automaticPlaybackId != id || count !in 1..pcm.size) return false
+        val frames = automaticInput.admitPlayback(FloatArray(count) { pcm[it] / 32768f }, SystemClock.elapsedRealtime())
+        if (frames.isEmpty()) return true
+        val target = asr ?: return false
+        if (!admitLiveInput(target)) return false
+        return try {
+            for (frame in frames) {
+                target.append(frame)
+                captionProgress?.admit(frame.size, SystemClock.elapsedRealtime())
+            }
+            true
+        } catch (error: Exception) {
+            val token = generation; val epoch = roundEpoch
+            main.post { asrEnded(token, epoch, error.message ?: "통합 자막 오디오 처리 실패") }
+            false
+        }
+    }
     private var wakeWindow: KoreanWakeWindow? = null
     private var wakeAction: ((String) -> Unit)? = null
     private var keywordWakeOptions: KoreanWakeOptions? = null
@@ -523,6 +569,8 @@ internal class LiveTranslator(
             active = false
             nativeAudioPaused = false
             mediaSessionId = null
+            automaticPlaybackId = null
+            automaticInput.reset()
             mediaCallbackDispatch = null
             generation++; roundEpoch++
             asr?.cancel(); asr = null
@@ -558,6 +606,7 @@ internal class LiveTranslator(
         synchronized(this) {
             if (!active || mediaSessionId != null || nativeAudioPaused == paused) return
             nativeAudioPaused = paused
+            automaticInput.reset()
             if (paused) {
                 nativePauseEpoch++
                 roundEpoch++
@@ -652,6 +701,7 @@ internal class LiveTranslator(
         // Legacy mode remains one mixed stream; separated mode never averages the inputs.
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
+        if (automaticPlaybackId != null && !automaticInput.admitAmbient(samples, SystemClock.elapsedRealtime())) return
         val target = asr ?: return
         // Stay live: the remote round admits only a bounded, current-session
         // startup buffer and fails explicitly on overflow; local ASR may refuse.
