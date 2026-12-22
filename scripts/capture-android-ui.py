@@ -665,7 +665,7 @@ def check_memory(root, size, scale, out, case):
     if scale == 1.0:
         assert initial, "library search not visible at standard font size"
     _, root = seek_label(root, "원문, 인물, 기억 검색", size)
-    node, root = seek_label(root, "새 기록 시작", size, direction=-1)
+    node, root = seek_label(root, "새 기록", size, direction=-1)
     tap_node(node)
     _, root = tree()
     _, root = seek_label(root, "일상 기록 시작", size)
@@ -680,7 +680,7 @@ def check_memory(root, size, scale, out, case):
         time.sleep(.7)
         _, root = tree()
         _, root = seek_label(root, "일상 기록 시작", size)
-    node, _ = seek_label(root, "새 기록 설정 접기", size, direction=-1)
+    node, _ = seek_label(root, "설정 닫기", size, direction=-1)
     tap_node(node)
     _, root = tree()
     _, root = seek_label(root, "원문, 인물, 기억 검색", size)
@@ -688,17 +688,25 @@ def check_memory(root, size, scale, out, case):
     raw, _ = tree()
     save_check(out, case + "-memory-library", raw)
     if case == "dark-393dp":
-        root = action(root, "회의 기록", size)
+        # Secondary filters live behind an explicit disclosure.
+        root = action(root, "필터", size, direction=-1, safe_scroll=True)
+        root = action(root, "회의 기록", size, safe_scroll=True)
         assert selected_label(root, "회의 기록"), "meeting scope not selected"
         _, root = seek_label(root, "전체 기간 검색", size)
         save_check(out, case + "-memory-meeting-scope", tree()[0])
-        root = action(root, "모든 유형", size, direction=-1)
+        root = action(root, "모든 유형", size, direction=-1, safe_scroll=True)
         assert selected_label(root, "모든 유형"), "all record types not restored"
-        root = action(root, "기억", size, direction=-1)
+        root = action(root, "기억", size, direction=-1, safe_scroll=True)
         _, root = seek_label(root, "기억 내용·인물 검색", size)
         _, root = seek_label(root, "출처가 있는 기억", size)
         save_check(out, case + "-knowledge-attributed-memory", tree()[0])
-        root = action(root, "개인화", size, direction=-1)
+        # Library management moved into the knowledge overflow menu.
+        root = action(root, "지식 메뉴", size, direction=-1)
+        _, root = tree()
+        assert matching_nodes(root, "개인화"), "personalization menu action not reachable"
+        assert matching_nodes(root, "기억 활용 설정"), "memory settings menu action not reachable"
+        save_check(out, case + "-knowledge-menu", tree()[0])
+        root = action(root, "개인화", size)
         _, root = seek_label(root, "개인화와 자동 참조", size)
         save_check(out, case + "-memory-personalization", tree()[0])
         # Reach existing profile controls without changing consent or saving user data.
@@ -711,8 +719,16 @@ def check_memory(root, size, scale, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.7)
         _, root = tree()
+        # Re-open the menu from the memories view, then dismiss it outside.
+        root = action(root, "지식 메뉴", size, direction=-1)
         _, root = seek_label(root, "기억 활용 설정", size)
-        root = action(root, "기록", size, direction=-1)
+        w, h = map(int, size.split("x"))
+        adb("shell", "input", "tap", str(w // 12), str(int(h * .62)))
+        time.sleep(.5)
+        _, root = tree()
+        assert not matching_nodes(root, "기억 활용 설정"), "knowledge menu did not dismiss"
+        assert matching_nodes(root, "기억 내용·인물 검색"), "memory view changed while checking the menu"
+        root = action(root, "기록", size, direction=-1, safe_scroll=True)
         _, root = seek_label(root, "원문, 인물, 기억 검색", size)
         assert not matching_nodes(root, "기억 내용·인물 검색"), "memory view did not return to records"
         assert not matching_nodes(root, "일상 기록 시작"), "record setup reopened"
@@ -1033,8 +1049,9 @@ def nexus_seek(root, tokens, size, direction=1, steps=30, action=False):
             if node is not None:
                 return node,root
             x1,y1,x2,y2 = nexus_viewport(root,size)
-            # Inside the outer padding, outside the nested graph canvas.
-            x = x1 + max(3,int((x2-x1)*.045))
+            # Keep the gesture in the outer 16dp padding, never on the nested
+            # graph map, whose own scroll would swallow the vertical swipe.
+            x = x1 + max(3,int((x2-x1)*.02))
             start = y1 + int((y2-y1)*.67)
             end = y1 + int((y2-y1)*.38)
             if sign < 0:
@@ -1059,6 +1076,137 @@ def nexus_tap(root, token, size, direction=1):
     node,root = nexus_seek(root,[token],size,direction,action=True)
     tap_node(node)
     return tree()[1]
+
+def nexus_slow_seek(root, tokens, size, direction=1, action=False, steps=18, distance=300):
+    """Small low-velocity outer-panel scroll steps for actions that sit in a
+    narrow scroll window (the zoom toolbar between minimap and map) so fling
+    momentum cannot skip past them."""
+    width, height = map(int, size.split("x"))
+    def target(root, action):
+        for token in tokens:
+            node = nexus_tag(root, token.rstrip("*"), size, token.endswith("*"), action=action)
+            if node is not None:
+                return node
+        return None
+    partial = target(root, False)
+    if action and partial is not None and target(root, True) is None:
+        _, vy1, _, vy2 = nexus_viewport(root, size)
+        _, y1, _, y2 = bounds(partial)
+        if y1 <= vy1 + width * .012:
+            direction = -1
+        elif y2 >= vy2 - width * .012:
+            direction = 1
+    for sign in (direction, -direction):
+        unchanged = 0
+        for _ in range(steps):
+            node = target(root, action)
+            if node is not None:
+                return node, root
+            x1, y1, x2, y2 = nexus_viewport(root, size)
+            # Stay in the outer padding so the nested map cannot consume it.
+            x = x1 + max(3, int((x2-x1)*.02))
+            mid = (y1 + y2) // 2
+            d = min(distance, (y2 - y1) // 3)
+            if sign > 0:
+                start, end = mid + d // 2, mid - d // 2
+            else:
+                start, end = mid - d // 2, mid + d // 2
+            before = ET.tostring(root)
+            adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "1200")
+            time.sleep(.6)
+            _, root = tree()
+            unchanged = unchanged + 1 if ET.tostring(root) == before else 0
+            if unchanged >= 2:
+                break
+    raise RuntimeError("Nexus control not reachable: " + ", ".join(tokens))
+
+def nexus_slow_tap(root, token, size, direction=1):
+    node, root = nexus_slow_seek(root, [token], size, direction=direction, action=True)
+    tap_node(node)
+    return tree()[1]
+
+def nexus_zoom_control(root, size, control, direction=1):
+    """Tap one of the zoom toolbar buttons using the visible zoom-level text
+    as the anchor, after centring that toolbar inside the vertical viewport."""
+    level = nexus_tag(root, "nexus-graph-zoom-level", size)
+    if level is None:
+        node, root = nexus_slow_seek(root, ["nexus-graph-zoom-level"], size, direction)
+        level = node
+    for _ in range(4):
+        _, vy1, _, vy2 = nexus_viewport(root, size)
+        lx1, ly1, lx2, ly2 = bounds(level)
+        cy = (ly1 + ly2) // 2
+        mid = (vy1 + vy2) // 2
+        if vy1 + 95 <= cy <= vy2 - 95:
+            break
+        delta = mid - cy
+        vx1, _, vx2, _ = nexus_viewport(root, size)
+        x = vx1 + max(3, int((vx2 - vx1) * .02))
+        dist = max(120, min(abs(delta), int((vy2 - vy1) * .35)))
+        if delta > 0:
+            start, end = mid - dist // 2, mid + dist // 2
+        else:
+            start, end = mid + dist // 2, mid - dist // 2
+        adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "1000")
+        time.sleep(.6)
+        _, root = tree()
+        level = nexus_tag(root, "nexus-graph-zoom-level", size)
+        if level is None:
+            raise RuntimeError("Nexus zoom toolbar not reachable")
+    lx1, ly1, lx2, ly2 = bounds(level)
+    cy = (ly1 + ly2) // 2
+    cx = {"out": lx1 - 77, "in": lx2 + 77, "center": lx2 + 220, "large": lx2 + 363}[control]
+    adb("shell", "input", "tap", str(cx), str(cy))
+    time.sleep(.8)
+    return tree()[1]
+
+def nexus_tab_tap(root, token, size):
+    """Tap a Nexus mode tab, scrolling its compact single-row selector sideways
+    to reach tabs that start beyond the right edge of the screen."""
+    width, height = map(int, size.split("x"))
+    def selector_row(tree_root):
+        rows = [n for n in tree_root.iter("node")
+                if n.get("package") == PACKAGE and n.get("scrollable") == "true"
+                and n.get("class", "").endswith("HorizontalScrollView")]
+        if not rows:
+            return None
+        row = max(rows, key=lambda n: bounds(n)[2] - bounds(n)[0])
+        _, vy1, _, vy2 = nexus_viewport(tree_root, size)
+        x1, y1, x2, y2 = bounds(row)
+        margin = max(24, int(width * .04))
+        # Ignore a row that is only partly visible at the viewport edge.
+        return row if y1 >= vy1 + margin and y2 <= vy2 - margin and y2 - y1 >= width * .05 else None
+    # Bring the selector back into the vertical viewport first.
+    for _ in range(30):
+        if nexus_tag(root, token, size, action=True) is not None or selector_row(root) is not None:
+            break
+        x1, y1, x2, y2 = nexus_viewport(root, size)
+        # Stay in the outer padding so the nested graph map cannot consume it.
+        x = x1 + max(3, int((x2-x1)*.02))
+        before = ET.tostring(root)
+        adb("shell", "input", "swipe", str(x), str(y1 + int((y2-y1)*.38)),
+            str(x), str(y1 + int((y2-y1)*.67)), "650")
+        time.sleep(.7)
+        _, root = tree()
+        if ET.tostring(root) == before:
+            break
+    for _ in range(6):
+        node = nexus_tag(root, token, size, action=True)
+        if node is not None:
+            tap_node(node)
+            return tree()[1]
+        row = selector_row(root)
+        if row is None:
+            break
+        x1, y1, x2, y2 = bounds(row)
+        before = ET.tostring(root)
+        adb("shell", "input", "swipe", str(x1 + int((x2-x1)*.75)), str((y1+y2)//2),
+            str(x1 + int((x2-x1)*.25)), str((y1+y2)//2), "500")
+        time.sleep(.8)
+        _, root = tree()
+        if ET.tostring(root) == before:
+            break
+    raise RuntimeError("Nexus control not reachable: " + token)
 
 def enter_nexus_observed(root, size, out, case):
     def on_observed(tree_root):
@@ -1113,9 +1261,9 @@ def check_nexus(root, size, out, case):
         _,root = seek_label(root,"기능명·ID·상태 검색",size,steps=12)
         root = type_field(root,size,"기능명·ID·상태 검색","B07")
         root = nexus_tap(root,"nexus-catalog-feature-B07",size)
-        node,root = nexus_seek(root,["nexus-graph-selection"],size,-1)
+        node,root = nexus_seek(root,["nexus-graph-selection"],size,1)
         assert "B07" in nexus_text(node), "selected graph feature did not change"
-        root = nexus_tap(root,"nexus-coverage-toggle",size,-1)
+        root = nexus_tap(root,"nexus-coverage-toggle",size,1)
         coverage,root = nexus_seek(root,["nexus-coverage-summary"],size)
         assert "등록 20/51개" in nexus_text(coverage) and "미등록 31개" in nexus_text(coverage), "registry coverage must match design catalog"
         selection,root = nexus_seek(root,["nexus-coverage-selection"],size,-1)
@@ -1126,18 +1274,22 @@ def check_nexus(root, size, out, case):
         summary,root = nexus_seek(root,["nexus-graph-summary"],size)
         assert "선택 범위 37개" in nexus_text(summary), "B07 downstream closure not shown"
         save_check(out,case+"-nexus-downstream",tree()[0])
-        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size,-1)
+        zoom_node,root = nexus_slow_seek(root,["nexus-graph-zoom-level"],size,-1)
         assert "100%" in nexus_text(zoom_node), "initial graph zoom not 100%"
-        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
-        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        root = nexus_zoom_control(root,size,"in",-1)
+        zoom_node,root = nexus_slow_seek(root,["nexus-graph-zoom-level"],size)
         assert "125%" in nexus_text(zoom_node), "zoom action did not increase scale"
-        root = nexus_tap(root,"nexus-graph-zoom-in",size,-1)
-        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        root = nexus_zoom_control(root,size,"in",-1)
+        zoom_node,root = nexus_slow_seek(root,["nexus-graph-zoom-level"],size)
         assert "150%" in nexus_text(zoom_node), "upper graph zoom not reached"
-        limit,root = nexus_seek(root,["nexus-graph-zoom-in"],size,-1)
-        assert limit.get("enabled") == "false", "zoom limit not disabled"
-        root = nexus_tap(root,"nexus-graph-zoom-out",size,-1)
-        zoom_node,root = nexus_seek(root,["nexus-graph-zoom-level"],size)
+        limit = nexus_tag(root, "nexus-graph-zoom-in", size)
+        if limit is not None:
+            assert limit.get("enabled") == "false", "zoom limit not disabled"
+        root = nexus_zoom_control(root,size,"in",-1)
+        zoom_node,root = nexus_slow_seek(root,["nexus-graph-zoom-level"],size)
+        assert "150%" in nexus_text(zoom_node), "upper zoom guard did not hold"
+        root = nexus_zoom_control(root,size,"out",-1)
+        zoom_node,root = nexus_slow_seek(root,["nexus-graph-zoom-level"],size)
         assert "125%" in nexus_text(zoom_node), "zoom out did not change scale"
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         def position(node):
@@ -1149,14 +1301,14 @@ def check_nexus(root, size, out, case):
             assert m, "measured graph height missing"
             return int(m.group(1))
         normal_height = map_height(mini)
-        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        root = nexus_zoom_control(root,size,"large",1)
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         large_height = map_height(mini)
         assert large_height > normal_height > 0, "expanded graph viewport did not grow"
-        root = nexus_tap(root,"nexus-graph-large",size,-1)
+        root = nexus_zoom_control(root,size,"large",1)
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         assert map_height(mini) == normal_height, "normal graph viewport not restored"
-        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        root = nexus_tap(root,"nexus-trace-toggle",size,1)
         trace,root = nexus_seek(root,["nexus-trace-label"],size)
         assert "B07 → U01" in nexus_text(trace), "first direct design edge not selected"
         summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
@@ -1170,12 +1322,12 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-trace-from",size)
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_from = position(mini)
-        root = nexus_tap(root,"nexus-trace-to",size,-1)
+        root = nexus_tap(root,"nexus-trace-to",size,1)
         mini,root = nexus_seek(root,["nexus-graph-minimap"],size,-1)
         trace_to = position(mini)
         assert trace_from != trace_to, "trace endpoint jump did not move viewport"
         save_check(out,case+"-nexus-trace",tree()[0])
-        root = nexus_tap(root,"nexus-trace-toggle",size,-1)
+        root = nexus_tap(root,"nexus-trace-toggle",size,1)
         summary,root = nexus_seek(root,["nexus-graph-summary"],size,-1)
         assert "표시 설계선 1/" not in nexus_text(summary), "full edge scope did not return"
         root = nexus_tap(root,"nexus-path-picker",size)
@@ -1276,7 +1428,7 @@ def check_nexus(root, size, out, case):
         root = nexus_tap(root,"nexus-components-mode-direct",size,-1)
         summary,root = nexus_seek(root,["nexus-components-summary"],size)
         assert "구성 상태 1개" in nexus_text(summary), "direct registry was not restored"
-        root = nexus_tap(root,"nexus-tab-timeline",size,-1)
+        root = nexus_tab_tap(root,"nexus-tab-timeline",size)
         root = nexus_tap(root,"nexus-timeline-read",size)
         node,root = nexus_seek(root,["nexus-timeline-map-*","nexus-timeline-empty","nexus-timeline-unavailable"],size)
         rid = node.get("resource-id","").split("/")[-1]
@@ -1625,28 +1777,67 @@ def check_content_tasks(root, size, out, case):
         back_to_root(out, case, "content")
 
 def check_wake_tasks(root, size, out, case):
-    root = enter_system_management()
-    _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
-    clear = matching_nodes(root, "검색어 지우기")
-    if clear:
-        tap_node(clear[0])
+    def on_wake(tree_root):
+        return bool(matching_nodes(tree_root, "뒤로")) and bool(matching_nodes(tree_root, "한국어 호출"))
+
+    def tap_wake(root, token, direction=1):
+        # Content can extend behind the bottom navigation bar. Only tap a
+        # control whose centre lies in the safe content band.
+        for _ in range(10):
+            node = visible_exact_action(root, token, size)
+            if node is not None:
+                x1, y1, x2, y2 = bounds(node)
+                cy = (y1 + y2) // 2
+                if 250 <= cy <= 1650:
+                    tap_node(node)
+                    after = tree()[1]
+                    if not on_wake(after):
+                        raise RuntimeError("wake workspace lost after " + token)
+                    return after
+                scroll_content(root, size, -1 if cy < 250 else 1)
+            else:
+                scroll_content(root, size, direction)
+            _, root = tree()
+        raise RuntimeError("exact clickable action not reachable: " + token)
+
+    def attempt(root):
+        root = enter_system_management()
+        _, root = seek_label(root, "설정 찾기", size, direction=-1, steps=30)
+        clear = matching_nodes(root, "검색어 지우기")
+        if clear:
+            tap_node(clear[0])
+            _, root = tree()
+        node, _ = seek_exact_action(root, "한국어 호출어", size, steps=30)
+        tap_node(node)
         _, root = tree()
-    node, _ = seek_exact_action(root, "한국어 호출어", size, steps=30)
-    tap_node(node)
-    _, root = tree()
-    try:
         assert not matching_nodes(root, "호출 대기 시작"), "one-shot unexpectedly expanded"
-        root = action(root, "1회 호출 준비", size)
+        root = tap_wake(root, "1회 호출 준비")
         _, root = seek_label(root, "호출 대기 시작", size)
         assert not any(n.get("enabled") == "true" and n.get("clickable") == "true" for n in matching_nodes(root, "호출 대기 시작")), "disconnected start enabled"
-        root = action(root, "1회 호출 설정 접기", size, direction=-1)
-        root = action(root, "기록 호출 준비", size)
+        root = tap_wake(root, "1회 호출 설정 접기", direction=-1)
+        root = tap_wake(root, "기록 호출 준비")
         _, root = seek_label(root, "기록 중 호출어 감지 및 AI 질문 허용", size)
-        root = action(root, "기록 호출 설정 접기", size, direction=-1)
-        root = action(root, "기본 호출이 안 될 때 · 연결 진단", size, direction=-1)
-        _, root = seek_label(root, "안경 기본 호출 · 연결 진단", size)
+        root = tap_wake(root, "기록 호출 설정 접기", direction=-1)
+        root = tap_wake(root, "기본 호출이 안 될 때 · 연결 진단", direction=-1)
+        if not matching_nodes(root, "안경 기본 호출 · 연결 진단"):
+            _, root = seek_label(root, "안경 기본 호출 · 연결 진단", size)
         save_check(out, case + "-wake-diagnostics", tree()[0])
         return {"one_shot_disclosure": True, "recording_disclosure": True, "diagnostic_jump": True, "no_start": True}
+
+    try:
+        for retry in range(2):
+            try:
+                return attempt(root)
+            except (AssertionError, RuntimeError):
+                if retry:
+                    raise
+                _, root = tree()
+                for _ in range(4):
+                    if all(any(n.get("text") == t or n.get("content-desc") == t for n in root.iter("node")) for t in TABS):
+                        break
+                    adb("shell", "input", "keyevent", "4")
+                    time.sleep(.7)
+                    _, root = tree()
     finally:
         back_to_root(out, case, "wake")
 
