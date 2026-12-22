@@ -40,6 +40,7 @@ internal object CompanionRecoveryAccess {
     private fun log(message: String) { Log.i("EDITH-Recovery", message) }
     private var blocked = false
     private var pauseUntil = 0L
+    const val MANUAL_PAUSE_MS = 30_000L
     private val pending = RecoveryHintInbox<Reachability>({ it.source }, { it.valid() })
     private var aclEpoch = 0L
     private var aclPresent = false
@@ -166,7 +167,7 @@ internal object CompanionRecoveryAccess {
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
     fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
-    fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + 30_000L; pending.clear() }
+    fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + MANUAL_PAUSE_MS; pending.clear() }
     fun resumeManual() { pauseUntil = 0L }
     fun onAuthenticated(c: Context, classic: String) {
         val old = prefs(c).getString("classic", null)

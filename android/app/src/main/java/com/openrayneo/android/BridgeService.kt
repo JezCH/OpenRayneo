@@ -2263,6 +2263,7 @@ internal class BridgeService : Service() {
     val stopwatchRunning get() = localClock.watchRunning
     private var stopAfterDisconnect = false
     private var restoreTask: Runnable? = null
+    private var manualRecoveryResume: Runnable? = null
     private var autoClearFor: AnswerRef? = null
     private var clearAnswerTask: Runnable? = null
     private var clearAnswerTarget: GlassesEvent.RestoreAnswer? = null
@@ -2844,7 +2845,7 @@ internal class BridgeService : Service() {
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) },
             resumeInitialRestore = {
                 if (hostVisible && !stopAfterDisconnect) restoreLastConnection()
-                else if (foreground && !stopAfterDisconnect && CompanionRecoveryAccess.canRearm(this)) supervisor.restoreLast(companion = true)
+                else if (foreground && !stopAfterDisconnect && manualRecoveryResume == null && CompanionRecoveryAccess.canRearm(this)) supervisor.restoreLast(companion = true)
             })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
@@ -3079,7 +3080,7 @@ internal class BridgeService : Service() {
             val rearm = intent?.action != CompanionRecoveryAccess.ACTION_WAKE && CompanionRecoveryAccess.canRearm(this)
             if (rearm) {
                 CompanionRecoveryAccess.reconcile(this)
-                if (!state.link.reconnectWaiting && state.link.phase == LinkPhase.DISCONNECTED) supervisor.restoreLast(companion = true)
+                if (manualRecoveryResume == null && !state.link.reconnectWaiting && state.link.phase == LinkPhase.DISCONNECTED) supervisor.restoreLast(companion = true)
             }
             val admitted = rearm || state.link.reconnectWaiting
             if (!wasForeground && !admitted && state.link.phase == LinkPhase.DISCONNECTED && !state.link.reconnectWaiting) {
@@ -3480,17 +3481,36 @@ internal class BridgeService : Service() {
     val connectionHealth: String get() = supervisor.health
     fun refreshConnectionPermissions() = supervisor.permissionsChanged()
     fun restoreLastConnection() {
-        if (destroyed || !initialized || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return
+        if (destroyed || !initialized || manualRecoveryResume != null || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return
         if (supervisor.restoreLast()) {
             runCatching { startForegroundService(Intent(this, BridgeService::class.java)) }
                 .onFailure { supervisor.cancelRetries(); onLog("자동 연결 서비스 시작 실패") }
         }
     }
+    private fun cancelManualRecoveryResume() {
+        manualRecoveryResume?.let(main::removeCallbacks)
+        manualRecoveryResume = null
+        CompanionRecoveryAccess.resumeManual()
+    }
     fun scan() {
         resetAgentProbe()
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "먼저 현재 연결을 끊으세요" }
         if (nativeReconnectRoute != null) cancelNativeStartTest()
+        cancelManualRecoveryResume()
         CompanionRecoveryAccess.pauseManual()
+        if (CompanionRecoveryAccess.configured(this)) {
+            // Manual discovery is a temporary pause, not consent revocation.
+            // Resume even if the OS never sends a second APPEARED callback.
+            manualRecoveryResume = Runnable {
+                manualRecoveryResume = null
+                CompanionRecoveryAccess.resumeManual()
+                if (!destroyed && !stopAfterDisconnect && !state.disconnecting &&
+                    state.link.phase == LinkPhase.DISCONNECTED && CompanionRecoveryAccess.canRearm(this)) {
+                    runCatching { startForegroundService(Intent(this, BridgeService::class.java).setAction(CompanionRecoveryAccess.ACTION_REARM)) }
+                        .onFailure { onLog("수동 검색 후 자동 감지 재개 실패") }
+                }
+            }.also { main.postDelayed(it, CompanionRecoveryAccess.MANUAL_PAUSE_MS) }
+        }
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
         updateNotification(); notifyUI()
     }
@@ -3499,16 +3519,18 @@ internal class BridgeService : Service() {
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "연결 시도가 끝나거나 취소된 후 다시 연결하세요" }
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
         startForegroundService(Intent(this, BridgeService::class.java))
-        CompanionRecoveryAccess.resumeManual()
+        cancelManualRecoveryResume()
         if (!bleOnly && device.classicAddress != null && CompanionRecoveryAccess.target(this)?.classic?.let { !it.equals(device.classicAddress, true) } == true) revokeCompanionRecovery()
         dispatch(GlassesEvent.BeginConnection)
         supervisor.connect(device, bleOnly)
     }
     fun disableCompanionRecovery() {
+        cancelManualRecoveryResume()
         CompanionRecoveryAccess.disable(this)
         supervisor.cancelRecoveryForRevocation()
     }
     private fun revokeCompanionRecovery() {
+        cancelManualRecoveryResume()
         runCatching { CompanionRecoveryAccess.disable(this) }.onFailure { onLog("자동 감지 해제 설정 저장 실패") }
     }
     fun disconnect() {

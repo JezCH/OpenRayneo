@@ -220,7 +220,7 @@ internal class ConnectionSupervisor(
         onSelectedReachable({ device.address }, null)
 
     // The OS adapter supplies a current association on this supervisor's main handler.
-    fun onCompanionAppeared(address: String, associationStillCurrent: () -> Boolean, ble: String? = null, source: String = "cdm", epoch: Long = 0) {
+    fun onCompanionAppeared(address: String, associationStillCurrent: () -> Boolean, ble: String? = null, source: String = "cdm", epoch: Long = 0, fresh: Boolean = true) {
         if (android.os.Looper.myLooper() != main.looper) return
         val expected = target ?: return
         if (!address.equals(expected.classicAddress, true)) return
@@ -229,8 +229,11 @@ internal class ConnectionSupervisor(
             deferredWakes.offer(DeferredWake(address, associationStillCurrent, ble, source, epoch))
             return
         }
-        if (source in setOf("ble", "cdm", "acl") && wakeEpochs[source] != epoch) {
-            wakeEpochs[source] = epoch; externalWakeAttempts = 0
+        if (source in setOf("ble", "cdm") && wakeEpochs[source] != epoch) {
+            wakeEpochs[source] = epoch
+            // Our own failed GATT/SPP attempt can itself generate a presence
+            // callback. Replay that hint without replenishing the retry budget.
+            if (fresh) externalWakeAttempts = 0
         }
         // Updating target invalidates a running watch's identity reference; do
         // so only when a wake is admitted and the actual address has changed.
@@ -352,7 +355,7 @@ internal class ConnectionSupervisor(
         report(reason)
         failures = (failures + 1).coerceAtMost(cooldowns.lastIndex)
         scheduleWatch(if (fastReconnectPending || aclWakePending) 1_000L else cooldowns[failures], reason)
-        deferredWakes.drain().forEach { onCompanionAppeared(it.address, it.check, it.ble, it.source, it.epoch) }
+        deferredWakes.drain().forEach { onCompanionAppeared(it.address, it.check, it.ble, it.source, it.epoch, fresh = false) }
     }
     private fun startWatch(rearm: Boolean = false) {
         val expected = target ?: return
