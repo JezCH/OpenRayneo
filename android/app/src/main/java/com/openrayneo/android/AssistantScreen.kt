@@ -46,6 +46,7 @@ import org.json.JSONObject
 @Composable
 internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisible: Boolean = false,
     homeQuestionRequested: Boolean = false, onHomeQuestionOpened: () -> Unit = {},
+    homeSubmitDraft: String? = null,
     openMemory: (MemoryAttachmentTrace.Source) -> Unit, configure: (String) -> Unit) {
     var mobile by rememberSaveable { mutableStateOf(true) }
     var executeTask by remember(model.aiLegacy) { mutableStateOf(false) }
@@ -89,7 +90,12 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     LaunchedEffect(homeQuestionRequested) {
         if (homeQuestionRequested) {
             mobile = true
-            onHomeQuestionOpened()
+            if (homeSubmitDraft != null) {
+                // Home sends a normal EDITH question, never a previously
+                // selected PC executor or legacy explicit durable-task mode.
+                executeTask = false
+                directQuestionOnly = false
+            }
         }
     }
     val source = if (mobile) AnswerSource.MOBILE_AGENT else AnswerSource.COMPUTER_CODEX
@@ -213,6 +219,23 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val computerList = rememberLazyListState()
     val list = if (mobile) phoneList else computerList
     var followLatest by remember(source) { mutableStateOf(true) }
+    // Use the same exact readiness gate and send handler as the composer.
+    // Consume before submitting; never retry later when readiness changes.
+    LaunchedEffect(homeQuestionRequested, mobile, executeTask, directQuestionOnly) {
+        if (homeQuestionRequested && mobile &&
+            (homeSubmitDraft == null || (!executeTask && !directQuestionOnly))) {
+            val requested = homeSubmitDraft
+            onHomeQuestionOpened()
+            if (requested != null) {
+                if (model.phoneDraft == requested && requested.isNotBlank() && inputReady && !running && !interactiveBlocked) {
+                    followLatest = true
+                    model.send(AnswerSource.MOBILE_AGENT, executeTask = false, questionOnly = phoneQuestionOnly)
+                } else {
+                    model.notice = "전송하지 않았습니다. 질문 초안을 유지했습니다."
+                }
+            }
+        }
+    }
     val scrollScope = rememberCoroutineScope()
     LaunchedEffect(list, source) {
         snapshotFlow { list.isScrollInProgress to list.canScrollForward }
