@@ -1424,8 +1424,8 @@ def check_settings_tasks(root, size, out, case):
         adb("shell", "input", "keyevent", "4")
         time.sleep(.8)
 
-def action(root, token, size, direction=1):
-    node, _ = seek_exact_action(root, token, size, direction=direction)
+def action(root, token, size, direction=1, safe_scroll=False):
+    node, _ = seek_exact_action(root, token, size, direction=direction, safe_scroll=safe_scroll)
     tap_node(node)
     return tree()[1]
 
@@ -1780,7 +1780,7 @@ def main():
                         find_tab(root, title)
                     visible = labels(root)
                     required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
-                                2: ("오늘의 계획", "작업 및 승인"), 3: ("전체 기능",),
+                                2: ("오늘의 계획", "작업 및 승인"), 3: ("기능 찾기", "대화·언어"),
                                 4: ("Nexus", "현재 문제")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
@@ -1804,7 +1804,7 @@ def main():
                         try:
                             enter_tab("EDITH")
                             _, root = tree()
-                            root = action(root, "AI에서 이어서", size, direction=-1)
+                            root = action(root, "AI에서 이어서", size, direction=-1, safe_scroll=True)
                             result = check_ai(root, size, scale, a.out, case)
                             checks.append({"case": case, "check": "ai-setup-input", "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
