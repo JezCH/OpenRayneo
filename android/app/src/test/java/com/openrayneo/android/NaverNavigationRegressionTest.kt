@@ -1035,6 +1035,33 @@ class NaverNavigationRegressionTest {
         live.close()
     }
 
+    @Test fun gpsRecoveryRearmsOnlyOnActualEligibilityOrMeasurement() {
+        val gps = RouteLocationPolicy.Recovery()
+        val fused = RouteLocationPolicy.Recovery()
+        assertFalse(gps.claim(1_000L, true, true, 1_000L))
+        assertFalse(fused.claim(1_000L, true, true, 1_000L))
+        assertTrue(gps.claim(16_000L, true, true, 1_000L))
+        assertFalse(gps.claim(30_999L, true, true, 16_000L))
+        assertTrue(gps.claim(31_000L, true, true, 16_000L))
+        assertTrue(gps.claim(61_000L, true, true, 31_000L))
+        assertFalse(gps.claim(200_000L, true, true, 61_000L))
+        assertEquals(3, gps.attempts)
+        assertEquals(0, fused.attempts)
+        // Actual restriction, then permission/provider/power restoration:
+        // re-register even with a recent callback and an old success flag.
+        assertFalse(gps.claim(201_000L, false, true, 200_999L))
+        assertTrue(gps.claim(202_000L, true, true, 201_999L))
+        assertEquals(1, gps.attempts)
+        assertFalse(gps.claim(203_000L, true, false, 202_000L))
+        assertTrue(gps.claim(217_000L, true, false, 202_000L))
+        gps.validMeasurement()
+        assertEquals(0, gps.attempts)
+        assertFalse(gps.claim(218_000L, true, true, 218_000L))
+        // Independent provider failure does not share GPS's retry budget.
+        assertTrue(fused.claim(218_000L, true, false, 217_999L))
+        assertEquals(1, fused.attempts)
+    }
+
     @Test fun exactTurnOnlyNeverGuessFromEtaOrConflict() {
         val p = KoreanNavigationText
         assertEquals(KoreanNavigationText.Instruction("우회전", 300), p.parse(listOf("300m 앞에서 우회전")))

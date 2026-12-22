@@ -50,6 +50,33 @@ internal object RouteLocationPolicy {
         else -> null
     }
 
+    /** Per-provider recovery admission. Only actual permission/provider/power
+     * eligibility restoration or a newly valid measurement rearms the budget.
+     * A screen toggle with no eligibility change cannot reset it. */
+    class Recovery {
+        private var eligibleBefore: Boolean? = null
+        var attempts = 0
+            private set
+        private var nextAttempt = 0L
+
+        fun validMeasurement() {
+            attempts = 0
+            nextAttempt = 0L
+        }
+
+        fun claim(now: Long, eligible: Boolean, registered: Boolean, lastActivity: Long): Boolean {
+            val restored = eligible && eligibleBefore == false
+            eligibleBefore = eligible
+            if (!eligible) return false
+            if (restored) validMeasurement()
+            val silent = !registered || lastActivity < 0L || now - lastActivity >= 15_000L
+            if ((!restored && !silent) || attempts >= 3 || now < nextAttempt) return false
+            ++attempts
+            nextAttempt = now + (15_000L shl (attempts - 1))
+            return true
+        }
+    }
+
     /** Keep a healthy source rather than alternating correlated fixes from two
      * providers, unless a substantially more accurate fresh fix is available.
      * A switch resets route progress/terminal evidence; timestamps still advance.
@@ -158,15 +185,12 @@ internal object OfflineRouteLocation {
             var lastCallback = -1L
             var lastValid = -1L
             var lastRejection = "none"
-            var attempts = 0
-            var nextAttempt = 0L
-            var wasEnabled = false
+            val recovery = RouteLocationPolicy.Recovery()
         }
         val sources = listOf(LocationManager.FUSED_PROVIDER, LocationManager.GPS_PROVIDER)
             .filter { runCatching { manager.hasProvider(it) }.getOrDefault(false) }
             .map { Source(it) }
         var lastRenewal = -1L
-        var lastPolicy = ""
         var lastHealthAt = -1L
         var lastStatus = ""
         var receiverRegistered = false
@@ -195,13 +219,14 @@ internal object OfflineRouteLocation {
             }.onFailure {
                 emit("gps-register-failed provider=${source.provider} reason=${it.javaClass.simpleName}")
             }.isSuccess
-            if (ok) source.registered = true
+            source.registered = ok
             return ok
         }
         fun renew(now: Long) {
-            if (lastRenewal >= 0L && now - lastRenewal < 15_000L) return
-            lastRenewal = now
-            runCatching { lease?.acquire(60_000L) }.onFailure {
+            if (lastRenewal >= 0L && now - lastRenewal < 15_000L && lease?.isHeld == true) return
+            // A failed acquire is retried on the next health tick, not after
+            // another 15 seconds without a CPU lease.
+            runCatching { lease?.acquire(60_000L); lastRenewal = now }.onFailure {
                 emit("gps-wake-lease-unavailable reason=${it.javaClass.simpleName}")
             }
         }
@@ -211,7 +236,7 @@ internal object OfflineRouteLocation {
                     if (closed.get()) return
                     val now = SystemClock.elapsedRealtime()
                     renew(now)
-                    val allowed = precise(context) && manager.isLocationEnabled
+                    val allowed = precise(context) && runCatching { manager.isLocationEnabled }.getOrDefault(false)
                     val mode = power?.locationPowerSaveMode
                     val screenOff = power?.isInteractive == false
                     val restrictedAll = screenOff &&
@@ -220,31 +245,28 @@ internal object OfflineRouteLocation {
                     val restrictedGps = screenOff && mode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF
                     val policy = "allowed=$allowed restrictedAll=$restrictedAll restrictedGps=$restrictedGps idle=${power?.isDeviceIdleMode} " +
                         "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} locationMode=$mode"
-                    val policyChanged = policy != lastPolicy
-                    lastPolicy = policy
                     sources.forEach { source ->
                         val enabledNow = allowed && enabled(manager, source.provider)
-                        val enabledChanged = enabledNow != source.wasEnabled
-                        source.wasEnabled = enabledNow
                         if (!enabledNow) {
                             if (stream.invalidate(source.provider)) deliver(null, false)
                             source.lastRejection = "permission-or-disabled"
-                        } else if (!restrictedAll && !(restrictedGps && source.provider == LocationManager.GPS_PROVIDER) &&
-                            power?.isDeviceIdleMode != true) {
-                            if (policyChanged || enabledChanged) {
-                                source.attempts = 0
-                                source.nextAttempt = now
+                            // Permission/provider disable can revoke a request.
+                            // Do not treat its old successful registration as live.
+                            if (source.registered) {
+                                runCatching { source.removeListener() }
+                                source.registered = false
                             }
-                            // Each silent provider has its own bounded recovery budget.
-                            // Inaccurate but arriving fixes are not a registration failure.
-                            val silent = !source.registered ||
-                                now - maxOf(source.lastRegistration, source.lastCallback) >= 15_000L
-                            if (silent && source.attempts < 3 && now >= source.nextAttempt) {
-                                source.attempts++
-                                source.nextAttempt = now + (15_000L shl (source.attempts - 1))
-                                val restored = register(source, now)
-                                emit("gps-watch-refresh provider=${source.provider} attempt=${source.attempts} registered=$restored")
-                            }
+                        }
+                        val eligible = enabledNow && !restrictedAll &&
+                            !(restrictedGps && source.provider == LocationManager.GPS_PROVIDER) &&
+                            power?.isDeviceIdleMode != true
+                        // Leave existing registrations alive during throttling/idle:
+                        // Android may still deliver legitimate foreground fixes.
+                        // Re-arm immediately when this provider becomes eligible.
+                        if (source.recovery.claim(now, eligible, source.registered,
+                                maxOf(source.lastRegistration, source.lastCallback))) {
+                            val restored = register(source, now)
+                            emit("gps-watch-refresh provider=${source.provider} attempt=${source.recovery.attempts} registered=$restored")
                         }
                     }
                     val status = "$policy wakeHeld=${lease?.isHeld == true}"
@@ -253,7 +275,7 @@ internal object OfflineRouteLocation {
                             val callbackAge = if (source.lastCallback < 0) -1L else now - source.lastCallback
                             val fixAge = if (source.lastValid < 0) -1L else now - source.lastValid
                             emit("gps-watch-health provider=${source.provider} $status callbackAgeMs=$callbackAge " +
-                                "fixAgeMs=$fixAge rejection=${source.lastRejection} attempts=${source.attempts}")
+                                "fixAgeMs=$fixAge rejection=${source.lastRejection} attempts=${source.recovery.attempts}")
                         }
                         lastStatus = status
                         lastHealthAt = now
@@ -300,8 +322,7 @@ internal object OfflineRouteLocation {
                                 source.lastRejection = "none"
                                 if (stamp > source.lastValid) {
                                     source.lastValid = stamp
-                                    source.attempts = 0
-                                    source.nextAttempt = 0L
+                                    source.recovery.validMeasurement()
                                 }
                                 val decision = stream.accept(source.provider, stamp, now, location.accuracy.toDouble())
                                 if (decision != RouteLocationPolicy.Stream.Decision.IGNORE) {
@@ -325,8 +346,7 @@ internal object OfflineRouteLocation {
                 }
                 val now = SystemClock.elapsedRealtime()
                 sources.forEach { source ->
-                    source.wasEnabled = source.provider in providers
-                    if (source.wasEnabled) register(source, now)
+                    if (source.provider in providers) register(source, now)
                 }
                 check(sources.any { it.registered }) { "위치 갱신 요청 실패" }
                 renew(now)
