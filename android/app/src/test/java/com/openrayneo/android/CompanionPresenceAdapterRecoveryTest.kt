@@ -52,6 +52,29 @@ class CompanionPresenceAdapterRecoveryTest {
         assertTrue(inbox.drain().isEmpty())
     }
 
+    @Test fun advertisementFreshnessUsesObservationNotDeliveryTime() {
+        assertTrue(recentRecoveryAdvertisement(100_000L, 100_000L))
+        assertTrue(recentRecoveryAdvertisement(100_000L, 40_001L))
+        assertFalse(recentRecoveryAdvertisement(100_000L, 40_000L))
+        assertFalse(recentRecoveryAdvertisement(100_000L, 39_999L))
+        assertFalse(recentRecoveryAdvertisement(100_000L, 100_001L))
+        assertFalse(recentRecoveryAdvertisement(0L, -1L))
+        data class Hint(val source: String, val valid: () -> Boolean)
+        var now = 100_000L
+        var lastSeen = 90_000L
+        val inbox = RecoveryHintInbox<Hint>({ it.source }, { it.valid() })
+        val ble = Hint("ble") { recentRecoveryAdvertisement(now, lastSeen) }
+        val classic = Hint("acl") { true }
+        inbox.offer(ble)
+        inbox.offer(classic)
+        now = 150_000L
+        assertEquals(listOf("acl"), inbox.drain().map { it.source })
+        now = 151_000L
+        lastSeen = 150_000L
+        inbox.offer(ble)
+        assertEquals(listOf("ble"), inbox.drain().map { it.source })
+    }
+
     @Test fun unboundServiceCannotKeepOldPresenceValid() {
         val w = CompanionPresenceAdapter.Watch(7, "AA:BB:CC:DD:EE:FF", 1)
         var check: (() -> Boolean)? = null

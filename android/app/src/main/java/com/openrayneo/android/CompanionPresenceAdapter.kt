@@ -70,9 +70,14 @@ internal class CompanionPresenceAdapter(
     }
 }
 
+/** ScanResult timestamps are elapsed-realtime observations, not callback delivery
+ * times. A delayed callback must not turn historical presence into fresh evidence. */
+internal fun recentRecoveryAdvertisement(nowMs: Long, observedMs: Long): Boolean =
+    observedMs >= 0L && nowMs >= observedMs && nowMs - observedMs < 60_000L
+
 /** Holds reachability evidence while the sole transport owner is busy. Replacing
- * one source never deletes another source's valid evidence. No time-based expiry
- * during initialization; validity belongs to the source/consent generation. */
+ * one source never deletes another source's valid evidence. Validity belongs
+ * to the source (including observation freshness) and consent generation. */
 internal class RecoveryHintInbox<T>(
     private val source: (T) -> String,
     private val valid: (T) -> Boolean,

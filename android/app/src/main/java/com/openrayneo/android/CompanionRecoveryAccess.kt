@@ -39,7 +39,7 @@ internal object CompanionRecoveryAccess {
     private fun onMain() = Looper.myLooper() == Looper.getMainLooper()
     private fun log(message: String) { Log.i("EDITH-Recovery", message) }
     private var blocked = false
-    private var pauseUntil = 0L
+    private var manualPaused = false
     const val MANUAL_PAUSE_MS = 30_000L
     private val pending = RecoveryHintInbox<Reachability>({ it.source }, { it.valid() })
     private var aclEpoch = 0L
@@ -100,7 +100,7 @@ internal object CompanionRecoveryAccess {
             (bluetooth(c)?.isEnabled == false || target(c) != null)
     }.getOrDefault(false)
     private fun allowed(c: Context, w: CompanionPresenceAdapter.Watch): Boolean =
-        SystemClock.elapsedRealtime() >= pauseUntil && watch(c) == w && association(c, w) != null && target(c) != null
+        !manualPaused && watch(c) == w && association(c, w) != null && target(c) != null
 
     private fun observe(c: Context, id: Int, address: String, start: Boolean) {
         val m = manager(c)
@@ -167,8 +167,8 @@ internal object CompanionRecoveryAccess {
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
     fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
-    fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + MANUAL_PAUSE_MS; pending.clear() }
-    fun resumeManual() { pauseUntil = 0L }
+    fun pauseManual() { manualPaused = true; pending.clear() }
+    fun resumeManual() { manualPaused = false }
     fun onAuthenticated(c: Context, classic: String) {
         val old = prefs(c).getString("classic", null)
         if (old != null && !old.equals(classic, true)) disable(c)
@@ -225,7 +225,8 @@ internal object CompanionRecoveryAccess {
         val ticket = Reachability(classic, ble, source, epoch) { allowed(c, w) && current() }
         if (!ticket.valid()) return
         if (live?.invoke(ticket) == true) return
-        // Keep the latest verified advertisement, not an expiring 10s ticket.
+        // Retain independent current evidence; BLE freshness is based on the
+        // actual scan observation rather than a blanket 10s cold-start timeout.
         pending.offer(ticket)
         val now = SystemClock.elapsedRealtime()
         if (now - lastWake < 5_000L) return
@@ -250,26 +251,31 @@ internal object CompanionRecoveryAccess {
         if (!allowed(c, w)) return
         val results = intent.getParcelableArrayListExtra(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT, ScanResult::class.java) ?: return
         val expected = identityBytes(t.classic)
-        val result = results.lastOrNull { r ->
+        val now = SystemClock.elapsedRealtime()
+        val result = results.asSequence().filter { r ->
             val data = r.scanRecord?.getManufacturerSpecificData(0x5716)
-            r.isConnectable && if (data != null) {
-                data.size >= expected.size && data.copyOfRange(0, expected.size).contentEquals(expected)
-            } else r.device.address.equals(t.ble, true)
-        } ?: return
+            recentRecoveryAdvertisement(now, r.timestampNanos / 1_000_000L) &&
+                r.isConnectable && if (data != null) {
+                    data.size >= expected.size && data.copyOfRange(0, expected.size).contentEquals(expected)
+                } else r.device.address.equals(t.ble, true)
+        }.maxByOrNull { it.timestampNanos } ?: return
         val ble = result.device.address
         if (!BluetoothAdapter.checkBluetoothAddress(ble)) return
-        val now = SystemClock.elapsedRealtime()
+        val observed = result.timestampNanos / 1_000_000L
         val previous = lastAdvertisementAt
+        if (observed <= previous) return // delayed/duplicate observations cannot renew an epoch
         val changed = !ble.equals(lastAdvertisementAddress, true)
-        if (changed || now - previous >= 60_000L) advertisementEpoch++
-        lastAdvertisementAt = now
+        if (changed || observed - previous >= 60_000L) advertisementEpoch++
+        lastAdvertisementAt = observed
         lastAdvertisementAddress = ble
         // Log an actual identity match on arrival/address change, not every packet.
-        if (changed || now - previous >= 60_000L) log("advertisement manufacturerIdentity=${result.scanRecord?.getManufacturerSpecificData(0x5716) != null} addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
+        if (changed || observed - previous >= 60_000L) log("advertisement manufacturerIdentity=${result.scanRecord?.getManufacturerSpecificData(0x5716) != null} addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
         if (!changed && now - lastAdvertisementOffer < 2_000L) return
         lastAdvertisementOffer = now
         val epoch = advertisementEpoch
-        offer(c, w, ble, "ble", epoch) { advertisementEpoch == epoch }
+        offer(c, w, ble, "ble", epoch) {
+            advertisementEpoch == epoch && recentRecoveryAdvertisement(SystemClock.elapsedRealtime(), lastAdvertisementAt)
+        }
     }
     fun onAcl(c: Context, intent: Intent) {
         val w = watch(c) ?: return

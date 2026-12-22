@@ -2264,6 +2264,7 @@ internal class BridgeService : Service() {
     private var stopAfterDisconnect = false
     private var restoreTask: Runnable? = null
     private var manualRecoveryResume: Runnable? = null
+    private var manualRecoveryResumeDue = false
     private var autoClearFor: AnswerRef? = null
     private var clearAnswerTask: Runnable? = null
     private var clearAnswerTarget: GlassesEvent.RestoreAnswer? = null
@@ -2762,7 +2763,10 @@ internal class BridgeService : Service() {
         speechOutput = KoreanSpeechOutput(this, main, ::notifyUI, ::speechPlaybackAllowed)
         LocalModels.keepResident(this, settings.read())
         supervisor = ConnectionSupervisor(this, main,
-            { dispatch(GlassesEvent.LinkChanged(it)) }, { devices[it.bluetooth.address] = it; notifyUI() },
+            { link ->
+                dispatch(GlassesEvent.LinkChanged(link))
+                if (manualRecoveryResumeDue && link.phase != LinkPhase.SCANNING) main.post { finishManualRecoveryIfReady() }
+            }, { devices[it.bluetooth.address] = it; notifyUI() },
             { frame, source -> runCatching {
                 runCatching { traceIncomingFeature(frame, source) }
                 if (frame.protocol == 0x06) {
@@ -3490,7 +3494,17 @@ internal class BridgeService : Service() {
     private fun cancelManualRecoveryResume() {
         manualRecoveryResume?.let(main::removeCallbacks)
         manualRecoveryResume = null
+        manualRecoveryResumeDue = false
         CompanionRecoveryAccess.resumeManual()
+    }
+    private fun finishManualRecoveryIfReady() {
+        if (!manualRecoveryResumeDue || destroyed || state.link.phase == LinkPhase.SCANNING) return
+        cancelManualRecoveryResume()
+        if (!stopAfterDisconnect && !state.disconnecting &&
+            state.link.phase == LinkPhase.DISCONNECTED && CompanionRecoveryAccess.canRearm(this)) {
+            runCatching { startForegroundService(Intent(this, BridgeService::class.java).setAction(CompanionRecoveryAccess.ACTION_REARM)) }
+                .onFailure { onLog("수동 검색 후 자동 감지 재개 실패") }
+        }
     }
     fun scan() {
         resetAgentProbe()
@@ -3502,13 +3516,10 @@ internal class BridgeService : Service() {
             // Manual discovery is a temporary pause, not consent revocation.
             // Resume even if the OS never sends a second APPEARED callback.
             manualRecoveryResume = Runnable {
-                manualRecoveryResume = null
-                CompanionRecoveryAccess.resumeManual()
-                if (!destroyed && !stopAfterDisconnect && !state.disconnecting &&
-                    state.link.phase == LinkPhase.DISCONNECTED && CompanionRecoveryAccess.canRearm(this)) {
-                    runCatching { startForegroundService(Intent(this, BridgeService::class.java).setAction(CompanionRecoveryAccess.ACTION_REARM)) }
-                        .onFailure { onLog("수동 검색 후 자동 감지 재개 실패") }
-                }
+                manualRecoveryResumeDue = true
+                // A delayed scan completion must not overlap automatic restore.
+                // Its link-state callback finishes the pause when it actually ends.
+                finishManualRecoveryIfReady()
             }.also { main.postDelayed(it, CompanionRecoveryAccess.MANUAL_PAUSE_MS) }
         }
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
