@@ -54,7 +54,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 OpticalStateLine("이전 보고값 · 현재 기기 상태 미확인", OpticalStatusTone.ACTION)
             if (snapshot.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         }
-        CompanionRecoveryControls(model, connected)
+        SettingsSection("자동 재연결") { CompanionRecoveryControls(model, connected) }
         if (model.config.optBoolean(NativeLiveRewind.CONSENT_KEY)) {
             SettingsSection("최근 음성 전사 허용") {
                 Note("다이얼로 다시 보기를 실행할 때 기존 음성을 휴대폰 내장 모델로 전사하도록 허용되어 있습니다. 연결 여부와 관계없이 철회할 수 있습니다.")

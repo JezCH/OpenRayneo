@@ -3049,7 +3049,13 @@ internal class BridgeService : Service() {
             if (!foreground) {
                 notificationText = summary()
                 notificationCaptureKey = captureStop()?.let(::captureActionKey)
-                startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                if (runCatching {
+                    startForeground(1, notification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
+                }.isFailure) {
+                    CompanionRecoveryAccess.takeWake()
+                    stopSelf(startId)
+                    return START_NOT_STICKY
+                }
                 foreground = true
             }
             val ticket = CompanionRecoveryAccess.takeWake()

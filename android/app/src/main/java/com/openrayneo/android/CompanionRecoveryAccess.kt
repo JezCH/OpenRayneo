@@ -38,13 +38,13 @@ internal object CompanionRecoveryAccess {
     fun configured(c: Context) = !blocked && prefs(c).getInt("id", -1) >= 0
     fun target(c: Context): Target? = runCatching {
         if (c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||
-            c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) return null
+            c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) return@runCatching null
         val saved = AppSettings(c, "last_authenticated_glasses").read()
         val classic = saved.optString("classic")
         val ble = saved.optString("ble")
-        if (!BluetoothAdapter.checkBluetoothAddress(classic) || !BluetoothAdapter.checkBluetoothAddress(ble)) return null
-        val bluetooth = c.getSystemService(BluetoothManager::class.java).adapter ?: return null
-        if (!bluetooth.isEnabled || bluetooth.getRemoteDevice(classic).bondState != BluetoothDevice.BOND_BONDED) return null
+        if (!BluetoothAdapter.checkBluetoothAddress(classic) || !BluetoothAdapter.checkBluetoothAddress(ble)) return@runCatching null
+        val bluetooth = c.getSystemService(BluetoothManager::class.java).adapter ?: return@runCatching null
+        if (!bluetooth.isEnabled || bluetooth.getRemoteDevice(classic).bondState != BluetoothDevice.BOND_BONDED) return@runCatching null
         Target(classic, ble)
     }.getOrNull()
 
