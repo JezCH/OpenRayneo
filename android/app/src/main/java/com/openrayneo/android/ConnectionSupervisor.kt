@@ -63,6 +63,8 @@ internal class ConnectionSupervisor(
     // a selected peer's actual ACL_CONNECTED broadcast, not scan silence.
     private var aclWakePending = false
     private var aclWakeUsed = false
+    private var companionWakeCheck: (() -> Boolean)? = null
+    private var lastCompanionAttemptAt = 0L
     private var lastAutomaticAttemptAt = 0L
     private val aclWakeMinGapMs = 10_000L
     private val remembered = AppSettings(context, "last_authenticated_glasses")
@@ -99,6 +101,7 @@ internal class ConnectionSupervisor(
                 BluetoothAdapter.STATE_OFF, BluetoothAdapter.STATE_TURNING_OFF -> {
                     fastReconnectPending = false
                     aclWakePending = false
+                    companionWakeCheck = null
                     clearWatchDeadline()
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
@@ -179,6 +182,7 @@ internal class ConnectionSupervisor(
         target = null; waiting = false; automatic = false; failures = 0; fastReconnectPending = false
         scanFallback.reset()
         aclWakePending = false; aclWakeUsed = false; lastAutomaticAttemptAt = 0L
+        companionWakeCheck = null; lastCompanionAttemptAt = 0L
         clearWatchDeadline()
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
@@ -196,26 +200,40 @@ internal class ConnectionSupervisor(
     /** ACL only indicates reachability of a selected device, not app
      * ownership or RNLink authentication. No attempt during an active
      * connection, after explicit cancel, without a bond, or on another peer. */
-    private fun onSelectedAclConnected(device: BluetoothDevice) {
+    private fun onSelectedAclConnected(device: BluetoothDevice) =
+        onSelectedReachable({ device.address }, null)
+
+    // The OS adapter supplies a current association on this supervisor's main handler.
+    fun onCompanionAppeared(address: String, associationStillCurrent: () -> Boolean) {
+        if (android.os.Looper.myLooper() != main.looper) return
+        onSelectedReachable({ address }, associationStillCurrent)
+    }
+
+    private fun onSelectedReachable(addressForEvent: () -> String, associationStillCurrent: (() -> Boolean)?) {
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
             fastReconnectPending || aclWakePending || !adapterEnabled()) return
-        if (!device.address.equals(expected.classicAddress, true) &&
-            !device.address.equals(expected.bluetooth.address, true)) return
+        val address = addressForEvent()
+        if (!address.equals(expected.classicAddress, true) &&
+            !address.equals(expected.bluetooth.address, true)) return
         val now = android.os.SystemClock.elapsedRealtime()
+        // Fresh CDM presence shares the short transport gap, not the ACL-only
+        // five-minute budget. Neither signal can start a parallel connection.
+        if (lastCompanionAttemptAt > 0L && now - lastCompanionAttemptAt < aclWakeMinGapMs) return
         if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt <
-            (if (aclWakeUsed) 300_000L else aclWakeMinGapMs)) return
-        // A later genuine ACL event is new reachability evidence, unlike scan silence.
-        // Re-admit it after cooldown, not by a recurring background connection loop.
+            (if (associationStillCurrent == null && aclWakeUsed) 300_000L else aclWakeMinGapMs)) return
         if (!confirmedBond(expected)) return
-        aclWakeUsed = true
+        if (associationStillCurrent != null && !runCatching(associationStillCurrent).getOrDefault(false)) return
+        companionWakeCheck = associationStillCurrent
+        if (associationStillCurrent == null) aclWakeUsed = true
         aclWakePending = true
         // Stop the old scan and its callback generation before scheduling the
         // existing single recovery owner. A shortened window is not silence.
-        if (watching) reportPresenceWindow("acl-wake")
+        val wake = if (associationStillCurrent == null) "acl" else "companion"
+        if (watching) reportPresenceWindow("$wake-wake")
         transport.stopPresenceWatch()
-        linkEvidenceEvent("link-lifecycle", "event=selected-acl-wake-reconnect transportAndOwnerUnknown=true")
+        linkEvidenceEvent("link-lifecycle", "event=selected-$wake-wake-reconnect transportAndOwnerUnknown=true")
         scheduleWatch(1_000L)
     }
     private fun confirmedBond(expected: RayneoConnection.Device): Boolean = runCatching {
@@ -300,13 +318,25 @@ internal class ConnectionSupervisor(
         if (closed || !waiting || automatic || !adapterEnabled()) return
         clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
+        var rejectedCompanionWake = false
         if (fastReconnectPending || aclWakePending) {
-            val reason = if (aclWakePending) "selected-acl-connected" else "live-link-loss"
+            val check = companionWakeCheck
+            val reason = when {
+                check != null -> "selected-companion-appeared"
+                aclWakePending -> "selected-acl-connected"
+                else -> "live-link-loss"
+            }
+            rejectedCompanionWake = check != null && !runCatching(check).getOrDefault(false)
+            companionWakeCheck = null
             fastReconnectPending = false; aclWakePending = false
-            if (confirmedBond(expected)) {
+            if (!rejectedCompanionWake && confirmedBond(expected)) {
                 transport.stopPresenceWatch()
                 watching = false; waiting = false; automatic = true
-                beginAutomaticAttempt()
+                if (check == null) beginAutomaticAttempt()
+                else {
+                    lastCompanionAttemptAt = android.os.SystemClock.elapsedRealtime()
+                    scanFallback.connectionAttempt()
+                }
                 linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=$reason")
                 runCatching { transport.connect(expected, automatic = true) }
                     .onFailure { transport.abortConnection(it.message ?: "직접 재연결 실패") }
@@ -316,7 +346,8 @@ internal class ConnectionSupervisor(
         // Only a remembered authenticated, still-bonded target reaches this point.
         // Android's passive GATT connect is an alternative to app scan callbacks,
         // not a second connection owner. Never retry it endlessly while absent.
-        if (scanFallback.eligible) {
+        // A revoked CDM event only restores passive watching this turn.
+        if (!rejectedCompanionWake && scanFallback.eligible) {
             if (confirmedBond(expected) && scanFallback.claim()) {
                 transport.stopPresenceWatch()
                 watching = false; waiting = false; automatic = true
@@ -330,7 +361,7 @@ internal class ConnectionSupervisor(
         // A callback-blind filtered scan can stay silent forever even when
         // the remembered glasses return. Reuse the existing bounded direct
         // connection path at a slow cadence; no extra scan, timer or pairing.
-        if (scanFallback.blindDirectEligible && confirmedBond(expected) && scanFallback.claimBlindDirect()) {
+        if (!rejectedCompanionWake && scanFallback.blindDirectEligible && confirmedBond(expected) && scanFallback.claimBlindDirect()) {
             transport.stopPresenceWatch()
             watching = false; waiting = false; automatic = true
             beginAutomaticAttempt()
@@ -373,7 +404,7 @@ internal class ConnectionSupervisor(
         if (closed || !waiting || automatic || bleOnly || !adapterEnabled() ||
             state.phase != LinkPhase.DISCONNECTED || !confirmedBond(expected)) return
         val now = android.os.SystemClock.elapsedRealtime()
-        if (now - lastAutomaticAttemptAt < 300_000L) return
+        if (now - maxOf(lastAutomaticAttemptAt, lastCompanionAttemptAt) < 300_000L) return
         // A partial window is not additional silence, but actual observed
         // advertisements invalidate the earlier silent-window premise.
         if (watching) {
@@ -407,6 +438,7 @@ internal class ConnectionSupervisor(
             scanFallback.connected()
             val recovered = automatic
             waiting = false; automatic = false; failures = 0; fastReconnectPending = false; aclWakePending = false; main.removeCallbacks(retry)
+            companionWakeCheck = null
             watchScheduled = false; watching = false; clearWatchDeadline()
             if (!bleOnly && !wasReady) {
                 connectedAt = android.os.SystemClock.elapsedRealtime()
