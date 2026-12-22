@@ -1082,12 +1082,14 @@ def nexus_tap(root, token, size, direction=1):
     tap_node(node)
     return tree()[1]
 
-def nexus_slow_seek(root, tokens, size, direction=1, action=False, steps=18, distance=300):
+def nexus_slow_seek(root, tokens, size, direction=1, action=False, steps=18, distance=300, accept=None):
     """Small low-velocity outer-panel scroll steps for actions that sit in a
     narrow scroll window (the zoom toolbar between minimap and map) so fling
     momentum cannot skip past them."""
     width, height = map(int, size.split("x"))
     def target(root, action):
+        if action and accept is not None:
+            return accept(root)
         for token in tokens:
             node = nexus_tag(root, token.rstrip("*"), size, token.endswith("*"), action=action)
             if node is not None:
@@ -1123,6 +1125,9 @@ def nexus_slow_seek(root, tokens, size, direction=1, action=False, steps=18, dis
             unchanged = unchanged + 1 if ET.tostring(root) == before else 0
             if unchanged >= 2:
                 break
+        node = target(root, action)
+        if node is not None:
+            return node, root
     raise RuntimeError("Nexus control not reachable: " + ", ".join(tokens))
 
 def nexus_slow_tap(root, token, size, direction=1):
@@ -1130,52 +1135,49 @@ def nexus_slow_tap(root, token, size, direction=1):
     tap_node(node)
     return tree()[1]
 
-def nexus_zoom_control(root, size, control, direction=1):
-    """Centre the toolbar vertically, then tap the actual tagged zoom button."""
-    level = nexus_tag(root, "nexus-graph-zoom-level", size)
-    if level is None:
-        node, root = nexus_slow_seek(root, ["nexus-graph-zoom-level"], size, direction)
-        level = node
-    for _ in range(4):
-        _, vy1, _, vy2 = nexus_viewport(root, size)
-        lx1, ly1, lx2, ly2 = bounds(level)
-        cy = (ly1 + ly2) // 2
-        mid = (vy1 + vy2) // 2
-        margin = max(95, int((vy2 - vy1) * .15))
-        if vy1 + margin <= cy <= vy2 - margin:
-            break
-        delta = mid - cy
-        vx1, _, vx2, _ = nexus_viewport(root, size)
-        x = vx1 + max(3, int((vx2 - vx1) * .02))
-        dist = max(120, min(abs(delta), int((vy2 - vy1) * .35)))
-        if delta > 0:
-            start, end = mid - dist // 2, mid + dist // 2
-        else:
-            start, end = mid + dist // 2, mid - dist // 2
-        adb("shell", "input", "swipe", str(x), str(start), str(x), str(end), "1000")
-        time.sleep(.6)
-        _, root = tree()
-        level = nexus_tag(root, "nexus-graph-zoom-level", size)
-        if level is None:
-            raise RuntimeError("Nexus zoom toolbar not reachable")
-    token = {"out": "nexus-graph-zoom-out", "in": "nexus-graph-zoom-in",
-             "center": "nexus-graph-center", "large": "nexus-graph-large"}[control]
+def nexus_zoom_target(root, token, size, control):
     button = nexus_tag(root, token, size)
     if button is None:
-        raise RuntimeError("Nexus zoom control not visible: " + token)
-    if button.get("enabled") == "false":
-        # The upper zoom guard deliberately taps the disabled plus button.
-        # Still require the actual tagged target to lie inside the scroll viewport.
-        width = int(size.split("x")[0])
-        x1, y1, x2, y2 = bounds(button)
-        vx1, vy1, vx2, vy2 = nexus_viewport(root, size)
-        inset = max(2, int(width*.012))
-        v_inset = max(inset, int((vy2-vy1)*.02))
-        if (control != "in" or y2-y1 < width*.09 or y1 < vy1+v_inset or y2 > vy2-v_inset
-                or not vx1+inset <= (x1+x2)//2 <= vx2-inset):
-            raise RuntimeError("Nexus disabled zoom control not safely reachable: " + token)
-    elif nexus_tag(root, token, size, action=True) is None:
-        raise RuntimeError("Nexus zoom control not safely reachable: " + token)
+        return None
+    disabled = button.get("enabled") == "false"
+    if disabled:
+        level = nexus_tag(root, "nexus-graph-zoom-level", size)
+        if control != "in" or level is None or "150%" not in nexus_text(level):
+            return None
+    elif button.get("clickable") != "true" or button.get("enabled") != "true":
+        return None
+    width = int(size.split("x")[0])
+    x1, y1, x2, y2 = bounds(button)
+    vx1, vy1, vx2, vy2 = nexus_viewport(root, size)
+    inset = max(2, int(width*.012))
+    v_inset = max(inset, int((vy2-vy1)*.02))
+    if not vx1+inset <= (x1+x2)//2 <= vx2-inset:
+        return None
+    if y2-y1 >= width*.09 and y1 >= vy1+v_inset and y2 <= vy2-v_inset:
+        return button
+    # Compose may expose a truncated clickable semantics rectangle despite a
+    # fully visible 48dp layout child. Use that child only inside this toolbar,
+    # with the tagged button's actual click centre still safely inside it.
+    row = next((p for p in root.iter("node") if button in p), None)
+    if row is None or not row.get("class", "").endswith("HorizontalScrollView"):
+        return None
+    rx1, ry1, rx2, ry2 = bounds(row)
+    for child in button:
+        a, b, c, d = bounds(child)
+        if (child.get("package") == PACKAGE and a == x1 and c == x2
+                and c-a >= width*.09 and abs((d-b)-(c-a)) <= 2
+                and rx1 <= a < c <= rx2 and ry1 <= b < d <= ry2
+                and vy1+v_inset <= b <= y1 < y2 <= d <= vy2-v_inset):
+            return button
+    return None
+
+
+def nexus_zoom_control(root, size, control, direction=1):
+    """Seek the actual tagged button, not the zoom text's proxy position."""
+    token = {"out": "nexus-graph-zoom-out", "in": "nexus-graph-zoom-in",
+             "center": "nexus-graph-center", "large": "nexus-graph-large"}[control]
+    button, root = nexus_slow_seek(root, [token], size, direction=direction, action=True,
+                                   accept=lambda tree_root: nexus_zoom_target(tree_root, token, size, control))
     tap_node(button)
     return tree()[1]
 
@@ -1463,8 +1465,12 @@ def check_nexus(root, size, out, case):
             save_check(out,case+"-nexus-history-"+history,tree()[0])
         # Closing the dedicated monitor must return to the actual status screen.
         root = nexus_tap(root,"nexus-expand",size,-1)
-        collapsed,root = nexus_seek(root,["nexus-expand"],size)
-        assert "연결망·문제 상세 보기" in nexus_text(collapsed), "Nexus return did not restore status list"
+        assert "시스템 현황" in labels(root), "Nexus return did not open system status"
+        # A lazy status row may be composed just outside the visible viewport.
+        # Scroll to the actual collapsed action, not its clipped empty tag.
+        collapsed,root = seek_exact_action(root, "연결망·문제 상세 보기", size, safe_scroll=True)
+        assert (collapsed.get("resource-id", "").split("/")[-1] == "nexus-expand"
+                and "연결망·문제 상세 보기" in nexus_text(collapsed)), "Nexus return did not restore status list"
         return {"selected_feature":"B07","downstream_count":37,"dedicated_monitor_return":True,"minimap_before":before,
                 "minimap_after":after,"zoom_transition":"100-125-150-125","upper_zoom_guard":True,
                 "boundary_detail":True,"resource_map":True,
