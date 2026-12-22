@@ -10,13 +10,29 @@ internal object CompanionRoutePolicy {
     const val TOOLS = 3
     const val SYSTEM = 4 // legacy callback / restored selection; never a bottom tab
     const val NEXUS = 5
-    val workspaces = listOf(ASSISTANT to "EDITH", KNOWLEDGE to "지식", WORK to "업무",
-        TOOLS to "기능", NEXUS to "Nexus")
+    const val HOME = 6 // new workspace; original IDs remain stable for callers
+    val workspaces = listOf(HOME to "메인", ASSISTANT to "EDITH", TOOLS to "기능",
+        KNOWLEDGE to "기록", NEXUS to "Nexus")
     fun workspaceTitle(id: Int) = workspaces.firstOrNull { it.first == id }?.second
-        ?: if (id == SYSTEM) "시스템 관리" else "EDITH"
+        ?: when (id) { SYSTEM -> "시스템 관리"; WORK -> "업무"; else -> "메인" }
+
+    // Preserve the previous Home/chat saveable keys and migrate the old
+    // multiplexed tab exactly once. Work remains a detail, not a sixth tab.
+    fun restoredWorkspace(tab: Int, oldAssistantChat: Boolean, migrated: Boolean): Int = when {
+        tab == SYSTEM || tab == WORK -> HOME
+        !migrated && tab == ASSISTANT && !oldAssistantChat -> HOME
+        workspaces.any { it.first == tab } -> tab
+        else -> HOME
+    }
+    fun workspaceStateKey(tab: Int): Any = when (tab) {
+        HOME -> ASSISTANT
+        ASSISTANT -> "assistant-chat"
+        else -> tab
+    }
 
     val titles: Map<String, String> = linkedMapOf(
         "settings" to "시스템 관리",
+        "work" to "업무",
         "feature-controls" to "자동 기능 관리",
         "system-status" to "시스템 현황",
         "nexus" to "Nexus",
@@ -97,7 +113,7 @@ internal object CompanionRoutePolicy {
     }
     val features = listOf(
         Feature("assistant", Owner.ASSISTANT, tab = ASSISTANT),
-        Feature("work", Owner.WORK, tab = WORK),
+        Feature("work", Owner.WORK, route = "work"),
         Feature("system-management", Owner.SYSTEM, route = "settings"),
         Feature("nexus", Owner.NEXUS, tab = NEXUS),
         Feature("captions", Owner.FUNCTION, route = "captions", tool = Entry("대화·언어", "실시간 자막", "자막 안경 마이크 YouTube 미디어 원문 번역 통역 영상 자막 주변 대화 자막", "주변 대화 · 영상 · 번역 · 통역")),
@@ -107,7 +123,7 @@ internal object CompanionRoutePolicy {
         Feature("local-clock", Owner.FUNCTION, route = "local-clock", tool = Entry("시간·계산", "타이머 · 스톱워치", "생활 및 업무 직접 시작 남은 시간 정지 시간 측정", "")),
         Feature("content-tasks", Owner.WORK, route = "content-tasks", tool = Entry("업무 바로가기", "할 일", "생활 및 업무 할 일 목록 할 일 관리 TODO 체크리스트", "")),
         Feature("content-schedule", Owner.WORK, route = "content-schedule", tool = Entry("업무 바로가기", "일정", "생활 및 업무 일정 확인 달력 캘린더 약속", "")),
-        Feature("records", Owner.KNOWLEDGE, tab = 2, tool = Entry("지식 바로가기", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기 records memory", "기억 바로가기 · 전사 · 요약")),
+        Feature("records", Owner.KNOWLEDGE, tab = KNOWLEDGE, tool = Entry("기록", "일상·회의 기록", "AI 및 기록 대화 기록 시작 원문 및 요약 보기 records memory", "기억 바로가기 · 전사 · 요약")),
         Feature("phone-media", Owner.FUNCTION, route = "phone-media", tool = Entry("미디어·여가", "음악 및 미디어 제어", "생활 및 업무 현재 곡 재생 일시 정지 이전 다음 가사 LRC", "음악 · 미디어 · 플레이어 · 음성 제어")),
         Feature("korean-wake", Owner.SYSTEM, route = "korean-wake", tool = Entry("시스템 바로가기", "한국어 호출", "AI 및 기록 내 호출어 설정 듣기 시작 중지", "음성 및 호출 바로가기"), setting = Entry("자동화 및 알림", "한국어 호출어", "깨우기 듣기 시작 중지", "")),
         Feature("display-controls", Owner.SYSTEM, route = "display-controls", tool = Entry("시스템 바로가기", "안경 화면 및 오디오", "안경 확인 현재 표시 수신 상태 중지", "기기 바로가기")),
@@ -136,7 +152,7 @@ internal object CompanionRoutePolicy {
         Feature("app-update", Owner.SYSTEM, route = "app-update", setting = Entry("앱 환경", "앱 업데이트", "버전 설치", "")),
     )
     val tools = features.filter { it.tool != null }
-    val primaryTools = tools.filter { it.owner == Owner.FUNCTION }
+    val primaryTools = tools.filter { it.owner == Owner.FUNCTION || it.id == "records" }
     // These entries share the captions implementation and feature identity.
     data class ActionVariant(val route: String, val title: String, val detail: String)
     val captionVariants = listOf(
@@ -222,11 +238,15 @@ internal object CompanionRoutePolicy {
     // Search opens the existing memory library as a detail with the same
     // saveable state key as its top-level tab. Back returns to the search.
     fun searchTabRoute(tab: Int): String? = if (tab == 2) "memory-library" else null
-    fun detailStateKey(route: String): Any = if (route == "memory-library") 2 else "route:$route"
-    fun retainDetailState(route: String): Boolean = route == "memory-library"
+    fun detailStateKey(route: String): Any = when (route) {
+        "memory-library" -> KNOWLEDGE
+        "work" -> WORK
+        else -> "route:$route"
+    }
+    fun retainDetailState(route: String): Boolean = route == "memory-library" || route == "work"
 
     fun title(target: String, validation: Boolean = false): String? =
-        (if (target == "memory-library") "지식" else titles[focusedEntries[target] ?: target]) ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
+        (if (target == "memory-library") "기록" else titles[focusedEntries[target] ?: target]) ?: if (validation && target == "external-hud") "외부 텍스트 안경 표시" else null
 
     fun open(stack: List<String>, target: String, validation: Boolean = false): List<String> {
         if (title(target, validation) == null) return stack

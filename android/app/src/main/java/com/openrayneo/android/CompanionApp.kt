@@ -38,10 +38,14 @@ import kotlinx.coroutines.flow.collect
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: String? = null, statusOpenRequest: Int = 0) {
-    var tab by rememberSaveable { mutableIntStateOf(CompanionRoutePolicy.ASSISTANT) }
+    var tab by rememberSaveable { mutableIntStateOf(CompanionRoutePolicy.HOME) }
+    // Retain the old flag only to migrate restored pre-split navigation.
     var assistantChat by rememberSaveable { mutableStateOf(false) }
-    var homeQuestionRequested by rememberSaveable { mutableStateOf(false) }
+    // One-shot foreground submission: never save/replay an execution request.
+    var homeQuestionRequested by remember { mutableStateOf(false) }
     var routeStack by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    var workspaceLayoutMigrated by rememberSaveable { mutableStateOf(false) }
+    var homeSubmitDraft by remember { mutableStateOf<String?>(null) }
     val pages = rememberSaveableStateHolder()
     val route = routeStack.lastOrNull().orEmpty()
     var voiceFocusTarget by rememberSaveable { mutableStateOf("") }
@@ -59,6 +63,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             model.notice = "지원되지 않는 화면입니다."
             return
         }
+        // Leaving the foreground composer cancels an unconsumed Home request.
+        // The ViewModel draft remains available, but it cannot auto-send later.
+        homeQuestionRequested = false
+        homeSubmitDraft = null
         if (CompanionRoutePolicy.isVoiceEntry(target)) {
             voiceFocusTarget = target
             voiceFocusRequest++
@@ -72,23 +80,32 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             openRoute("settings")
             return
         }
+        if (destination == CompanionRoutePolicy.WORK) {
+            openRoute("work")
+            return
+        }
         if (destination == CompanionRoutePolicy.NEXUS && tab != destination)
             pages.removeState(CompanionRoutePolicy.NEXUS)
         tab = destination
-        if (destination == CompanionRoutePolicy.ASSISTANT) assistantChat = false
+        if (destination != CompanionRoutePolicy.ASSISTANT) {
+            homeQuestionRequested = false
+            homeSubmitDraft = null
+        }
         closeRoutes()
     }
-    // Migrate an old saved System tab without discarding an existing detail stack.
+    // Keep the original detail stack when restoring an older app version.
     LaunchedEffect(Unit) {
-        if (tab == CompanionRoutePolicy.SYSTEM) {
-            tab = CompanionRoutePolicy.ASSISTANT
-            if (routeStack.isEmpty()) openRoute("settings")
+        val oldTab = tab
+        tab = CompanionRoutePolicy.restoredWorkspace(oldTab, assistantChat, workspaceLayoutMigrated)
+        workspaceLayoutMigrated = true
+        assistantChat = false
+        if (routeStack.isEmpty()) when (oldTab) {
+            CompanionRoutePolicy.SYSTEM -> openRoute("settings")
+            CompanionRoutePolicy.WORK -> openRoute("work")
         }
     }
     fun openAssistant() {
-        tab = CompanionRoutePolicy.ASSISTANT
-        assistantChat = true
-        closeRoutes()
+        selectWorkspace(CompanionRoutePolicy.ASSISTANT)
     }
     // Existing feature and recovery callbacks use 1 for AI, not the new work tab.
     fun navigateLegacy(destination: Int) {
@@ -97,6 +114,9 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                 model.aiWorkOpenRequested = false
                 selectWorkspace(CompanionRoutePolicy.WORK)
             } else openAssistant()
+        } else if (destination == CompanionRoutePolicy.ASSISTANT) {
+            // Legacy numeric zero meant Home, not the new standalone chat tab.
+            selectWorkspace(CompanionRoutePolicy.HOME)
         } else selectWorkspace(destination)
     }
     // Consent is deliberately not saveable: it belongs to one live service/capture.
@@ -136,13 +156,12 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
         enabled =
             !devices &&
                 !sources &&
-                (route.isNotEmpty() || model.onboarding && model.onboardingStep > 0 || tab != 0 || assistantChat)
+                (route.isNotEmpty() || model.onboarding && model.onboardingStep > 0 || tab != CompanionRoutePolicy.HOME)
     ) {
         if (route.isNotEmpty())
             backRoute()
         else if (model.onboarding) model.step(model.onboardingStep - 1)
-        else if (tab == CompanionRoutePolicy.ASSISTANT && assistantChat) assistantChat = false
-        else selectWorkspace(CompanionRoutePolicy.ASSISTANT)
+        else selectWorkspace(CompanionRoutePolicy.HOME)
     }
     // Clearing the notice must not cancel the coroutine displaying its snackbar.
     LaunchedEffect(Unit) {
@@ -161,8 +180,8 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     title = (if (CompanionRoutePolicy.isVoiceEntry(route)) CompanionRoutePolicy.voiceCategoryTitle(voiceSection) else null)
                         ?: CompanionRoutePolicy.title(route, AppUpdate.supported)
                         ?: CompanionRoutePolicy.workspaceTitle(tab),
-                    isDetail = route.isNotEmpty() || (tab == CompanionRoutePolicy.ASSISTANT && assistantChat), compact = compactFrame,
-                    back = { if (route.isNotEmpty()) backRoute() else assistantChat = false }, settings = { openRoute("settings") },
+                    isDetail = route.isNotEmpty(), compact = compactFrame,
+                    back = { if (route.isNotEmpty()) backRoute() else selectWorkspace(CompanionRoutePolicy.HOME) }, settings = { openRoute("settings") },
                     status = if (route == "system-status" || route == "nexus" ||
                         (route.isEmpty() && tab == CompanionRoutePolicy.NEXUS)) null else ({
                         SystemStatusIndicator(model, phoneInput, compact = compactFrame) { openRoute("system-status") }
@@ -197,6 +216,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                             closeRoutes()
                         },
                     )
+                "work" -> WorkWorkspace(model, { openRoute(it) }, { openAssistant() })
                 "memory-library" -> ConversationScreen(model, actions, { openRoute(it) })
                 "device-overview" -> DeviceOverview(model, { devices = true }, { openRoute(it) })
                 "follow-up-inbox" -> ConversationScreen(model, actions, { openRoute(it) },
@@ -245,21 +265,23 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             } else if (model.onboarding) {
                 OnboardingScreen(model, actions, { devices = true }, { openRoute(it) })
             } else {
-                val workspaceStateKey: Any = if (tab == CompanionRoutePolicy.ASSISTANT && assistantChat) "assistant-chat" else tab
+                val workspaceStateKey = CompanionRoutePolicy.workspaceStateKey(tab)
                 pages.SaveableStateProvider(workspaceStateKey) {
                     when (tab) {
-                        CompanionRoutePolicy.ASSISTANT -> if (assistantChat)
+                        CompanionRoutePolicy.ASSISTANT ->
                             AssistantScreen(model, actions, keyboardVisible, homeQuestionRequested = homeQuestionRequested,
-                                onHomeQuestionOpened = { homeQuestionRequested = false }, openMemory = { source ->
+                                onHomeQuestionOpened = { homeQuestionRequested = false; homeSubmitDraft = null },
+                                homeSubmitDraft = homeSubmitDraft, openMemory = { source ->
                                 model.memorySourceOpenRequested = source
                                 selectWorkspace(CompanionRoutePolicy.KNOWLEDGE)
                             }) { openRoute(it) }
-                        else HomeScreen(model, { navigateLegacy(it) }, { openRoute(it) }, { devices = true }) {
-                            homeQuestionRequested = true
-                            openAssistant()
-                        }
+                        CompanionRoutePolicy.HOME ->
+                            HomeScreen(model, { navigateLegacy(it) }, { openRoute(it) }, { devices = true }) { submit ->
+                                homeSubmitDraft = model.phoneDraft.takeIf { submit && it.isNotBlank() }
+                                homeQuestionRequested = true
+                                openAssistant()
+                            }
                         CompanionRoutePolicy.KNOWLEDGE -> ConversationScreen(model, actions, { openRoute(it) })
-                        CompanionRoutePolicy.WORK -> WorkWorkspace(model, { openRoute(it) }, { openAssistant() })
                         CompanionRoutePolicy.TOOLS -> ToolsScreen(model, { openRoute(it) }, { navigateLegacy(it) })
                         CompanionRoutePolicy.NEXUS -> SystemStatusScreen(model, phoneInput,
                             { navigateLegacy(it) }, { openRoute(it) }, { devices = true }, directNexus = true)
