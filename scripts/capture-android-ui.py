@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 PACKAGE = "com.openrayneo.android"
-TABS = ("EDITH", "지식", "업무", "기능", "Nexus")
+TABS = ("메인", "EDITH", "기능", "기록", "Nexus")
 
 # Every suite the workflow can request. `ui-evidence-scope.py` owns the same
 # list; `ui-evidence-plan-test.py` fails when the two drift apart.
@@ -349,8 +349,8 @@ def visible_exact_action(root, token, size, safe_scroll=False):
     return None
 
 def check_home(root, size, scale, out, case):
-    targets = ("AI에서 이어서", "회의 기록", "실시간 힌트", "한국어 호출",
-               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "일상 기록", "할 일", "일정", "날씨")
+    targets = ("회의 기록", "실시간 힌트", "한국어 호출", "일상 기록",
+               "영상 자막", "한영 통역", "주변 대화 자막", "자막 설정·진단", "길 안내", "전체 업무 보기", "할 일", "일정", "날씨")
     def visible_shortcuts(tree_root):
         return {target for target in targets
                 if visible_exact_action(tree_root, target, size) is not None}
@@ -368,14 +368,17 @@ def check_home(root, size, scale, out, case):
         # A partially revealed label after reverse scrolling is not proof of a tappable field.
         assert initial_ok, f"first four shortcuts not visible: {initial}"
         if case == "dark-393dp":
-            _, root = seek_label(root, "질문 초안", size, direction=-1)
-            root = type_field(root, size, "질문 초안", "EdithHomeDraft")
-            root = action(root, "AI에서 이어서", size, direction=-1)
+            _, root = seek_label(root, "질문 입력", size, direction=-1)
+            root = type_field(root, size, "질문 입력", "EdithHomeDraft")
+            # Test the explicit send on the disconnected/unconfigured evidence app.
+            # No external provider or paid call is authorized in this fixture.
+            root = action(root, "EDITH에 질문 전송", size, direction=-1)
             _, root = seek_label(root, "EdithHomeDraft", size)
+            assert selected_label(root, "EDITH"), "Home submit did not select EDITH"
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
                        if n.get("class", "").endswith("EditText")), "home draft not shared with AI"
             save_check(out, case + "-home-draft-in-ai", tree()[0])
-            enter_tab("EDITH")
+            enter_tab("메인")
             _, root = tree()
             _, root = seek_label(root, "EdithHomeDraft", size, direction=-1)
             assert any("EdithHomeDraft" in n.get("text", "") for n in root.iter("node")
@@ -468,7 +471,7 @@ def check_caption_workspace(root, size, scale, out, case):
     )
     checked = {"home": [], "functions": []}
     try:
-        for surface, tab in (("home", "EDITH"), ("functions", "기능")):
+        for surface, tab in (("home", "메인"), ("functions", "기능")):
             enter_tab(tab)
             _, root = tree()
             if surface == "home":
@@ -1096,7 +1099,7 @@ def enter_nexus_observed(root, size, out, case):
     return root
 
 def check_nexus(root, size, out, case):
-    enter_tab("EDITH")
+    enter_tab("메인")
     try:
         enter_tab("Nexus")
         _,root = tree()
@@ -1106,7 +1109,7 @@ def check_nexus(root, size, out, case):
         adb("shell","input","keyevent","4")
         time.sleep(.8)
         _,root = tree()
-        assert selected_label(root,"EDITH"), "Nexus system Back did not return to EDITH"
+        assert selected_label(root,"메인"), "Nexus system Back did not return to Home"
         enter_tab("Nexus")
         _,root = tree()
         assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus re-entry did not restore overview"
@@ -1574,7 +1577,10 @@ def check_notifications(root, size, out, case):
         back_to_root(out, case, "notifications")
 
 def check_content_tasks(root, size, out, case):
-    enter_tab("업무")
+    enter_tab("메인")
+    # Work remains a canonical detail and is reachable from Home.
+    _, root = tree()
+    root = action(root, "전체 업무 보기", size)
     _, root = tree()
     node, _ = seek_exact_action(root, "할 일", size)
     tap_node(node)
@@ -1598,7 +1604,9 @@ def check_content_tasks(root, size, out, case):
         save_check(out, case + "-content-schedule-draft", tree()[0])
         back_to_root(out, case, "content-before-direct")
         _, root = tree()
-        enter_tab("업무")
+        enter_tab("메인")
+        _, root = tree()
+        root = action(root, "전체 업무 보기", size)
         _, root = tree()
         node, _ = seek_exact_action(root, "일정", size)
         tap_node(node)
@@ -1779,8 +1787,8 @@ def main():
                     for title in TABS:
                         find_tab(root, title)
                     visible = labels(root)
-                    required = {0: ("현재 활동", "질문하기"), 1: ("기록 보관함", "저장된 기록"),
-                                2: ("오늘의 계획", "작업 및 승인"), 3: ("전체 기능",),
+                    required = {0: ("현재 활동", "질문하기"), 1: ("AI에게 질문", "질문 입력", "AI 연결", "ChatGPT", "일반 대화", "도구 사용", "전송 불가"),
+                                2: ("전체 기능", "기능 찾기"), 3: ("기록 보관함", "저장된 기록"),
                                 4: ("Nexus", "현재 문제")}[index]
                     if not any(any(expected in label for label in visible) for expected in required):
                         raise RuntimeError(f"{case}/{tab}: expected destination not visible; labels: {sorted(visible)[:50]}")
@@ -1799,12 +1807,11 @@ def main():
                             checks.append(failure)
                             failures.append(failure)
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
-                if index == 0:
+                if index == 1:
                     with Stage(case, "ai-setup-input"):
                         try:
                             enter_tab("EDITH")
                             _, root = tree()
-                            root = action(root, "AI에서 이어서", size, direction=-1)
                             result = check_ai(root, size, scale, a.out, case)
                             checks.append({"case": case, "check": "ai-setup-input", "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -1812,7 +1819,7 @@ def main():
                             checks.append(failure)
                             failures.append(failure)
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
-                if "ai-edit" in suites and index == 0:
+                if "ai-edit" in suites and index == 1:
                     with Stage(case, "ai-edit"):
                         try:
                             _, root = tree()
@@ -1825,7 +1832,7 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
                             raw, _ = tree()
                             save_check(a.out, case + "-ai-edit-failure", raw)
-                if "clock-ux" in suites and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                if "clock-ux" in suites and index == 2 and case in ("dark-393dp", "dark-320dp-large"):
                     with Stage(case, "clock-task"):
                         try:
                             result = check_clock_task(root, size, scale, a.out, case)
@@ -1840,11 +1847,11 @@ def main():
                         # The existing navigation test starts at its search field.
                         if "task-first" in suites and scale == 1.0:
                             _, root = seek_label(root, "기능 찾기", size, direction=-1, steps=22)
-                if "task-first" in suites and (index == 1 or index == 3 and scale == 1.0):
-                    check = "memory-library" if index == 1 else "navigation-task"
+                if "task-first" in suites and (index == 3 or index == 2 and scale == 1.0):
+                    check = "memory-library" if index == 3 else "navigation-task"
                     with Stage(case, check):
                         try:
-                            result = (check_memory(root, size, scale, a.out, case) if index == 1
+                            result = (check_memory(root, size, scale, a.out, case) if index == 3
                                       else check_navigation_task(root, size, a.out, case))
                             checks.append({"case": case, "check": check, "passed": True, **result})
                         except (AssertionError, RuntimeError, subprocess.SubprocessError) as exc:
@@ -1854,7 +1861,7 @@ def main():
                             print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
                             raw, _ = tree()
                             save_check(a.out, case + "-" + check + "-failure", raw)
-                if "caption-ux" in suites and index == 3 and case in ("dark-393dp", "dark-320dp-large"):
+                if "caption-ux" in suites and index == 2 and case in ("dark-393dp", "dark-320dp-large"):
                     with Stage(case, "caption-workspace"):
                         try:
                             _, root = tree()
@@ -1880,7 +1887,7 @@ def main():
                                 print("INTERACTION_FAILURE " + json.dumps(failure, ensure_ascii=False), flush=True)
                                 raw, _ = tree()
                                 save_check(a.out, case + "-" + check + "-failure", raw)
-                if "lyrics-ux" in suites and index == 3:
+                if "lyrics-ux" in suites and index == 2:
                     check = "lyrics-input"
                     with Stage(case, check):
                         try:
