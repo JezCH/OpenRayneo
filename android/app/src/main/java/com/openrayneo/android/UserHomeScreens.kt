@@ -352,9 +352,6 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
         if (s.captionNeedsAudioCheck) item {
             FeatureLink("재생음이 감지되지 않음", "재생 및 캡처 권한 확인", Icons.Outlined.GraphicEq) { open("caption-media-start") }
         }
-        item(key = "work-overview-link") {
-            FeatureLink("전체 업무 보기", "진행 · 승인 · 결과 · 일정", Icons.Outlined.Checklist) { open("work") }
-        }
         item(key = "core-launch-heading") {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween) {
@@ -384,6 +381,9 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                 SectionLabel("오늘의 브리핑")
                 WorkspacePlanSummary(model, open, weather = true)
             }
+        }
+        item(key = "work-overview-link") {
+            FeatureLink("전체 업무 보기", "진행 · 승인 · 결과 · 일정", Icons.Outlined.Checklist) { open("work") }
         }
         item(key = "assistant-continuity") {
             OpticalPanel {
