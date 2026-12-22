@@ -150,7 +150,8 @@ class CompanionRecoveryService : CompanionDeviceService() {
         val kind = when (event.event) {
             DevicePresenceEvent.EVENT_BLE_APPEARED, DevicePresenceEvent.EVENT_BT_CONNECTED -> CompanionPresenceAdapter.Event.APPEARED
             DevicePresenceEvent.EVENT_BLE_DISAPPEARED, DevicePresenceEvent.EVENT_BT_DISCONNECTED -> CompanionPresenceAdapter.Event.DISAPPEARED
-            DevicePresenceEvent.EVENT_ASSOCIATION_REMOVED -> CompanionPresenceAdapter.Event.REMOVED
+            // DevicePresenceEvent.EVENT_ASSOCIATION_REMOVED (value 6) was added in API 36.1; compileSdk is 36.
+            6 -> CompanionPresenceAdapter.Event.REMOVED
             else -> CompanionPresenceAdapter.Event.IGNORE
         }
         adapter.onPresenceEvent(event.associationId, kind)
