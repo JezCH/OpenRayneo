@@ -799,22 +799,23 @@ private fun NexusDesignGraph(
         val (label, tone) = flag(it)
         OpticalStateLine(label, tone)
     }
-    navigation()
     Text(if (historicalIds == null) "상세 기능도" else "과거 표본 · 상세 기능도",
         style = MaterialTheme.typography.titleSmall)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex-- }, enabled = zoomIndex > 0,
-            modifier = Modifier.testTag("nexus-graph-zoom-out")) { Text("축소") }
-        Text("${(zoom * 100).toInt()}%", modifier = Modifier.padding(10.dp).testTag("nexus-graph-zoom-level"),
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        IconButton(onClick = { pinchAnchor = null; zoomIndex-- }, enabled = zoomIndex > 0,
+            modifier = Modifier.size(OpticalMetrics.touchTarget).testTag("nexus-graph-zoom-out")) { Icon(Icons.Outlined.Remove, "축소") }
+        Text("${(zoom * 100).toInt()}%", modifier = Modifier.testTag("nexus-graph-zoom-level"),
             style = MaterialTheme.typography.labelLarge)
-        ToolOutlinedButton(onClick = { pinchAnchor = null; zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
-            modifier = Modifier.testTag("nexus-graph-zoom-in")) { Text("확대") }
-        ToolOutlinedButton(onClick = { pinchAnchor = null; scope.launch { centerSelection() } },
-            modifier = Modifier.testTag("nexus-graph-center")) { Text("선택 위치") }
-        ToolOutlinedButton(onClick = { pinchAnchor = null; largeMap = !largeMap },
-            modifier = Modifier.testTag("nexus-graph-large")) { Text(if (largeMap) "기본 지도" else "지도 크게 보기") }
+        IconButton(onClick = { pinchAnchor = null; zoomIndex++ }, enabled = zoomIndex < levels.lastIndex,
+            modifier = Modifier.size(OpticalMetrics.touchTarget).testTag("nexus-graph-zoom-in")) { Icon(Icons.Outlined.Add, "확대") }
+        IconButton(onClick = { pinchAnchor = null; scope.launch { centerSelection() } },
+            modifier = Modifier.size(OpticalMetrics.touchTarget).testTag("nexus-graph-center")) { Icon(Icons.Outlined.MyLocation, "선택 위치") }
+        IconButton(onClick = { pinchAnchor = null; largeMap = !largeMap },
+            modifier = Modifier.size(OpticalMetrics.touchTarget).testTag("nexus-graph-large")) {
+            Icon(if (largeMap) Icons.Outlined.FullscreenExit else Icons.Outlined.Fullscreen, if (largeMap) "기본 지도" else "지도 크게 보기")
+        }
     }
-    Note("두 손가락으로 지도 이동 · 핀치 후 배율 단계 적용 · 한 손가락 스크롤·선택 유지")
     Box(Modifier.fillMaxWidth().height(mapHeight).clip(OpticalControlShape)
         .border(1.dp, colors.outlineVariant, OpticalControlShape)
         .onSizeChanged { viewport = it }
@@ -939,6 +940,8 @@ private fun NexusDesignGraph(
             }
         }
     }
+    Note("두 손가락으로 지도 이동 · 핀치 후 배율 단계 적용 · 한 손가락 스크롤·선택 유지")
+    navigation()
     if (snapshot != null && historicalIds == null) {
         ToolOutlinedButton(onClick = { coverageRequested = !coverageRequested },
             modifier = Modifier.fillMaxWidth().semantics {
@@ -1131,71 +1134,71 @@ private fun NexusCatalogMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, s
     }
     val withRows = catalog.features.count { present(it).isNotEmpty() }
     val withIssues = catalog.features.count { f -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP } }
-    Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
-    Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
+    // Keep the search input directly reachable while moving summary/toggle below the map
+    // so the minimap stays visible in the first viewport even on 320dp large-font screens.
+    OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
+    if (catalogOpen || query.isNotBlank()) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
+            }
+        }
+        val matching = catalog.search(query, titles).filter { f ->
+            when (filter) {
+                "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
+                "observed" -> present(f).isNotEmpty()
+                "unmapped" -> present(f).isEmpty()
+                else -> true
+            }
+        }
+        val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
+        fun bucket(f: NexusFeatureCatalog.Feature): String = when {
+            f.id.startsWith("B") -> "base"
+            f.id.drop(1).toInt() <= 14 -> "core"
+            f.id.drop(1).toInt() <= 24 -> "work"
+            else -> "extra"
+        }
+        val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
+        if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            groups.forEach { (id, label) ->
+                ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
+            }
+        }
+        Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
+        shown.forEach { f ->
+            val (label, tone) = flag(f)
+            Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
+                .clickable(role = Role.Button) {
+                    query = ""; catalogOpen = false; select(f.id)
+                    returnToMonitor()
+                }
+                .testTag("nexus-catalog-feature-${f.id}")
+                .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
+                OpticalStateLine(label, tone)
+            }
+        }
+        if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
+    }
     NexusDesignGraph(current.id, snapshot, ::flag, { id -> query = ""; catalogOpen = false; select(id) }, openEvidence,
         navigation = {
-        OpticalSearchField(query, { query = it }, "기능명·ID·상태 검색")
-        ToolOutlinedButton(onClick = { catalogOpen = !catalogOpen },
-            modifier = Modifier.fillMaxWidth().testTag("nexus-catalog-toggle")) {
-            Text(if (catalogOpen) "기능 목록 접기" else "전체 기능 목록 (${catalog.features.size})")
-        }
-        if (catalogOpen || query.isNotBlank()) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("all" to "전체", "issue" to "확인 필요", "observed" to "상태 행 있음", "unmapped" to "상태 행 없음").forEach { (id, label) ->
-                    ToolOutlinedButton(onClick = { filter = id }) { Text(if (filter == id) "✓ $label" else label) }
-                }
+            Text("대표 기능 ${catalog.features.size} · 설계 연결 ${catalog.edgeCount}", style = MaterialTheme.typography.titleSmall)
+            Note("현재 상태 행 연결 ${withRows}개 기능 · 확인할 관련 상태 ${withIssues}개 기능")
+            TextButton(onClick = { catalogOpen = !catalogOpen },
+                modifier = Modifier.testTag("nexus-catalog-toggle")) {
+                Text(if (catalogOpen) "기능 목록 접기" else "전체 기능 목록 (${catalog.features.size})")
             }
-            val matching = catalog.search(query, titles).filter { f ->
-                when (filter) {
-                    "issue" -> issues(f).any { it.kind != NexusKind.OBSERVATION_GAP }
-                    "observed" -> present(f).isNotEmpty()
-                    "unmapped" -> present(f).isEmpty()
-                    else -> true
-                }
-            }
-            val groups = listOf("base" to "공통 기반", "core" to "기존 주력", "work" to "업무·기억", "extra" to "확장")
-            fun bucket(f: NexusFeatureCatalog.Feature): String = when {
-                f.id.startsWith("B") -> "base"
-                f.id.drop(1).toInt() <= 14 -> "core"
-                f.id.drop(1).toInt() <= 24 -> "work"
-                else -> "extra"
-            }
-            val shown = if (query.isNotBlank() || filter != "all") matching else matching.filter { bucket(it) == group }
-            if (query.isBlank() && filter == "all") FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                groups.forEach { (id, label) ->
-                    ToolOutlinedButton(onClick = { group = id }) { Text(if (group == id) "✓ $label" else label) }
-                }
-            }
-            Note("검색·필터 결과 ${matching.size}개 · 표시 ${shown.size}개")
-            shown.forEach { f ->
-                val (label, tone) = flag(f)
-                Column(Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(OpticalControlShape)
-                    .clickable(role = Role.Button) {
-                        query = ""; catalogOpen = false; select(f.id)
-                        returnToMonitor()
-                    }
-                    .testTag("nexus-catalog-feature-${f.id}")
-                    .padding(vertical = 6.dp, horizontal = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(f.id + " " + f.title, style = MaterialTheme.typography.titleSmall)
-                    OpticalStateLine(label, tone)
-                }
-            }
-            if (shown.isEmpty()) Note("조건에 맞는 기능이 없습니다.")
-        }
-            // Keep the observation entry next to the overview/search, outside the detailed map.
-            ToolOutlinedButton(onClick = { openEvidence(null) },
-                modifier = Modifier.fillMaxWidth().testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
-            ToolOutlinedButton(onClick = openComponents,
-                modifier = Modifier.fillMaxWidth().testTag("nexus-components-open")) {
+            // Selection-specific actions follow the map instead of displacing it.
+            TextButton(onClick = { openEvidence(null) },
+                modifier = Modifier.testTag("nexus-to-observed")) { Text("관측 관계도 전환") }
+            TextButton(onClick = openComponents,
+                modifier = Modifier.testTag("nexus-components-open")) {
                 Text("${current.id} ${current.title} · 내부 구성 지도")
             }
-            // Selected-feature actions belong before the nested graph, especially
-            // on narrow screens at large font sizes.
             current.statusIds.distinct().forEach { id ->
                 val sharedCount = catalog.forStatus(id).size
-                if (sharedCount > 1) ToolOutlinedButton(onClick = { openSharedStatus(id) },
-                    modifier = Modifier.fillMaxWidth().testTag("nexus-feature-shared-$id")) {
+                if (sharedCount > 1) TextButton(onClick = { openSharedStatus(id) },
+                    modifier = Modifier.testTag("nexus-feature-shared-$id")) {
                     Text("${snapshot.row(id)?.title ?: id} · 공유 상태 지도 (${sharedCount}개 기능)")
                 }
             }
@@ -2433,19 +2436,22 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     val gaps = snapshot.issues.count { it.kind == NexusKind.OBSERVATION_GAP }
     val colors = MaterialTheme.colorScheme
     val modeNavigation: @Composable () -> Unit = {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                listOf("catalog" to "기능도", "issues" to "현재 문제", "paths" to "실행 경로", "boundaries" to "관측 관계", "resources" to "자원", "timeline" to "시간축", "history" to "문제 이력").forEach { (mode, label) ->
-                    ToolOutlinedButton(onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } },
-                        modifier = Modifier.testTag("nexus-tab-$mode")) {
-                        Text(if (viewMode == mode || (mode == "timeline" && viewMode == "past-map") ||
-                            (mode == "catalog" && viewMode == "components")) "✓ $label" else label)
-                    }
-                }
+        Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            listOf("catalog" to "기능도", "issues" to "현재 문제", "paths" to "실행 경로", "boundaries" to "관측 관계", "resources" to "자원", "timeline" to "시간축", "history" to "문제 이력").forEach { (mode, label) ->
+                val selected = viewMode == mode || (mode == "timeline" && viewMode == "past-map") ||
+                    (mode == "catalog" && viewMode == "components")
+                FilterChip(selected = selected,
+                    onClick = { when (mode) { "boundaries" -> openEvidence(null); "timeline" -> openTimeline(null); else -> selectMode(mode) } },
+                    label = { Text(label) },
+                    modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget).testTag("nexus-tab-$mode"),
+                    shape = OpticalControlShape)
             }
-        ToolOutlinedButton(onClick = { changeExpanded(false) },
-            modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) { Text("시스템 현황 보기") }
+        }
+        TextButton(onClick = { changeExpanded(false) },
+            modifier = Modifier.testTag("nexus-expand")) { Text("시스템 현황 보기") }
     }
-    OpticalHeroPanel {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("기능 연결망", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
         OpticalStateLine("오류 $errors · 확인·제한 $checks · 관측 공백 $gaps",
             when { errors > 0 -> OpticalStatusTone.ERROR; checks > 0 -> OpticalStatusTone.ACTION; else -> OpticalStatusTone.NEUTRAL })
@@ -2461,9 +2467,9 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
             }
         }
         if (expanded) {
-            if (viewMode != "catalog") modeNavigation()
+            modeNavigation()
             if (viewMode == "catalog") NexusCatalogMonitor(snapshot, go, featureId, ::selectFeature, returnToMonitor, ::openEvidence, ::openTimeline, ::openSharedStatus,
-                { selectMode("components") }, modeNavigation)
+                { selectMode("components") }, {})
             else if (viewMode == "components") {
                 val feature = NexusFeatureCatalog.byId[featureId] ?: NexusFeatureCatalog.features.first()
                 NexusFeatureComponents(snapshot, feature, go, ::openSharedStatus, ::openTimeline) { selectMode("catalog") }

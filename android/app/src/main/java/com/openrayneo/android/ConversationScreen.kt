@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.ChevronRight
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
+import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.ui.Alignment
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -119,6 +120,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var recordingExpanded by rememberSaveable { mutableStateOf(false) }
     var knowledgeMode by rememberSaveable { mutableStateOf("records") }
     var memoryQuery by rememberSaveable { mutableStateOf("") }
+    var libraryMenu by remember { mutableStateOf(false) }
+    var filtersExpanded by rememberSaveable { mutableStateOf(false) }
+    var topicsExpanded by rememberSaveable { mutableStateOf(false) }
     val memoryTerms = CompanionRoutePolicy.searchTerms(memoryQuery)
     androidx.activity.compose.BackHandler(enabled = knowledgeMode == "memories") {
         knowledgeMode = "records"
@@ -177,19 +181,34 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                         Text(if (recordingExpanded) "현재 기록 접기" else "현재 대화 및 상세 보기")
                     }
                 }
-            } else OpticalHeroPanel {
-                OpticalQuickPair(first = { modifier ->
-                    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("기록 보관함", style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.semantics { heading() })
-                        Text("저장된 기록 ${state.records.size}개",
-                            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"))
+            } else Row(
+                Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("기록 보관함", style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() })
+                    Text("저장된 기록 ${state.records.size}개", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                ToolButton(onClick = { recordingExpanded = !recordingExpanded }) {
+                    Text(if (recordingExpanded) "설정 닫기" else "새 기록")
+                }
+                Box {
+                    IconButton(onClick = { libraryMenu = true }, modifier = Modifier.size(OpticalMetrics.touchTarget)) {
+                        Icon(Icons.Outlined.MoreVert, "지식 메뉴")
                     }
-                }, second = { modifier ->
-                    ToolOutlinedButton(onClick = { recordingExpanded = !recordingExpanded },
-                        modifier = modifier) { Text(if (recordingExpanded) "새 기록 설정 접기" else "새 기록 시작") }
-                })
+                    DropdownMenu(expanded = libraryMenu, onDismissRequest = { libraryMenu = false }) {
+                        DropdownMenuItem(text = { Text("추천 후보 · 일정과 할 일") },
+                            onClick = { libraryMenu = false; followUpInbox = true })
+                        DropdownMenuItem(text = { Text("인물 관리") },
+                            onClick = { libraryMenu = false; open("voice-profiles") })
+                        DropdownMenuItem(text = { Text("개인화") },
+                            onClick = { libraryMenu = false; open("about-you") })
+                        DropdownMenuItem(text = { Text("기억 활용 설정") },
+                            onClick = { libraryMenu = false; open("voice-memory") })
+                    }
+                }
             }
         }
         if (recordingExpanded) item(key = "recording-workspace") {
@@ -256,24 +275,32 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             item { SectionLabel("현재 대화") }
             items(state.segments.takeLast(12), key = { it.id }) { segment -> SpeechRow(segment, state.people, state.activeRecord) { liveSpeaker = segment } }
         }
-        item(key = "followup-inbox-entry") {
-            ToolOutlinedButton(onClick = { followUpInbox = true }, modifier = Modifier.fillMaxWidth()) {
-                Text("추천 후보 · 일정과 할 일")
+        if (liveRecording) item(key = "followup-inbox-entry") {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                TextButton(onClick = { followUpInbox = true }) { Text("추천 후보") }
+                TextButton(onClick = { open("voice-profiles") }) { Text("인물 관리") }
+                TextButton(onClick = { open("about-you") }) { Text("개인화") }
             }
         }
         item(key = "record-search") {
             if (liveRecording) SectionLabel("저장된 기록 ${state.records.size}개")
             if (knowledgeMode == "records") OpticalSearchField(query, { query = it }, "원문, 인물, 기억 검색")
             else OpticalSearchField(memoryQuery, { memoryQuery = it }, "기억 내용·인물 검색")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 listOf("records" to "기록", "memories" to "기억").forEach { (id, label) ->
                     FilterChip(selected = knowledgeMode == id, onClick = { knowledgeMode = id },
                         label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
                 }
-                TextButton(onClick = { open("voice-profiles") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("인물 관리") }
-                TextButton(onClick = { open("about-you") }, modifier = Modifier.heightIn(min = 48.dp)) { Text("개인화") }
+                if (knowledgeMode == "records") TextButton(
+                    onClick = { filtersExpanded = !filtersExpanded },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    val count = (if (modeFilter != null) 1 else 0) + (if (personFilterId != null) 1 else 0)
+                    Text(if (filtersExpanded) "필터 닫기" else if (count > 0) "필터 ${count}개 적용" else "필터")
+                    Icon(if (filtersExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                }
             }
             if (knowledgeMode == "records") {
+            if (filtersExpanded) {
             // Filter the recorded mode, not words in a title or the microphone source.
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf(null to "모든 유형", ConversationMode.DAILY to "일상 기록",
@@ -301,7 +328,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 if (personFilterId != null) TextButton(onClick = { personFilterId = null }) { Text("인물 선택 해제") }
             }
             if (selectedPerson != null) UiDetails("인물 검색 범위", "해당 인물이 말한 기록만 표시합니다. 이름 언급은 원문 검색을 이용하세요.")
-            else if (personFilterId != null) Note("선택한 인물 정보가 현재 없습니다. 인물 선택을 해제하거나 다시 선택하세요.")
+            }
+            if (personFilterId != null && selectedPerson == null) Note("선택한 인물 정보가 현재 없습니다. 필터에서 선택을 해제하거나 다시 선택하세요.")
             if (searchActive && chosenTopic == null) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(searchAllDates, { searchAllDates = true }, label = { Text("전체 기간") })
                 FilterChip(!searchAllDates, { searchAllDates = false }, label = { Text("선택한 기간") })
@@ -316,7 +344,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             item(key = "attributed-memory-heading") {
                 SectionLabel("출처가 있는 기억 · ${memories.size}개")
-                ToolOutlinedButton(onClick = { open("voice-memory") }, modifier = Modifier.fillMaxWidth()) { Text("기억 활용 설정") }
+                if (liveRecording) TextButton(onClick = { open("voice-memory") }) { Text("기억 활용 설정") }
                 if (memories.isEmpty()) Note(if (memoryTerms.isEmpty()) "저장된 기록에서 추출된 기억이 없습니다." else "일치하는 기억 없음")
             }
             items(memories, key = { (row, memory) -> "memory:${row.id}:${memory.id}" }) { (row, memory) ->
@@ -334,7 +362,13 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             return@LazyColumn
         }
-        item(key = "memory-topics") { TopicPanel(topicState, topicId) { topicId = it } }
+        item(key = "memory-topics") {
+            TextButton(onClick = { topicsExpanded = !topicsExpanded }, modifier = Modifier.heightIn(min = 48.dp)) {
+                Text(if (topicsExpanded) "주제 접기" else chosenTopic?.let { "주제 · ${it.title}" } ?: "주제로 찾기")
+                Icon(if (topicsExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+            }
+            if (topicsExpanded) TopicPanel(topicState, topicId) { topicId = it }
+        }
         if (chosenTopic != null) {
             val linkedRecords = matchingRecords.filter { it.id in chosenTopic.recordIds }.sortedByDescending { it.createdAt }
             item {
@@ -408,8 +442,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             .groupBy({ it.first }, { it.second })
         val days = (recordsByDay.keys + summariesByDay.keys).sorted()
         item(key = "memory-period") {
-          OpticalPanel {
-            // Keep the selected period and its controls in a single reading plane.
+          Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            // Date navigation is a reading aid, not another card.
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 IconButton(onClick = { dateText = (if (monthly) date.minusMonths(1) else date.minusDays(1)).toString() },
@@ -417,7 +451,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     Icon(Icons.Outlined.ChevronLeft, if (monthly) "이전 달" else "이전 날")
                 }
                 Text(if (monthly) "${date.year}년 ${date.monthValue}월" else "${date.monthValue}월 ${date.dayOfMonth}일",
-                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                    modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                     textAlign = androidx.compose.ui.text.style.TextAlign.Center)
                 IconButton(onClick = { dateText = (if (monthly) date.plusMonths(1) else date.plusDays(1)).toString() },
                     modifier = Modifier.size(48.dp)) {
@@ -425,8 +459,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(!monthly, { monthly = false }, label = { Text("일별") }, modifier = Modifier.heightIn(min = 48.dp))
-                FilterChip(monthly, { monthly = true }, label = { Text("월별") }, modifier = Modifier.heightIn(min = 48.dp))
+                TextButton(onClick = { monthly = !monthly }, modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (monthly) "일별 보기" else "월별 보기")
+                }
                 TextButton(onClick = { dateText = LocalDate.now().toString() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("오늘") }
             }
             // The count/empty result is part of the selected period, not a second card.

@@ -6,7 +6,7 @@ import org.junit.Test
 
 class CompanionRoutePolicyTest {
     @Test fun containsAllExistingDetails() {
-        assertEquals(setOf("settings", "feature-controls", "system-status", "nexus", "device-overview", "follow-up-inbox", "app-update",
+        assertEquals(setOf("settings", "work", "feature-controls", "system-status", "nexus", "device-overview", "follow-up-inbox", "app-update",
             "local-clock", "about-you", "model", "computer", "diagnostics", "voice-settings",
             "voice-profiles", "device-settings", "content", "teleprompter", "agent-api", "navigation",
             "connection", "display-controls", "translation", "captions", "media-captions", "korean-wake",
@@ -35,7 +35,7 @@ class CompanionRoutePolicyTest {
         assertEquals(stack, CompanionRoutePolicy.open(stack, "external-hud"))
         assertNotNull(CompanionRoutePolicy.title("external-hud", validation = true))
         assertEquals(stack + "external-hud", CompanionRoutePolicy.open(stack, "external-hud", validation = true))
-        assertEquals(29, CompanionRoutePolicy.titles.size)
+        assertEquals(30, CompanionRoutePolicy.titles.size)
         assertEquals(stack + "phone-media", CompanionRoutePolicy.open(stack, "phone-media"))
     }
 
@@ -136,7 +136,7 @@ class CompanionRoutePolicyTest {
         val origin = listOf("settings")
         val next = CompanionRoutePolicy.open(origin, target)
         assertEquals(listOf("settings", "memory-library"), next)
-        assertEquals("지식", CompanionRoutePolicy.title(target))
+        assertEquals("기록", CompanionRoutePolicy.title(target))
         assertEquals(origin, CompanionRoutePolicy.back(next))
         assertEquals(2, CompanionRoutePolicy.detailStateKey(target))
         assertEquals("route:settings", CompanionRoutePolicy.detailStateKey("settings"))
@@ -165,18 +165,37 @@ class CompanionRoutePolicyTest {
     }
 
     @Test fun masterWorkspaceOrderAndCanonicalOwnership() {
-        assertEquals(listOf("EDITH", "지식", "업무", "기능", "Nexus"), CompanionRoutePolicy.workspaces.map { it.second })
-        assertFalse(CompanionRoutePolicy.workspaces.any { it.first == CompanionRoutePolicy.SYSTEM })
+        assertEquals(listOf("메인", "EDITH", "기능", "기록", "Nexus"), CompanionRoutePolicy.workspaces.map { it.second })
+        assertFalse(CompanionRoutePolicy.workspaces.any { it.first == CompanionRoutePolicy.SYSTEM || it.first == CompanionRoutePolicy.WORK })
+        assertEquals("work", CompanionRoutePolicy.features.single { it.id == "work" }.route)
+        assertEquals(CompanionRoutePolicy.WORK, CompanionRoutePolicy.detailStateKey("work"))
+        assertTrue(CompanionRoutePolicy.retainDetailState("work"))
+        assertEquals(listOf("work"), CompanionRoutePolicy.open(emptyList(), "work"))
         assertEquals(CompanionRoutePolicy.NEXUS, CompanionRoutePolicy.workspaces.last().first)
         assertEquals(CompanionRoutePolicy.Owner.NEXUS, CompanionRoutePolicy.features.single { it.id == "nexus" }.owner)
         assertEquals(CompanionRoutePolicy.Owner.SYSTEM, CompanionRoutePolicy.features.single { it.id == "system-management" }.owner)
         assertEquals(setOf("content-tasks", "content-schedule"), CompanionRoutePolicy.workTools.map { it.id }.toSet())
-        assertEquals(setOf("captions", "teleprompter", "navigation", "content-weather", "local-clock", "phone-media"),
+        assertEquals(setOf("captions", "teleprompter", "navigation", "content-weather", "local-clock", "phone-media", "records"),
             CompanionRoutePolicy.primaryTools.map { it.id }.toSet())
         assertTrue(CompanionRoutePolicy.primarySettings.none { it.id in setOf("about-you", "voice-profiles", "teleprompter") })
         assertEquals(listOf("nexus"), CompanionRoutePolicy.open(emptyList(), "nexus"))
         assertEquals(listOf("device-overview"), CompanionRoutePolicy.open(emptyList(), "device-overview"))
         assertEquals(listOf("follow-up-inbox"), CompanionRoutePolicy.open(emptyList(), "follow-up-inbox"))
+    }
+
+    @Test fun splitWorkspaceRestoresLegacyHomeChatAndDetailKeys() {
+        val p = CompanionRoutePolicy
+        assertEquals(p.HOME, p.restoredWorkspace(p.ASSISTANT, false, false))
+        assertEquals(p.ASSISTANT, p.restoredWorkspace(p.ASSISTANT, true, false))
+        assertEquals(p.ASSISTANT, p.restoredWorkspace(p.ASSISTANT, false, true))
+        assertEquals(p.HOME, p.restoredWorkspace(p.WORK, false, false))
+        assertEquals(p.HOME, p.restoredWorkspace(p.SYSTEM, false, false))
+        assertEquals(p.HOME, p.restoredWorkspace(-1, false, true))
+        assertEquals(p.HOME, p.restoredWorkspace(p.HOME, false, true))
+        assertEquals(0, p.workspaceStateKey(p.HOME))
+        assertEquals("assistant-chat", p.workspaceStateKey(p.ASSISTANT))
+        assertEquals(2, p.workspaceStateKey(p.KNOWLEDGE))
+        assertEquals(5, p.workspaces.map { p.workspaceStateKey(it.first) }.distinct().size)
     }
 
     @Test fun invalidDestinationDoesNotAlterStackAndNewRouteAppends() {
