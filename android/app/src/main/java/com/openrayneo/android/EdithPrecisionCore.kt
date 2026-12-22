@@ -45,6 +45,9 @@ internal fun EdithPrecisionCore(
     // Geometry density follows available space, not whether a real session may move.
     val staticOnly = !motionAllowed || tone == OpticalStatusTone.ACTION || tone == OpticalStatusTone.ERROR
     var artwork by remember(light, compact, staticOnly, visible, audioSession) { mutableStateOf<ImageBitmap?>(null) }
+    // Retain only a genuinely neutral raster across session/availability changes.
+    // Never carry a previous session's waveform, request sweep or playback pose.
+    var neutralArtwork by remember(light, compact) { mutableStateOf<ImageBitmap?>(null) }
     // Preserve only the current pose between effect restarts; never retain PCM.
     val pose = remember(light, compact, staticOnly, visible, audioSession) { DoubleArray(9) }
     val alignment = remember(light, compact, staticOnly, visible) { EdithSpectrum.Motion() }
@@ -82,6 +85,11 @@ internal fun EdithPrecisionCore(
             val key = pose.map { (it*64).roundToInt() } + listOf((activity.sweep*64).roundToInt(), (activity.playback*64).roundToInt()) + (if(compact) { if(dynamic) 144 else 192 } else if(dynamic) 240 else 384)
             if(key!=previousKey){
                 val size=key.last()
+                val neutral = !dynamic && key.dropLast(1).all { it == 0 }
+                fun publishFrame(frame: ImageBitmap) {
+                    artwork = frame
+                    if (neutral) neutralArtwork = frame
+                }
                 suspend fun renderFrame(resolution: Int, antialias: Boolean): ImageBitmap =
                     withContext(Dispatchers.Default) {
                         val pixels=EdithPrecisionGeometry.render(resolution,light,key[0]/64.0,
@@ -95,9 +103,9 @@ internal fun EdithPrecisionCore(
                 // Show the same actual pose with a bounded first pass, then
                 // refine it. No placeholder geometry or fabricated activity.
                 if (artwork == null && !dynamic) {
-                    artwork = renderFrame(if (compact) 144 else 192, false)
+                    publishFrame(renderFrame(if (compact) 144 else 192, false))
                 }
-                artwork = renderFrame(size, !dynamic)
+                publishFrame(renderFrame(size, !dynamic))
                 previousKey=key
             }
             if(!dynamic)break
@@ -105,17 +113,20 @@ internal fun EdithPrecisionCore(
                 // Finish once in the static state rather than leaving a moving pose.
                 alignment.snap(qTarget);pose.fill(0.0);pose[0]=qTarget
                 val stopped = activityMotion.step(false, !staticOnly && playing, 0.0, false)
-                artwork=withContext(Dispatchers.Default){
+                val stoppedArtwork=withContext(Dispatchers.Default){
                     val size=if(compact)192 else 384
                     Bitmap.createBitmap(EdithPrecisionGeometry.render(size,light,qTarget,compact=compact,antialiasStatic=true,playback=stopped.playback),size,size,Bitmap.Config.ARGB_8888).asImageBitmap()
                 }
+                artwork = stoppedArtwork
+                if (qTarget == 0.0 && stopped.playback == 0.0) neutralArtwork = stoppedArtwork
                 break
             }
             delay(50L)
         }
     }
     Box(modifier) {
-        artwork?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
+        val displayed = if (visible) artwork ?: neutralArtwork else null
+        displayed?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
             alpha=if(tone==OpticalStatusTone.ERROR).72f else 1f) }
     }
 }
