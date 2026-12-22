@@ -38,6 +38,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
         val diagnosticTextAllowed: Boolean = true) {
+        fun memoryResponseCurrent(): Boolean = memoryAllowed?.let { runCatching(it).getOrDefault(false) } ?: true
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
@@ -51,6 +52,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     }
     private companion object {
         const val UNCLAIMED_TASK_MS = 120_000L
+        const val MEMORY_RESPONSE_CHANGED = "기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다 · 이미 전송된 자료는 회수되지 않습니다"
     }
     private val lock = Object()
     private val requests = linkedMapOf<String, Request>()
@@ -419,9 +421,19 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         } else if (kind == "task") scheduleUnclaimed(request)
         return id
     }
-    private fun deliver(request: Request) { main.post {
+    private fun deliver(request: Request, ephemeralAnswer: String? = null) { main.post {
         if (!current()) return@post
-        request.complete(Result.success(request.answer.orEmpty()))
+        val result = synchronized(lock) {
+            val allowed = request.memoryResponseCurrent()
+            request.memoryAllowed = null
+            if (!allowed) {
+                request.state = RelayOutboxPolicy.CANCELLED
+                request.answer = null
+                Result.failure<String>(IllegalStateException(MEMORY_RESPONSE_CHANGED))
+            } else Result.success(ephemeralAnswer ?: request.answer.orEmpty())
+        }
+        request.complete(result)
+        if (result.isFailure) return@post
         synchronized(lock) {
             if (!current()) return@synchronized
             request.delivered = true
@@ -594,7 +606,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     cancelHint(request, "기억 전송 동의 또는 연결이 변경되어 전달하지 않았습니다")
                     return JSONObject().put("request", JSONObject.NULL)
                 }
-                request.memoryAllowed = null
+                // Keep the exact manual grant until the answer reaches the caller.
+                if (request.memoryAllowed != null) request.answerRetained = false
                 return response(request, hintRemaining)
             }
             request to provider
@@ -630,6 +643,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return@synchronized JSONObject().put("request", JSONObject.NULL)
             }
+            if (automatic != null) {
+                // The transient reply can quote approved source text. Keep only the
+                // per-request validity guard, not a reusable answer or outbox row.
+                request.memoryAllowed = checkNotNull(prepared)::isCurrent
+                request.answerRetained = false
+            }
             response(request, finalRemaining, automatic)
         }
     }
@@ -663,13 +682,19 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val request = requests[id] ?: return lateReport(id, body)
         check(!request.direct) { "직접 모델 요청은 외부 Agent가 갱신할 수 없습니다" }
         if (request.hintDeadline > 0L && request.state == "cancelled") return status(id)
+        if (request.state == "running" && body.optString("state") in setOf("partial", "completed") &&
+            !request.memoryResponseCurrent()) {
+            cancelHint(request, MEMORY_RESPONSE_CHANGED)
+            return status(id)
+        }
         if (body.optString("state") == "partial") {
             if (request.state == "running" && request.hintDeadline > 0L && request.preview != null) {
                 request.previewGate.accept(body.optString("answer"), SystemClock.elapsedRealtime())?.let { text ->
                     main.post {
                         val valid = synchronized(lock) {
                             requests[id] === request && request.state == "running" &&
-                                ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline) > 0L
+                                ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline) > 0L &&
+                                request.memoryResponseCurrent()
                         }
                         if (valid) request.preview.invoke(text)
                     }
@@ -708,14 +733,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             }
             "completed" -> {
                 val answer = body.getString("answer").trim()
-                commitTerminalReport(request, RelayOutboxPolicy.COMPLETED, answer, session)
-                // The saved answer is now recoverable; settle the receipt and deliver it.
-                // If the save failed, the same report can be retried without re-running work.
+                commitTerminalReport(request, RelayOutboxPolicy.COMPLETED, if (request.answerRetained) answer else null, session)
+                // Durable answers remain recoverable. A memory-bearing hint is
+                // delivered once without retaining its response in the relay row.
                 receipts().completed(request.id)
-                deliver(request)
+                deliver(request, if (request.answerRetained) null else answer)
             }
             "failed" -> {
                 commitTerminalReport(request, RelayOutboxPolicy.FAILED, session = session)
+                request.memoryAllowed = null
                 receipts().failed(request.id)
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
