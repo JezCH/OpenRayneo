@@ -91,10 +91,34 @@ internal class LiveTranslator(
     /** Keep the existing local ASR and translation route; do not silently send
      * newly admitted playback to a cloud recognizer/translator or override the
      * explicit two-channel mode. */
-    @Synchronized fun canAttachAutomaticPlayback(): Boolean =
-        active && mediaSessionId == null && !wakeActive && nativeChannelInput == null &&
-            SpeechRounds.model(config) != null &&
-            (captionOnly || offlineMode || conversationTranslationId != null || nativeDual)
+    @Synchronized fun automaticPlaybackBlock(): String? = when {
+        !active || mediaSessionId != null || wakeActive -> "자막 세션 미준비"
+        SpeechRounds.model(config) == null -> "자동 재생음에는 기기 내장 음성 인식 필요"
+        nativeChannelInput != null -> "채널 분리 사용 중 · 자동 입력에는 단일 채널 필요"
+        !captionOnly && !offlineMode && conversationTranslationId == null && !nativeDual ->
+            "자동 재생음에는 내장 또는 휴대폰 로컬 번역 필요"
+        else -> null
+    }
+
+    @Synchronized fun canAttachAutomaticPlayback(): Boolean = automaticPlaybackBlock() == null
+
+    // Fixed vocabulary only. Never log credentials or caption text.
+    @Synchronized fun automaticPlaybackConfiguration(): String =
+        "engine=${SpeechRounds.engine(config)} language=${SpeechRounds.languageHints(config)} " +
+            "caption=$captionOnly localTranslation=$offlineMode builtIn=${conversationTranslationId != null || nativeDual} " +
+            "separateChannels=${nativeChannelInput != null} compatible=${automaticPlaybackBlock() == null}"
+
+    private var lastCaptionEmissionAt: Long? = null
+    /** Stock HUD has only text fields; send an explicitly marked interim status
+     * once when quiet, never overwrite a recent transcript or an active pause. */
+    fun showAutomaticInputNotice(detail: String): Boolean {
+        if (!active || nativeAudioPaused || mediaSessionId != null || wakeActive ||
+            lastCaptionEmissionAt?.let { SystemClock.elapsedRealtime() - it < 5_000 } == true) return false
+        val line = "[상태] " + detail
+        if (captionOnly) show("", line, false, null, null)
+        else show(line, "", false, null, null)
+        return true
+    }
 
     @Synchronized fun attachAutomaticPlayback(id: String): Boolean {
         if (!canAttachAutomaticPlayback() || nativeAudioPaused || automaticPlaybackId != null) return false
@@ -109,7 +133,7 @@ internal class LiveTranslator(
         automaticInput.reset()
     }
 
-    @Synchronized fun automaticPlaybackHint(playing: Boolean) { automaticInput.hint(playing) }
+    @Synchronized fun automaticPlaybackHint(playing: Boolean, route: CaptionOutputHint) { automaticInput.hint(playing, route) }
 
     /** Called by the playback worker. No new ASR round, HUD or translation
      * lease is created. Intentional source suppression is not a capture error. */
@@ -200,6 +224,7 @@ internal class LiveTranslator(
     private fun markMediaTranslation() { if (firstMediaTranslationMs == null) firstMediaTranslationMs = mediaElapsed() }
     private fun emit(source: String, target: String, final: Boolean, segment: NativeCaptionSegment? = null) {
         if (target.isNotBlank() && target != "…" && firstMediaDisplayMs == null) firstMediaDisplayMs = mediaElapsed()
+        lastCaptionEmissionAt = SystemClock.elapsedRealtime()
         show(source, target, final, segment, segment?.let(nativeSpeakerLabels::get))
     }
     var diagnosticPartialSeen = false; private set
@@ -564,6 +589,7 @@ internal class LiveTranslator(
     fun stop(reason: String? = null) {
         val wasActive: Boolean
         val oldMedia = mediaSessionId
+        lastCaptionEmissionAt = null
         synchronized(this) {
             wasActive = active
             active = false
@@ -701,14 +727,17 @@ internal class LiveTranslator(
         // Legacy mode remains one mixed stream; separated mode never averages the inputs.
         val mixed = if (right.size == left.size) ShortArray(left.size) { ((left[it].toInt() + right[it].toInt()) / 2).toShort() } else left
         val samples = resampler.convert(mixed)
-        if (automaticPlaybackId != null && !automaticInput.admitAmbient(samples, SystemClock.elapsedRealtime())) return
+        val frames = if (automaticPlaybackId != null) automaticInput.admitAmbient(samples, SystemClock.elapsedRealtime()) else listOf(samples)
+        if (frames.isEmpty()) return
         val target = asr ?: return
         // Stay live: the remote round admits only a bounded, current-session
         // startup buffer and fails explicitly on overflow; local ASR may refuse.
         if (!admitLiveInput(target)) return
         try {
-            target.append(samples)
-            captionProgress?.admit(samples.size, android.os.SystemClock.elapsedRealtime())
+            for (frame in frames) {
+                target.append(frame)
+                captionProgress?.admit(frame.size, android.os.SystemClock.elapsedRealtime())
+            }
         } catch (error: Exception) {
             val token = generation; val epoch = roundEpoch
             main.post { asrEnded(token, epoch, error.message ?: "ASR 오디오 전송 실패") }

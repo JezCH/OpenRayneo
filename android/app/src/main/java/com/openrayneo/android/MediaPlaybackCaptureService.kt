@@ -57,13 +57,24 @@ internal class MediaPlaybackCaptureService : Service() {
     private var backend = MediaCaptionBackend.PROJECTION
     private var shellArgs: Shizuku.UserServiceArgs? = null
     private val clientLifetime = Binder()
+    private var shellRemoteBinder: IBinder? = null
+    private val shellDeath = IBinder.DeathRecipient {
+        main.post { requestStop("별도 오디오 Binder 종료") }
+    }
+    private var stopDeadline: Runnable? = null
     private val shellConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
             val owner = bridge
             val session = id
             if (stopping || finished || owner == null || session == null || worker != null) return
-            val remote = IPlaybackCaptionCapture.Stub.asInterface(binder)
-            worker = Thread({ readShellAudio(owner, session, remote) }, "openrayneo-shell-pcm").also { it.start() }
+            try {
+                binder.linkToDeath(shellDeath, 0)
+                shellRemoteBinder = binder
+                val remote = IPlaybackCaptionCapture.Stub.asInterface(binder)
+                worker = Thread({ readShellAudio(owner, session, remote) }, "openrayneo-shell-pcm").also { it.start() }
+            } catch (_: Exception) {
+                requestStop("별도 오디오 Binder 연결 실패")
+            }
         }
         override fun onServiceDisconnected(name: ComponentName) = requestStop("별도 오디오 서비스 연결이 종료되었습니다.")
         override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
@@ -121,7 +132,8 @@ internal class MediaPlaybackCaptureService : Service() {
             } catch (failure: Exception) { finish(failure.message ?: "미디어 캡처 시작 실패") }
         }
         override fun onServiceDisconnected(name: ComponentName) {
-            bridge = null
+            // Retain the attempt owner long enough to report its terminal
+            // callback; finish() clears it. Old IDs are fenced by BridgeService.
             requestStop("안경 연결 서비스가 종료되었습니다.")
         }
         override fun onBindingDied(name: ComponentName) = onServiceDisconnected(name)
@@ -150,7 +162,8 @@ internal class MediaPlaybackCaptureService : Service() {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL, "미디어 자막", NotificationManager.IMPORTANCE_LOW))
             val stop = PendingIntent.getService(this, NOTIFICATION,
-                Intent(this, MediaPlaybackCaptureService::class.java).setAction(ACTION_STOP).putExtra("id", id),
+                Intent(this, MediaPlaybackCaptureService::class.java).setAction(ACTION_STOP)
+                    .setData(android.net.Uri.parse("openrayneo-media://stop/" + id)).putExtra("id", id),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
             val notification = Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_media_pause)
@@ -315,6 +328,12 @@ internal class MediaPlaybackCaptureService : Service() {
         stopping = true
         consent = null
         if (worker == null) finish(stopReason)
+        else if (stopDeadline == null) {
+            // A Binder read may never return. Do not depend on its finally
+            // block or the host's handler after a revocation/disconnect.
+            stopDeadline = Runnable { finish(stopReason ?: "미디어 캡처 종료 확인 시간 초과") }
+                .also { main.postDelayed(it, 2_000) }
+        }
     }
 
     private fun finish(reason: String?, stop: Boolean = true) {
@@ -322,6 +341,9 @@ internal class MediaPlaybackCaptureService : Service() {
         finished = true
         stopping = true
         cancelPcmWatchdog()
+        stopDeadline?.let(main::removeCallbacks); stopDeadline = null
+        shellRemoteBinder?.let { runCatching { it.unlinkToDeath(shellDeath, 0) } }
+        shellRemoteBinder = null
         consent = null
         projection?.let { token ->
             callback?.let { runCatching { token.unregisterCallback(it) } }
