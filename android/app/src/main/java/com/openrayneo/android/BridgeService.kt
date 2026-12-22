@@ -991,8 +991,11 @@ internal class BridgeService : Service() {
         try { setPreparedNativeRoute(route, preserveRecovery = recovering) } catch (error: Exception) { route.close(); throw error }
         queuedNativeDestination = params.destination
         queuedNativePeerSid = peerSid
-        queuedNativeDeadline = minOf(SystemClock.elapsedRealtime() + 20_000L,
-            nativeReconnectRoute?.deadline ?: Long.MAX_VALUE)
+        // Initial preparation remains bounded. During link recovery, reuse
+        // the already accepted journey's original recovery deadline instead
+        // of dropping it after 20s without a new measured GPS fix.
+        queuedNativeDeadline = if (recovering) checkNotNull(nativeReconnectRoute).deadline
+            else SystemClock.elapsedRealtime() + 20_000L
         nativeStartTestStatus = "실제 도보 경로 · 정확한 경로상 GPS 위치 대기"
         notifyUI()
     }
@@ -1149,7 +1152,8 @@ internal class BridgeService : Service() {
         runCatching {
             prepareCalculatedRoute(plan.course, plan.destination, plan.wire,
                 requiresProviderSelection = true, rerouteBudget = plan.rerouteBudget,
-                displayDestination = plan.displayDestination, recovering = true)
+                displayDestination = plan.displayDestination,
+                recoverySettingsCurrent = plan.settingsCurrent, recovering = true)
             nativeStartTestStatus = "순정 내비 복구 · 새 GPS 및 순정 시작 회신 대기"
             diagnosticEvent("navigation-action", "recovery course prepared")
             notifyUI()
@@ -3166,7 +3170,9 @@ internal class BridgeService : Service() {
                             currentEvent.state.reconnectWaiting && state.link.phase == LinkPhase.FULL &&
                             foreground && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
                             probe != null && !probe.closing && probe.readyObserved && probe.session.startAccepted &&
-                            live != null && live.guidanceWriteCompleted && !live.arrived && live.failure == null) {
+                            // START/READY and original route consent are enough
+                            // to retain the course even if first guidance was queued.
+                            live != null && !live.arrived && live.failure == null) {
                             (live.route as? OfflineNativeRoute)?.recoveryPlan(now)?.let {
                                 // Recovery scans/backoff can exceed three minutes. Retain only
                                 // the accepted course, at most ten minutes and never past

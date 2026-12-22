@@ -38,6 +38,7 @@ internal class NativeRasterTransfer(
     // A fresh view request or a confirmed commit renews this map-only budget.
     private var abandonedFrames = 0
     val recoveryStatus: String? get() = when {
+        state == State.FAILED && !blockedTransport -> "지도 회신 거부 · 방향 안내 유지 · 새 뷰 요청 대기"
         state == State.WAITING_VIEW && commitUnconfirmed -> "지도 저장 회신 미확인 · 방향 안내 유지 · 새 뷰 요청 대기"
         imageSizeLimited -> if (state == State.WAITING_VIEW)
             "지도 PNG 크기 제한 · 방향 안내 유지 · 새 뷰 요청 대기"

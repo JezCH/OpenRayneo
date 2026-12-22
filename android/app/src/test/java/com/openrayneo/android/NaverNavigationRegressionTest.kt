@@ -986,8 +986,38 @@ class NaverNavigationRegressionTest {
             assertEquals(1L, newHeader.getLong("frame_seq"))
             assertEquals(0, newHeader.getInt("fragment_index"))
             assertNull(live.failure)
-            // A real/ambiguous write failure is still terminal.
-            live.written(newView, false, 11040)
+            // A correlated peer rejection is a map-only fault, unlike
+            // an ambiguous socket failure. Finish the current frame, reject
+            // it, and keep measured guidance flowing without replay.
+            live.written(newView, true, 11040)
+            var sequence = 14
+            var tick = 11050L
+            var lastHeaderForView = newHeader
+            while (session.rasterState == NativeRasterTransfer.State.SENDING) {
+                val fragment = checkNotNull(live.next(sequence++, tick))
+                assertEquals(0x35, message(fragment).type)
+                lastHeaderForView = org.json.JSONObject(message(fragment).json!!)
+                live.written(fragment, true, tick++)
+            }
+            assertEquals(NativeRasterTransfer.State.AWAITING_COMMIT, session.rasterState)
+            val rejected = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 2).put("frame_seq", lastHeaderForView.getLong("frame_seq"))
+                .put("crc32", lastHeaderForView.getLong("crc32")).put("code", 44)
+            session.receive(ProtocolCodec.Message(0x37, rejected.toString(), null, 1, 0, 1))
+            assertEquals(NativeRasterTransfer.State.FAILED, session.rasterState)
+            observedAt = 11100L
+            val guidanceAfterRejection = checkNotNull(live.next(sequence++, 11110L))
+            assertEquals(0x34, message(guidanceAfterRejection).type)
+            live.written(guidanceAfterRejection, true, 11120L)
+            assertNull(live.failure)
+            assertNull(live.next(sequence++, 11130L))
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 3).toString(), null, 1, 0, 2))
+            val freshView = checkNotNull(live.next(sequence, 11140L))
+            assertEquals(0x35, message(freshView).type)
+            assertEquals(3L, org.json.JSONObject(message(freshView).json!!).getLong("view_generation"))
+            // A real/ambiguous socket failure remains terminal for this
+            // device session. The connection owner handles route recovery.
+            live.written(freshView, false, 11150L)
             assertNotNull(live.failure)
         }
         live.close()

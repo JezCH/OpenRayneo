@@ -82,10 +82,9 @@ internal class NativeLiveNavigation(
         if (closed || failure != null || session.phase != NativeNavigationStartup.Session.Phase.READY) return null
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         val observationEpoch = route.observationEpoch
-        // An explicitly observed location loss can use the same bounded
-        // recovery budget even before the first real guidance write. Do not
-        // send a weak-status packet until that route registration succeeds.
-        // Pending matcher/render work alone is not a loss observation.
+        // Missing or unmatched guidance is a recoverable state, not measured
+        // position evidence. Before first registration, wait without sending
+        // weak guidance or raster data.
         val weak = if (observation == null) route.weakLocationStatus(now)
             ?: NativePhoneGuidance.locationUnavailable(now, routeMatchUncertain = true) else null
         if (weak != null) locationRecoveryPending = true
@@ -209,21 +208,30 @@ internal class NativeLiveNavigation(
         if (closed || inFlight !== write) return
         inFlight = null
         transportWaiting = false
-        val supersededView = write.raster != null && session.rasterView?.generation != write.raster.generation
-        if (!success && notSubmitted && (supersededView || write.retiredForLocation ||
-            now - write.observedAtMs >= NativePhoneGuidance.VALID_FOR_MS)) {
+        if (!success && notSubmitted) {
+            // Explicitly unsent bytes are never an ambiguous transport failure.
+            // The sequence/measurement watermark is reserved, so use a newer
+            // observation rather than replaying this packet.
             if (write.raster == null) {
                 arrivalSent = false // no arrival was actually submitted
                 return
             }
             if (session.discardUnsentRasterFragment(write.raster)) return
+            // The view may have been rejected by the peer while queued.
+            // Retire only the map; there was no socket write.
+            rasterUnavailableView = write.raster.generation
+            return
         }
         write.raster?.let { session.rasterWritten(it, success, now) }
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
         if (success && write.raster == null && !write.weakLocation) guidanceWriteCompleted = true
-        if (!success && write.raster != null) rasterUnavailableView = session.rasterView?.generation ?: 0L
-        else if (!success) failure = "순정 내비 전송 실패"
+        // A real or ambiguous socket failure is NOT a map-only rejection.
+        // RayneoConnection invalidates that socket and publishes link loss
+        // before invoking completion; BridgeService preserves the route on
+        // that authenticated automatic-recovery path. Do not send on the
+        // failed session if its callback nevertheless reaches this owner.
+        if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
     fun close() { if (!closed) { closed = true; inFlight = null; runCatching { route.close() } } }
