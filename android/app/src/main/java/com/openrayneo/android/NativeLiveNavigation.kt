@@ -68,7 +68,7 @@ internal class NativeLiveNavigation(
     @Volatile private var closed = false
     @Volatile var transportWaiting = false
         private set
-    private var rasterUnavailable = false
+    private var rasterUnavailableView: Long? = null
     private var arrivalSent = false
     private var preferRaster = false
     /** A07: a route-registering guidance frame completed its socket write on this session. */
@@ -106,7 +106,7 @@ internal class NativeLiveNavigation(
         // Missing measurements and display-only failures do not terminate an
         // accepted route. Expiry, confirmed deviation, peer END and user stop
         // retain their original terminal paths.
-        if (session.rasterState == NativeRasterTransfer.State.FAILED) rasterUnavailable = true
+        if (session.rasterState == NativeRasterTransfer.State.FAILED) rasterUnavailableView = session.rasterView?.generation ?: 0L
         if (arrivalSent) return null
         // Do not start or continue transmitting stale pixels after the live
         // source expires. A partially transmitted expired frame is not reused.
@@ -117,7 +117,7 @@ internal class NativeLiveNavigation(
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
             (lastRasterEpoch != observationEpoch || lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
-            if (!session.discardExpiredPartialRaster()) rasterUnavailable = true
+            if (!session.discardExpiredPartialRaster()) rasterUnavailableView = session.rasterView?.generation ?: 0L
             // The previous partial frame is retired, not replayed. Guidance
             // can continue and a fresh PNG uses the next frame sequence.
         }
@@ -147,7 +147,8 @@ internal class NativeLiveNavigation(
             return Write(packet, guidance.observedAtMs, observationEpoch = observationEpoch)
         }
         fun rasterWrite(): Write? {
-            if (rasterUnavailable) return null
+            // Only a new correlated view or a new session may rearm a failed map.
+            if (rasterUnavailableView != null && rasterUnavailableView == (session.rasterView?.generation ?: 0L)) return null
             val view = session.rasterView
             if (view != null && observation.mapFreshAt(now) &&
                 (view.generation != lastView || observation.mapObservedAtMs > lastMapAt) &&
@@ -221,7 +222,7 @@ internal class NativeLiveNavigation(
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
         if (success && write.raster == null && !write.weakLocation) guidanceWriteCompleted = true
-        if (!success && write.raster != null) rasterUnavailable = true
+        if (!success && write.raster != null) rasterUnavailableView = session.rasterView?.generation ?: 0L
         else if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null

@@ -542,9 +542,15 @@ class NaverNavigationRegressionTest {
         assertFalse(recovered.weakLocation)
         assertFalse(live.locationRecoveryPending)
         live.written(recovered, true, 13110)
-        assertNull(live.next(10, 17000))
-        assertNull(live.next(11, 24000))
-        assertNotNull(live.failure)
+        val stale = checkNotNull(live.next(10, 17000))
+        assertTrue(stale.weakLocation)
+        assertEquals(-1, org.json.JSONObject(ProtocolCodec.message(
+            ProtocolCodec.StreamDecoder().append(stale.packet).single().payload).json!!).getInt("route_remain_distance_m"))
+        live.written(stale, true, 17010)
+        val prolonged = checkNotNull(live.next(11, 24000))
+        assertTrue(prolonged.weakLocation)
+        live.written(prolonged, true, 24010)
+        assertNull(live.failure)
         live.close()
         assertTrue(closed)
     }
@@ -588,7 +594,27 @@ class NaverNavigationRegressionTest {
             assertFalse(live.guidanceWriteCompleted)
             if (!recover) {
                 assertNull(live.next(4, 61100L))
-                assertEquals("GPS 위치 복구 시간 초과", live.failure)
+                assertNull(live.failure)
+                assertTrue(live.locationRecoveryPending)
+                assertFalse(live.guidanceWriteCompleted)
+                stamp = 120_000L
+                val recovered = checkNotNull(live.next(5, 120_100L))
+                assertFalse(recovered.weakLocation)
+                assertTrue(live.canWrite(recovered, 120_100L))
+                // A queued frame is not a new registration. Retain the
+                // ticket while the transport owner settles the old write.
+                assertNull(live.next(6, 125_100L))
+                assertTrue(live.transportWaiting)
+                assertFalse(live.canWrite(recovered, 125_100L))
+                live.written(recovered, false, 125_100L, notSubmitted = true)
+                assertNull(live.failure)
+                assertFalse(live.transportWaiting)
+                assertFalse(live.guidanceWriteCompleted)
+                stamp = 126_000L
+                val fresh = checkNotNull(live.next(7, 126_100L))
+                assertFalse(fresh.weakLocation)
+                live.written(fresh, true, 126_110L)
+                assertTrue(live.guidanceWriteCompleted)
                 live.close()
                 continue
             }

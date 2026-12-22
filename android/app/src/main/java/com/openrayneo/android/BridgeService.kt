@@ -1357,10 +1357,11 @@ internal class BridgeService : Service() {
                 // A second post can lose a completed write behind a due watchdog.
                 if (nativeStartProbe === probe && !probe.closing) {
                     val before = probe.session.displayEvidence
+                    val wasTransportWaiting = live.transportWaiting
                     diagnosticEvent("navigation-tx", "stage=complete observedAtMs=${write.observedAtMs} elapsedMs=${SystemClock.elapsedRealtime()} raster=${write.raster != null} success=${result.isSuccess} reason=${result.exceptionOrNull()?.javaClass?.simpleName ?: "none"}")
                     live.written(write, result.isSuccess, SystemClock.elapsedRealtime(),
                         notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted)
-                    if (probe.session.displayEvidence != before) {
+                    if (probe.session.displayEvidence != before || wasTransportWaiting != live.transportWaiting) {
                         nativeStartTestStatus = if (live.locationRecoveryPending) "GPS 위치 확인 중 · 기존 경로 유지 · 방향/거리 갱신 대기"
                             else "순정 내비 · " + probe.session.displayEvidence
                         notifyUI()

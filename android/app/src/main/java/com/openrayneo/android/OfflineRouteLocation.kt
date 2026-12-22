@@ -13,7 +13,6 @@ import android.os.HandlerThread
 import android.content.BroadcastReceiver
 import android.content.Intent
 import android.content.IntentFilter
-import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import java.util.concurrent.Semaphore
@@ -172,11 +171,13 @@ internal object OfflineRouteLocation {
         var lastStatus = ""
         var receiverRegistered = false
         fun emit(detail: String) = diagnostic("$detail elapsedMs=${SystemClock.elapsedRealtime()}")
-        fun deliver(fix: OfflineRouteProgress.Fix?, switched: Boolean) {
+        fun deliver(fix: OfflineRouteProgress.Fix?, switched: Boolean, provider: String? = null) {
             context.mainExecutor.execute {
                 if (!closed.get()) {
                     val now = SystemClock.elapsedRealtime()
-                    if (fix == null || (now >= fix.observedAtMs &&
+                    if (fix != null && (!precise(context) || provider == null || !enabled(manager, provider))) {
+                        receive(null, false)
+                    } else if (fix == null || (now >= fix.observedAtMs &&
                         now - fix.observedAtMs < NativePhoneGuidance.VALID_FOR_MS)) {
                         receive(fix, switched)
                     } else {
@@ -212,12 +213,12 @@ internal object OfflineRouteLocation {
                     renew(now)
                     val allowed = precise(context) && manager.isLocationEnabled
                     val mode = power?.locationPowerSaveMode
-                    val restricted = power?.isInteractive == false &&
-                        (mode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF ||
-                         mode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF ||
+                    val screenOff = power?.isInteractive == false
+                    val restrictedAll = screenOff &&
+                        (mode == PowerManager.LOCATION_MODE_ALL_DISABLED_WHEN_SCREEN_OFF ||
                          mode == PowerManager.LOCATION_MODE_THROTTLE_REQUESTS_WHEN_SCREEN_OFF)
-                    val blocked = !allowed || restricted || power?.isDeviceIdleMode == true
-                    val policy = "allowed=$allowed restricted=$restricted idle=${power?.isDeviceIdleMode} " +
+                    val restrictedGps = screenOff && mode == PowerManager.LOCATION_MODE_GPS_DISABLED_WHEN_SCREEN_OFF
+                    val policy = "allowed=$allowed restrictedAll=$restrictedAll restrictedGps=$restrictedGps idle=${power?.isDeviceIdleMode} " +
                         "interactive=${power?.isInteractive} saver=${power?.isPowerSaveMode} locationMode=$mode"
                     val policyChanged = policy != lastPolicy
                     lastPolicy = policy
@@ -228,7 +229,8 @@ internal object OfflineRouteLocation {
                         if (!enabledNow) {
                             if (stream.invalidate(source.provider)) deliver(null, false)
                             source.lastRejection = "permission-or-disabled"
-                        } else if (!blocked) {
+                        } else if (!restrictedAll && !(restrictedGps && source.provider == LocationManager.GPS_PROVIDER) &&
+                            power?.isDeviceIdleMode != true) {
                             if (policyChanged || enabledChanged) {
                                 source.attempts = 0
                                 source.nextAttempt = now
@@ -304,7 +306,7 @@ internal object OfflineRouteLocation {
                                 val decision = stream.accept(source.provider, stamp, now, location.accuracy.toDouble())
                                 if (decision != RouteLocationPolicy.Stream.Decision.IGNORE) {
                                     emit("gps-fix-accepted provider=${source.provider} observedAtMs=$stamp")
-                                    deliver(toFix(location), decision == RouteLocationPolicy.Stream.Decision.SWITCH)
+                                    deliver(toFix(location), decision == RouteLocationPolicy.Stream.Decision.SWITCH, source.provider)
                                 }
                             }
                         }
@@ -349,7 +351,19 @@ internal object OfflineRouteLocation {
                                         ?.takeIf { rejection(it, SystemClock.elapsedRealtime()) == null }
                                         ?.let { source to it }
                                 }.maxByOrNull { it.second.elapsedRealtimeNanos }
-                            candidate?.let { (source, location) -> source.listener.onLocationChanged(location) }
+                            candidate?.let { (source, location) ->
+                                val stamp = location.elapsedRealtimeNanos / 1_000_000L
+                                val now = SystemClock.elapsedRealtime()
+                                if (rejection(location, now) == null && enabled(manager, source.provider)) {
+                                    val decision = stream.accept(source.provider, stamp, now, location.accuracy.toDouble())
+                                    if (decision != RouteLocationPolicy.Stream.Decision.IGNORE) {
+                                        // Cached measurements may seed guidance while still fresh,
+                                        // but are not a provider callback or recovery evidence.
+                                        emit("gps-fix-cache provider=${source.provider} observedAtMs=$stamp")
+                                        deliver(toFix(location), decision == RouteLocationPolicy.Stream.Decision.SWITCH, source.provider)
+                                    }
+                                }
+                            }
                         }
                     }
                 }
