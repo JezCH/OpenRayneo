@@ -44,9 +44,13 @@ internal object CompanionRecoveryAccess {
     private var lastAdvertisementAt = -30_000L
     private var lastAdvertisementAddress: String? = null
     private var advertisementEpoch = 0L
+    private var lastAdvertisementOffer = -30_000L
+    private var lastCdmCheck: (() -> Boolean)? = null
+    private var cdmEpoch = 0L
     private var lastWake = -30_000L
     private var armed: CompanionPresenceAdapter.Watch? = null
     private var scanArmed = false
+    private var scanTarget: Target? = null
     // Bound only while BridgeService is alive; true means it owns or declines this hint.
     var live: ((Reachability) -> Boolean)? = null
     internal data class Target(val classic: String, val ble: String)
@@ -110,24 +114,30 @@ internal object CompanionRecoveryAccess {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE)
 
     // The existing RayneoConnection presence watch uses this exact manufacturer
-    // identity. No fixed BLE address or device name is assumed by the cold scan.
+    // identity. The last BLE address is only an additional hint; RNLink must
+    // still verify the saved Classic identity before any FULL state.
     private fun identityBytes(classic: String) =
         byteArrayOf(6) + classic.split(':').map { it.toInt(16).toByte() }.toByteArray()
 
     private fun armScan(c: Context, t: Target) {
-        if (scanArmed) return
+        if (scanArmed && scanTarget == t) return
+        if (scanArmed) stopScan(c)
         val scanner = bluetooth(c)?.bluetoothLeScanner ?: return
-        val filter = ScanFilter.Builder().setManufacturerData(0x5716, identityBytes(t.classic)).build()
-        val code = scanner.startScan(listOf(filter),
+        val filters = listOf(
+            ScanFilter.Builder().setManufacturerData(0x5716, identityBytes(t.classic)).build(),
+            ScanFilter.Builder().setDeviceAddress(t.ble).build()
+        )
+        val code = scanner.startScan(filters,
             ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
                 .setReportDelay(0).build(), scanIntent(c))
         // SCAN_FAILED_ALREADY_STARTED also means the OS has the registration.
         scanArmed = code == 0 || code == 1
+        scanTarget = t.takeIf { scanArmed }
         log("filtered-os-scan result=$code")
     }
     private fun stopScan(c: Context) {
         runCatching { bluetooth(c)?.bluetoothLeScanner?.stopScan(scanIntent(c)) }
-        scanArmed = false
+        scanArmed = false; scanTarget = null
     }
 
     /** Reconcile on process entry, boot after unlock, and adapter restart.
@@ -147,7 +157,7 @@ internal object CompanionRecoveryAccess {
         }
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
-    fun adapterOff() { pending.clear(); scanArmed = false; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; advertisementEpoch++ }
+    fun adapterOff() { pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
     fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + 30_000L; pending.clear() }
     fun resumeManual() { pauseUntil = 0L }
     fun onAuthenticated(c: Context, classic: String) {
@@ -173,6 +183,10 @@ internal object CompanionRecoveryAccess {
             observe(c, info.id, expected.classic, true)
             armed = watch(c)
             armScan(c, expected)
+            // The already-running bridge was initially started before consent.
+            // Refresh its START_STICKY policy without starting any feature.
+            runCatching { c.startForegroundService(Intent(c, BridgeService::class.java).setAction(ACTION_REARM)) }
+                .onFailure { log("consent-rearm-start-failed type=" + it.javaClass.simpleName) }
         } catch (failure: Exception) {
             runCatching { disable(c) }
             throw failure
@@ -215,7 +229,9 @@ internal object CompanionRecoveryAccess {
         currentWatch = { watch(c) },
         currentAssociation = { association(c, it) },
         onReachable = { _, current ->
-            watch(c)?.let { w -> offer(c, w, null, "cdm", current = current) }
+            if (lastCdmCheck?.let { runCatching(it).getOrDefault(false) } != true) cdmEpoch++
+            lastCdmCheck = current
+            watch(c)?.let { w -> offer(c, w, null, "cdm", cdmEpoch, current) }
         })
     fun onScan(c: Context, intent: Intent) {
         val error = intent.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)
@@ -227,8 +243,9 @@ internal object CompanionRecoveryAccess {
         val expected = identityBytes(t.classic)
         val result = results.lastOrNull { r ->
             val data = r.scanRecord?.getManufacturerSpecificData(0x5716)
-            r.isConnectable && data != null && data.size >= expected.size &&
-                data.copyOfRange(0, expected.size).contentEquals(expected)
+            r.isConnectable && if (data != null) {
+                data.size >= expected.size && data.copyOfRange(0, expected.size).contentEquals(expected)
+            } else r.device.address.equals(t.ble, true)
         } ?: return
         val ble = result.device.address
         if (!BluetoothAdapter.checkBluetoothAddress(ble)) return
@@ -239,7 +256,9 @@ internal object CompanionRecoveryAccess {
         lastAdvertisementAt = now
         lastAdvertisementAddress = ble
         // Log an actual identity match on arrival/address change, not every packet.
-        if (changed || now - previous >= 60_000L) log("advertisement identityMatch=true addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
+        if (changed || now - previous >= 60_000L) log("advertisement manufacturerIdentity=${result.scanRecord?.getManufacturerSpecificData(0x5716) != null} addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
+        if (!changed && now - lastAdvertisementOffer < 2_000L) return
+        lastAdvertisementOffer = now
         val epoch = advertisementEpoch
         offer(c, w, ble, "ble", epoch) { advertisementEpoch == epoch }
     }
@@ -263,7 +282,7 @@ internal object CompanionRecoveryAccess {
         reconcile(c)
         // If Bluetooth was disabled at boot, the existing supervisor needs to
         // observe STATE_ON; a dead process cannot rely on that implicit broadcast.
-        if (canRearm(c) && bluetooth(c)?.isEnabled == false) runCatching {
+        if (canRearm(c) && (bluetooth(c)?.isEnabled == false || !scanArmed)) runCatching {
             c.startForegroundService(Intent(c, BridgeService::class.java).setAction(ACTION_REARM))
         }.onFailure { log("boot-rearm-start-failed type=" + it.javaClass.simpleName) }
     }

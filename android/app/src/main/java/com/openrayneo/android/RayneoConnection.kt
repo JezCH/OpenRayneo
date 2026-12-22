@@ -134,7 +134,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         }.getOrDefault("not-visible")
         evidence("link-environment", "event=$event globalPermission=${permission("com.rayneo.venus.pub")} chinaPermission=${permission("com.rayneo.venus")} permissionNotConnection=true")
     }
-    fun observeAcl(device: BluetoothDevice, action: String) {
+    fun observeAcl(device: BluetoothDevice, action: String, linkTransport: Int = BluetoothDevice.TRANSPORT_AUTO) {
         val matches = runCatching {
             device.address.equals(expectedAddress, true) || device.address.equals(gatt?.device?.address, true)
         }.getOrDefault(false)
@@ -145,8 +145,8 @@ internal class RayneoConnection(private val context: Context, private val listen
             BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED -> "disconnect-requested"
             else -> return
         }
-        evidence("link-acl", "event=$event transportAndInitiatorUnknown=true")
-        android.util.Log.i("EDITH-Recovery", "acl event=$event classicMatch=${device.address.equals(expectedAddress, true)}")
+        evidence("link-acl", "event=$event transport=$linkTransport initiatorUnknown=true")
+        android.util.Log.i("EDITH-Recovery", "acl event=$event transport=$linkTransport classicMatch=${device.address.equals(expectedAddress, true)}")
     }
 
     fun showBonded() {

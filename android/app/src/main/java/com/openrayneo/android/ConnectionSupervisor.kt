@@ -65,7 +65,7 @@ internal class ConnectionSupervisor(
     private var aclWakeUsed = false
     private val companionWakeChecks = linkedMapOf<String, () -> Boolean>()
     private var companionOrigin = false
-    private var advertisementEpoch: Long? = null
+    private val wakeEpochs = mutableMapOf<String, Long>()
     private var externalWakeAttempts = 0
     private var lastCompanionAttemptAt = 0L
     private var lastAutomaticAttemptAt = 0L
@@ -93,8 +93,10 @@ internal class ConnectionSupervisor(
                 if (action in setOf(BluetoothDevice.ACTION_ACL_CONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECTED, BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED)) {
                     runCatching {
                         intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)?.let {
-                            transport.observeAcl(it, action)
-                            if (action == BluetoothDevice.ACTION_ACL_CONNECTED) onSelectedAclConnected(it)
+                            val linkTransport = intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", BluetoothDevice.TRANSPORT_AUTO)
+                            transport.observeAcl(it, action, linkTransport)
+                            if (action == BluetoothDevice.ACTION_ACL_CONNECTED && linkTransport != BluetoothDevice.TRANSPORT_LE &&
+                                it.address.equals(target?.classicAddress, true)) onSelectedAclConnected(it)
                         }
                     }
                 }
@@ -106,7 +108,7 @@ internal class ConnectionSupervisor(
                     aclWakePending = false
                     companionWakeChecks.clear()
                     CompanionRecoveryAccess.adapterOff()
-                    advertisementEpoch = null; externalWakeAttempts = 0
+                    wakeEpochs.clear(); externalWakeAttempts = 0
                     clearWatchDeadline()
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
@@ -189,7 +191,7 @@ internal class ConnectionSupervisor(
         scanFallback.reset()
         aclWakePending = false; aclWakeUsed = false; lastAutomaticAttemptAt = 0L
         companionWakeChecks.clear(); lastCompanionAttemptAt = 0L
-        companionOrigin = false; advertisementEpoch = null; externalWakeAttempts = 0
+        companionOrigin = false; wakeEpochs.clear(); externalWakeAttempts = 0
         clearWatchDeadline()
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
@@ -218,18 +220,16 @@ internal class ConnectionSupervisor(
         if (android.os.Looper.myLooper() != main.looper) return
         val expected = target ?: return
         if (!address.equals(expected.classicAddress, true)) return
-        if (source == "ble" && advertisementEpoch != epoch) {
-            advertisementEpoch = epoch; externalWakeAttempts = 0
+        if (!runCatching(associationStillCurrent).getOrDefault(false)) return
+        if (source in setOf("ble", "cdm") && wakeEpochs[source] != epoch) {
+            wakeEpochs[source] = epoch; externalWakeAttempts = 0
         }
-        if (waiting && !automatic && ble != null && address.equals(expected.classicAddress, true) &&
-            runCatching(associationStillCurrent).getOrDefault(false)) {
-            val adapter = context.getSystemService(BluetoothManager::class.java).adapter
-            runCatching { adapter.getRemoteDevice(ble) }.onSuccess { target = expected.copy(bluetooth = it) }
-        }
-        onSelectedReachable({ address }, associationStillCurrent, source)
+        // Updating target invalidates a running watch's identity reference; do
+        // so only when a wake is admitted and the actual address has changed.
+        onSelectedReachable({ address }, associationStillCurrent, source, ble)
     }
 
-    private fun onSelectedReachable(addressForEvent: () -> String, associationStillCurrent: (() -> Boolean)?, source: String = "acl-live") {
+    private fun onSelectedReachable(addressForEvent: () -> String, associationStillCurrent: (() -> Boolean)?, source: String = "acl-live", ble: String? = null) {
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
@@ -253,6 +253,10 @@ internal class ConnectionSupervisor(
             if (externalWakeAttempts >= 3) return // retain the existing filtered watch, not an extra direct loop
             val alreadyPending = companionWakeChecks.isNotEmpty()
             companionWakeChecks[source] = associationStillCurrent
+            if (ble != null && !ble.equals(expected.bluetooth.address, true) && address.equals(expected.classicAddress, true)) {
+                val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+                runCatching { adapter.getRemoteDevice(ble) }.onSuccess { target = expected.copy(bluetooth = it) }
+            }
             if (alreadyPending) return
         }
         // Stop the old scan and its callback generation before scheduling the
@@ -471,7 +475,7 @@ internal class ConnectionSupervisor(
             val recovered = automatic
             waiting = false; automatic = false; failures = 0; fastReconnectPending = false; aclWakePending = false; main.removeCallbacks(retry)
             companionWakeChecks.clear()
-            externalWakeAttempts = 0; advertisementEpoch = null
+            externalWakeAttempts = 0; wakeEpochs.clear()
             watchScheduled = false; watching = false; clearWatchDeadline()
             if (!bleOnly && !wasReady) {
                 connectedAt = android.os.SystemClock.elapsedRealtime()
