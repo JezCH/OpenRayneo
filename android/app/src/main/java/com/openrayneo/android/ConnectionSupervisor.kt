@@ -102,6 +102,7 @@ internal class ConnectionSupervisor(
                     fastReconnectPending = false
                     aclWakePending = false
                     companionWakeCheck = null
+                    CompanionRecoveryAccess.adapterOff()
                     clearWatchDeadline()
                     main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
                     // Android may turn the adapter off without delivering the final GATT/socket callback.
@@ -111,6 +112,7 @@ internal class ConnectionSupervisor(
                     } else if (waiting) publish(LinkState(LinkPhase.DISCONNECTED, "안경 미연결 · 블루투스 꺼짐", state.lastFailure, true))
                 }
                 BluetoothAdapter.STATE_ON -> {
+                    CompanionRecoveryAccess.reconcile(context)
                     if (waiting && target != null && !automatic) {
                         // Adapter restart invalidates the old scan registrations and
                         // their silence premise, not the authenticated device identity.
@@ -140,8 +142,8 @@ internal class ConnectionSupervisor(
     }
     /** Restore only on an explicitly opened app, for the previously authenticated,
      * still-bonded device. Never restore a recording or create a new system bond. */
-    fun restoreLast(): Boolean {
-        if (closed || restoreAttempted || state.phase != LinkPhase.DISCONNECTED || target != null || !recoveryPermissions()) return false
+    fun restoreLast(companion: Boolean = false): Boolean {
+        if (closed || (restoreAttempted && !companion) || state.phase != LinkPhase.DISCONNECTED || target != null || !recoveryPermissions()) return false
         val saved = runCatching { remembered.read() }.getOrElse { report("이전 연결 설정 읽기 실패"); return false }
         val classic = saved.optString("classic")
         val ble = saved.optString("ble")
@@ -171,9 +173,9 @@ internal class ConnectionSupervisor(
         runCatching { remembered.save(org.json.JSONObject()) }.onFailure { report("자동 연결 설정 해제 실패") }
         cancelRetries()
     }
-    fun scan() { forgetRecovery(); transport.scan() }
+    fun scan() { cancelRetries(); restoreAttempted = false; transport.scan() }
     fun connect(device: RayneoConnection.Device, diagnostic: Boolean) {
-        forgetRecovery(); bleOnly = diagnostic
+        cancelRetries(); restoreAttempted = false; bleOnly = diagnostic
         if (!diagnostic) target = device
         try { transport.connect(device, diagnostic) }
         catch (failure: Exception) { transport.abortConnection(failure.message ?: "초기 연결 실패") }
@@ -204,8 +206,14 @@ internal class ConnectionSupervisor(
         onSelectedReachable({ device.address }, null)
 
     // The OS adapter supplies a current association on this supervisor's main handler.
-    fun onCompanionAppeared(address: String, associationStillCurrent: () -> Boolean) {
+    fun onCompanionAppeared(address: String, associationStillCurrent: () -> Boolean, ble: String? = null) {
         if (android.os.Looper.myLooper() != main.looper) return
+        val expected = target ?: return
+        if (waiting && !automatic && ble != null && address.equals(expected.classicAddress, true) &&
+            runCatching(associationStillCurrent).getOrDefault(false)) {
+            val adapter = context.getSystemService(BluetoothManager::class.java).adapter
+            runCatching { adapter.getRemoteDevice(ble) }.onSuccess { target = expected.copy(bluetooth = it) }
+        }
         onSelectedReachable({ address }, associationStillCurrent)
     }
 
@@ -213,28 +221,33 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            fastReconnectPending || aclWakePending || !adapterEnabled()) return
+            !adapterEnabled()) return
         val address = addressForEvent()
         if (!address.equals(expected.classicAddress, true) &&
             !address.equals(expected.bluetooth.address, true)) return
         val now = android.os.SystemClock.elapsedRealtime()
         // Fresh CDM presence shares the short transport gap, not the ACL-only
         // five-minute budget. Neither signal can start a parallel connection.
-        if (lastCompanionAttemptAt > 0L && now - lastCompanionAttemptAt < aclWakeMinGapMs) return
-        if (lastAutomaticAttemptAt > 0L && now - lastAutomaticAttemptAt <
-            (if (associationStillCurrent == null && aclWakeUsed) 300_000L else aclWakeMinGapMs)) return
         if (!confirmedBond(expected)) return
         if (associationStillCurrent != null && !runCatching(associationStillCurrent).getOrDefault(false)) return
-        companionWakeCheck = associationStillCurrent
-        if (associationStillCurrent == null) aclWakeUsed = true
-        aclWakePending = true
+        val gap = if (associationStillCurrent == null && aclWakeUsed) 300_000L else aclWakeMinGapMs
+        val since = now - maxOf(lastAutomaticAttemptAt, lastCompanionAttemptAt)
+        if (associationStillCurrent == null) {
+            if (aclWakePending || (aclWakeUsed && since < gap)) return
+            aclWakeUsed = true
+            aclWakePending = true
+        } else {
+            // Do not overwrite independent ACL or live-link-loss evidence.
+            if (companionWakeCheck != null) { companionWakeCheck = associationStillCurrent; return }
+            companionWakeCheck = associationStillCurrent
+        }
         // Stop the old scan and its callback generation before scheduling the
         // existing single recovery owner. A shortened window is not silence.
         val wake = if (associationStillCurrent == null) "acl" else "companion"
         if (watching) reportPresenceWindow("$wake-wake")
         transport.stopPresenceWatch()
         linkEvidenceEvent("link-lifecycle", "event=selected-$wake-wake-reconnect transportAndOwnerUnknown=true")
-        scheduleWatch(1_000L)
+        scheduleWatch(if (fastReconnectPending || aclWakePending || maxOf(lastAutomaticAttemptAt, lastCompanionAttemptAt) == 0L) 1_000L else (gap - since).coerceAtLeast(1_000L))
     }
     private fun confirmedBond(expected: RayneoConnection.Device): Boolean = runCatching {
         context.getSystemService(BluetoothManager::class.java).adapter
@@ -319,20 +332,22 @@ internal class ConnectionSupervisor(
         clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
         var rejectedCompanionWake = false
-        if (fastReconnectPending || aclWakePending) {
+        if (fastReconnectPending || aclWakePending || companionWakeCheck != null) {
+            val independentWake = fastReconnectPending || aclWakePending
             val check = companionWakeCheck
             val reason = when {
-                check != null -> "selected-companion-appeared"
                 aclWakePending -> "selected-acl-connected"
+                fastReconnectPending -> "live-link-loss"
+                check != null -> "selected-companion-appeared"
                 else -> "live-link-loss"
             }
-            rejectedCompanionWake = check != null && !runCatching(check).getOrDefault(false)
+            rejectedCompanionWake = !independentWake && check != null && !runCatching(check).getOrDefault(false)
             companionWakeCheck = null
             fastReconnectPending = false; aclWakePending = false
             if (!rejectedCompanionWake && confirmedBond(expected)) {
                 transport.stopPresenceWatch()
                 watching = false; waiting = false; automatic = true
-                if (check == null) beginAutomaticAttempt()
+                if (check == null || independentWake) beginAutomaticAttempt()
                 else {
                     lastCompanionAttemptAt = android.os.SystemClock.elapsedRealtime()
                     scanFallback.connectionAttempt()
@@ -445,7 +460,7 @@ internal class ConnectionSupervisor(
                 history.event(if (recovered) "자동 재연결 성공" else "연결 성공", active = true)
             }
             target = target?.copy(classicAddress = transport.resolvedClassicAddress ?: target?.classicAddress)
-            if (!bleOnly) target?.let(::rememberAuthenticated)
+            if (!bleOnly) target?.let { rememberAuthenticated(it); it.classicAddress?.let { classic -> runCatching { CompanionRecoveryAccess.onAuthenticated(context, classic) } } }
             publish(LinkState(if (bleOnly) LinkPhase.BLE_ONLY else LinkPhase.FULL, text))
             return
         }
@@ -466,6 +481,11 @@ internal class ConnectionSupervisor(
                 failures = 0; fastReconnectPending = adapterEnabled(); scheduleWatch(1_000, text)
             }
             else retryWatch(text)
+            return
+        }
+        if (!busy && !bleOnly && target != null && CompanionRecoveryAccess.configured(context) &&
+            runCatching { remembered.read().optString("classic").equals(target?.classicAddress, true) }.getOrDefault(false)) {
+            scheduleWatch(1_000L, text)
             return
         }
         if (wasReady && !busy) history.event("연결 종료", text, ((android.os.SystemClock.elapsedRealtime() - connectedAt).coerceAtLeast(0L) / 1000), active = false)

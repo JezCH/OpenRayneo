@@ -3029,6 +3029,8 @@ internal class BridgeService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("local-clock", "휴대폰 기반 타이머", NotificationManager.IMPORTANCE_LOW))
         initialized = true
+        CompanionRecoveryAccess.live = ::admitCompanionWake
+        CompanionRecoveryAccess.reconcile(this)
         PhoneNotificationForwarding.deliver = { preview ->
             if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting ||
                 state.intent != DisplayIntent.Idle || state.session != null || teleprompter.state.active != null ||
@@ -3039,6 +3041,14 @@ internal class BridgeService : Service() {
         NavigationNotifications.refresh(this)
         main.postDelayed(notificationRefresh, 30_000)
         main.postDelayed(audioRefresh, 1_000)
+    }
+    private fun admitCompanionWake(ticket: CompanionRecoveryAccess.Reachability): Boolean {
+        if (destroyed || !initialized || !foreground || stopAfterDisconnect) return false
+        if (!ticket.valid() || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return true
+        if (state.link.reconnectWaiting || supervisor.restoreLast(companion = true)) {
+            supervisor.onCompanionAppeared(ticket.address, ticket::valid, ticket.ble)
+        }
+        return true
     }
     override fun onBind(intent: Intent): IBinder = binder
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -3059,17 +3069,7 @@ internal class BridgeService : Service() {
                 foreground = true
             }
             val ticket = CompanionRecoveryAccess.takeWake()
-            var admitted = false
-            if (ticket != null && !destroyed && initialized && !stopAfterDisconnect &&
-                !state.disconnecting && state.link.phase == LinkPhase.DISCONNECTED && ticket.valid()) {
-                val alreadyWaiting = state.link.reconnectWaiting
-                if (alreadyWaiting || supervisor.restoreLast()) {
-                    if (ticket.valid()) {
-                        supervisor.onCompanionAppeared(ticket.address, ticket::valid)
-                        admitted = true
-                    } else if (!alreadyWaiting) supervisor.cancelRetries()
-                }
-            }
+            val admitted = ticket != null && ticket.valid() && admitCompanionWake(ticket) && state.link.reconnectWaiting
             if (!wasForeground && !admitted && state.link.phase == LinkPhase.DISCONNECTED && !state.link.reconnectWaiting) {
                 foreground = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -3478,7 +3478,7 @@ internal class BridgeService : Service() {
         resetAgentProbe()
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "먼저 현재 연결을 끊으세요" }
         if (nativeReconnectRoute != null) cancelNativeStartTest()
-        revokeCompanionRecovery()
+        CompanionRecoveryAccess.pauseManual()
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
         updateNotification(); notifyUI()
     }
@@ -3487,7 +3487,8 @@ internal class BridgeService : Service() {
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "연결 시도가 끝나거나 취소된 후 다시 연결하세요" }
         resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
         startForegroundService(Intent(this, BridgeService::class.java))
-        revokeCompanionRecovery()
+        CompanionRecoveryAccess.resumeManual()
+        if (!bleOnly && device.classicAddress != null && CompanionRecoveryAccess.target(this)?.classic?.let { !it.equals(device.classicAddress, true) } == true) revokeCompanionRecovery()
         dispatch(GlassesEvent.BeginConnection)
         supervisor.connect(device, bleOnly)
     }
@@ -8849,6 +8850,8 @@ internal class BridgeService : Service() {
             // Fence further diagnostic events even if media/route teardown throws.
             // Flush cancels the journal's own delayed writer, not the service Handler.
             destroyed = true
+            CompanionRecoveryAccess.live = null
+            CompanionRecoveryAccess.resumeManual()
             if (::diagnosticTrace.isInitialized) runCatching { diagnosticTrace.flush() }
         }
         memoryReferenceWorker.shutdownNow(); observers.clear(); captionContentObservers.clear(); main.removeCallbacksAndMessages(null)

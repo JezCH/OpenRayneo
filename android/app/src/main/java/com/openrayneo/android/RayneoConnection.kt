@@ -146,6 +146,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             else -> return
         }
         evidence("link-acl", "event=$event transportAndInitiatorUnknown=true")
+        android.util.Log.i("EDITH-Recovery", "acl event=$event classicMatch=${device.address.equals(expectedAddress, true)}")
     }
 
     fun showBonded() {
@@ -211,6 +212,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                 main.post {
                     if (presenceScan !== this || activeScan !== this) return@post
                     presence.advertisement(result.isConnectable)
+                    android.util.Log.d("EDITH-Recovery", "watch-advertisement connectable=${result.isConnectable} addressChanged=${!result.device.address.equals(device.bluetooth.address, true)}")
                     if (!result.isConnectable) return@post
                     val data = result.scanRecord?.getManufacturerSpecificData(0x5716)
                     val advertised = data?.takeIf { it.size >= 7 && it[0] == 6.toByte() }?.copyOfRange(1, 7)?.let(::addressString)
@@ -227,6 +229,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                         stopScan(); failed("기존 페어링을 확인해야 합니다"); return@post
                     }
                     presence.match()
+                    android.util.Log.i("EDITH-Recovery", "watch-match manufacturerIdentity=${classic.equals(advertised, true)} bonded=true")
                     stopScan()
                     found(Device(device.name, result.device, classic))
                 }

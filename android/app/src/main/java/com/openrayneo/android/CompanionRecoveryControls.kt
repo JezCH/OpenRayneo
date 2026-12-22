@@ -2,10 +2,9 @@
 package com.openrayneo.android
 
 import android.app.Activity
-import android.bluetooth.le.ScanFilter
+import android.companion.BluetoothDeviceFilter
 import android.companion.AssociationInfo
 import android.companion.AssociationRequest
-import android.companion.BluetoothLeDeviceFilter
 import android.companion.CompanionDeviceManager
 import android.content.IntentSender
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,8 +56,7 @@ internal fun CompanionRecoveryControls(model: AppModel, connected: Boolean) {
                 notice = "자동 감지 허용 완료 · 실제 연결 시험 필요"
             } else {
                 val request = AssociationRequest.Builder()
-                    .addDeviceFilter(BluetoothLeDeviceFilter.Builder()
-                        .setScanFilter(ScanFilter.Builder().setDeviceAddress(target.ble).build()).build())
+                    .addDeviceFilter(BluetoothDeviceFilter.Builder().setAddress(target.classic).build())
                     .setSingleDevice(true).build()
                 pending = true
                 try {
@@ -72,10 +70,16 @@ internal fun CompanionRecoveryControls(model: AppModel, connected: Boolean) {
                             val accepted = pending && samePeer()
                             pending = false
                             if (accepted) {
-                                runCatching { CompanionRecoveryAccess.enable(context, target, associationInfo) }
+                                runCatching { CompanionRecoveryAccess.enable(context, target, associationInfo, owned = true) }
                                     .onSuccess { refresh++; notice = "자동 감지 허용 완료 · 실제 연결 시험 필요" }
-                                    .onFailure { notice = "자동 감지 시작 실패 · 기존 연결 유지" }
-                            } else if (mounted) notice = "연결 상태가 변경되어 자동 감지를 허용하지 않았습니다."
+                                    .onFailure {
+                                        CompanionRecoveryAccess.discardNewAssociation(context, associationInfo.id)
+                                        notice = "자동 감지 시작 실패 · 기존 연결 유지"
+                                    }
+                            } else {
+                                CompanionRecoveryAccess.discardNewAssociation(context, associationInfo.id)
+                                if (mounted) notice = "연결 상태가 변경되어 자동 감지를 허용하지 않았습니다."
+                            }
                         }
                         override fun onFailure(errorMessage: CharSequence?) {
                             pending = false
