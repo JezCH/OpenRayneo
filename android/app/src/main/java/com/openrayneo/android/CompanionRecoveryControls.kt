@@ -36,7 +36,7 @@ internal fun CompanionRecoveryControls(model: AppModel, connected: Boolean) {
         else "한 번 허용하면 등록한 안경이 가까이 왔을 때 앱을 열지 않아도 연결을 시도합니다. 음성·녹음을 자동 시작하지 않습니다.")
     if (configured) {
         ToolOutlinedButton(onClick = { model.attempt {
-            CompanionRecoveryAccess.disable(context)
+            model.service().disableCompanionRecovery()
             refresh++
             notice = "자동 감지 사용 중지 · 기존 연결 유지"
         } }, modifier = Modifier.fillMaxWidth()) { Text("자동 감지 허용 철회") }

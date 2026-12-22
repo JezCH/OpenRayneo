@@ -31,6 +31,7 @@ import android.util.Log
 @Suppress("DEPRECATION")
 internal object CompanionRecoveryAccess {
     const val ACTION_WAKE = "com.openrayneo.android.COMPANION_RECOVERY"
+    const val ACTION_REARM = "com.openrayneo.android.COMPANION_RECOVERY_REARM"
     const val ACTION_SCAN = "com.openrayneo.android.COMPANION_PRESENCE_SCAN"
     private fun prefs(c: Context) = c.getSharedPreferences("companion_link_recovery", Context.MODE_PRIVATE)
     private fun manager(c: Context) = checkNotNull(c.getSystemService(CompanionDeviceManager::class.java))
@@ -39,14 +40,17 @@ internal object CompanionRecoveryAccess {
     private fun log(message: String) { Log.i("EDITH-Recovery", message) }
     private var blocked = false
     private var pauseUntil = 0L
-    private var pending: Reachability? = null
+    private val pending = linkedMapOf<String, Reachability>()
+    private var lastAdvertisementAt = -30_000L
+    private var lastAdvertisementAddress: String? = null
+    private var advertisementEpoch = 0L
     private var lastWake = -30_000L
     private var armed: CompanionPresenceAdapter.Watch? = null
     private var scanArmed = false
     // Bound only while BridgeService is alive; true means it owns or declines this hint.
     var live: ((Reachability) -> Boolean)? = null
     internal data class Target(val classic: String, val ble: String)
-    internal data class Reachability(val address: String, val ble: String?, val check: () -> Boolean) {
+    internal data class Reachability(val address: String, val ble: String?, val source: String, val epoch: Long, val check: () -> Boolean) {
         fun valid(): Boolean = runCatching(check).getOrDefault(false)
     }
 
@@ -83,6 +87,11 @@ internal object CompanionRecoveryAccess {
         if (!address.equals(watch.address, true)) null else CompanionPresenceAdapter.Association(info.id, address)
     }.getOrNull()
     fun configured(c: Context) = watch(c)?.let { association(c, it) != null } == true
+    fun canRearm(c: Context): Boolean = runCatching {
+        configured(c) && c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
+            c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
+            (bluetooth(c)?.isEnabled == false || target(c) != null)
+    }.getOrDefault(false)
     private fun allowed(c: Context, w: CompanionPresenceAdapter.Watch): Boolean =
         SystemClock.elapsedRealtime() >= pauseUntil && watch(c) == w && association(c, w) != null && target(c) != null
 
@@ -127,7 +136,7 @@ internal object CompanionRecoveryAccess {
         val w = watch(c) ?: return
         if (association(c, w) == null) {
             log("association-missing; no recovery admitted")
-            pending = null
+            pending.clear()
             stopScan(c)
             return
         }
@@ -138,8 +147,8 @@ internal object CompanionRecoveryAccess {
         }
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
-    fun adapterOff() { pending = null; scanArmed = false; armed = null }
-    fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + 30_000L; pending = null }
+    fun adapterOff() { pending.clear(); scanArmed = false; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; advertisementEpoch++ }
+    fun pauseManual() { pauseUntil = SystemClock.elapsedRealtime() + 30_000L; pending.clear() }
     fun resumeManual() { pauseUntil = 0L }
     fun onAuthenticated(c: Context, classic: String) {
         val old = prefs(c).getString("classic", null)
@@ -159,7 +168,7 @@ internal object CompanionRecoveryAccess {
         check(saved.edit().putInt("id", info.id).putString("address", expected.classic)
             .putString("classic", expected.classic).putBoolean("owned", keepOwned)
             .putLong("revision", saved.getLong("revision", 0) + 1).commit()) { "자동 재연결 설정 저장 실패" }
-        blocked = false; resumeManual(); pending = null
+        blocked = false; resumeManual(); pending.clear()
         try {
             observe(c, info.id, expected.classic, true)
             armed = watch(c)
@@ -174,7 +183,7 @@ internal object CompanionRecoveryAccess {
     }
     fun disable(c: Context) {
         check(onMain())
-        blocked = true; pending = null; armed = null
+        blocked = true; pending.clear(); armed = null
         val saved = prefs(c)
         val id = saved.getInt("id", -1)
         val address = saved.getString("address", null)
@@ -188,12 +197,13 @@ internal object CompanionRecoveryAccess {
         }
     }
 
-    private fun offer(c: Context, w: CompanionPresenceAdapter.Watch, ble: String?, current: () -> Boolean) {
-        val ticket = Reachability(w.address, ble) { allowed(c, w) && current() }
+    private fun offer(c: Context, w: CompanionPresenceAdapter.Watch, ble: String?, source: String, epoch: Long = 0, current: () -> Boolean) {
+        val classic = remembered(c)?.classic ?: return
+        val ticket = Reachability(classic, ble, source, epoch) { allowed(c, w) && current() }
         if (!ticket.valid()) return
         if (live?.invoke(ticket) == true) return
         // Keep the latest verified advertisement, not an expiring 10s ticket.
-        if (ble != null || pending?.valid() != true || pending?.ble == null) pending = ticket
+        pending[source] = ticket
         val now = SystemClock.elapsedRealtime()
         if (now - lastWake < 5_000L) return
         lastWake = now
@@ -205,7 +215,7 @@ internal object CompanionRecoveryAccess {
         currentWatch = { watch(c) },
         currentAssociation = { association(c, it) },
         onReachable = { _, current ->
-            watch(c)?.let { w -> offer(c, w, null, current) }
+            watch(c)?.let { w -> offer(c, w, null, "cdm", current = current) }
         })
     fun onScan(c: Context, intent: Intent) {
         val error = intent.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)
@@ -222,23 +232,40 @@ internal object CompanionRecoveryAccess {
         } ?: return
         val ble = result.device.address
         if (!BluetoothAdapter.checkBluetoothAddress(ble)) return
-        // Relative address evidence only; no MAC, payload or audio in the log.
-        log("advertisement identityMatch=true addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
-        offer(c, w, ble) { true }
+        val now = SystemClock.elapsedRealtime()
+        val previous = lastAdvertisementAt
+        val changed = !ble.equals(lastAdvertisementAddress, true)
+        if (changed || now - previous >= 60_000L) advertisementEpoch++
+        lastAdvertisementAt = now
+        lastAdvertisementAddress = ble
+        // Log an actual identity match on arrival/address change, not every packet.
+        if (changed || now - previous >= 60_000L) log("advertisement identityMatch=true addressChanged=${!ble.equals(t.ble, true)} bonded=true connectable=true")
+        val epoch = advertisementEpoch
+        offer(c, w, ble, "ble", epoch) { advertisementEpoch == epoch }
     }
     fun onAcl(c: Context, intent: Intent) {
         val w = watch(c) ?: return
         val t = target(c) ?: return
         val d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
         if (!d.address.equals(t.classic, true)) return
-        log("classic-acl-connected bonded=true")
+        val transport = intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", BluetoothDevice.TRANSPORT_AUTO)
+        if (transport == BluetoothDevice.TRANSPORT_LE) return
+        log("acl-connected classicAddressMatch=true bonded=true transport=$transport")
         reconcile(c)
-        offer(c, w, null) { true }
+        offer(c, w, null, "acl") { true }
     }
-    fun takeWake(): Reachability? {
+    fun takeWake(): List<Reachability> {
         check(onMain())
-        val result = pending; pending = null
-        return result?.takeIf { it.valid() }
+        val result = pending.values.filter { it.valid() }; pending.clear()
+        return result
+    }
+    fun onBoot(c: Context) {
+        reconcile(c)
+        // If Bluetooth was disabled at boot, the existing supervisor needs to
+        // observe STATE_ON; a dead process cannot rely on that implicit broadcast.
+        if (canRearm(c) && bluetooth(c)?.isEnabled == false) runCatching {
+            c.startForegroundService(Intent(c, BridgeService::class.java).setAction(ACTION_REARM))
+        }.onFailure { log("boot-rearm-start-failed type=" + it.javaClass.simpleName) }
     }
 }
 
@@ -277,8 +304,15 @@ class CompanionRecoveryReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         when (intent.action) {
             CompanionRecoveryAccess.ACTION_SCAN -> CompanionRecoveryAccess.onScan(context, intent)
-            BluetoothDevice.ACTION_ACL_CONNECTED -> CompanionRecoveryAccess.onAcl(context, intent)
-            Intent.ACTION_BOOT_COMPLETED -> CompanionRecoveryAccess.reconcile(context)
+            Intent.ACTION_BOOT_COMPLETED -> CompanionRecoveryAccess.onBoot(context)
         }
+    }
+}
+
+/** Bluetooth is a privileged process, not necessarily the system UID. Only the
+ * protected ACL broadcast is accepted by this exported receiver. */
+class CompanionRecoveryAclReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == BluetoothDevice.ACTION_ACL_CONNECTED) CompanionRecoveryAccess.onAcl(context, intent)
     }
 }

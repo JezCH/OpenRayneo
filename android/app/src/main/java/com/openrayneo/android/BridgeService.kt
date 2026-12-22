@@ -2844,6 +2844,7 @@ internal class BridgeService : Service() {
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) },
             resumeInitialRestore = {
                 if (hostVisible && !stopAfterDisconnect) restoreLastConnection()
+                else if (foreground && !stopAfterDisconnect && CompanionRecoveryAccess.canRearm(this)) supervisor.restoreLast(companion = true)
             })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
@@ -3046,13 +3047,13 @@ internal class BridgeService : Service() {
         if (destroyed || !initialized || !foreground || stopAfterDisconnect) return false
         if (!ticket.valid() || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return true
         if (state.link.reconnectWaiting || supervisor.restoreLast(companion = true)) {
-            supervisor.onCompanionAppeared(ticket.address, ticket::valid, ticket.ble)
+            supervisor.onCompanionAppeared(ticket.address, ticket::valid, ticket.ble, ticket.source, ticket.epoch)
         }
         return true
     }
     override fun onBind(intent: Intent): IBinder = binder
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == CompanionRecoveryAccess.ACTION_WAKE) {
+        if (intent == null || intent.action == CompanionRecoveryAccess.ACTION_WAKE || intent.action == CompanionRecoveryAccess.ACTION_REARM) {
             // Android presence may start a new process. Fulfil the FGS contract
             // using connectedDevice only; do not elevate while-in-use location.
             val wasForeground = foreground
@@ -3068,8 +3069,14 @@ internal class BridgeService : Service() {
                 }
                 foreground = true
             }
-            val ticket = CompanionRecoveryAccess.takeWake()
-            val admitted = ticket != null && ticket.valid() && admitCompanionWake(ticket) && state.link.reconnectWaiting
+            val tickets = CompanionRecoveryAccess.takeWake()
+            tickets.forEach { if (it.valid()) admitCompanionWake(it) }
+            val rearm = intent?.action != CompanionRecoveryAccess.ACTION_WAKE && CompanionRecoveryAccess.canRearm(this)
+            if (rearm) {
+                CompanionRecoveryAccess.reconcile(this)
+                if (!state.link.reconnectWaiting && state.link.phase == LinkPhase.DISCONNECTED) supervisor.restoreLast(companion = true)
+            }
+            val admitted = rearm || state.link.reconnectWaiting
             if (!wasForeground && !admitted && state.link.phase == LinkPhase.DISCONNECTED && !state.link.reconnectWaiting) {
                 foreground = false
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -3096,7 +3103,7 @@ internal class BridgeService : Service() {
             foreground = true
             notifyUI()
         }
-        return START_NOT_STICKY
+        return if (foreground && !stopAfterDisconnect && CompanionRecoveryAccess.canRearm(this)) START_STICKY else START_NOT_STICKY
     }
 
     fun enableLocationWhileVisible() {
@@ -3491,6 +3498,10 @@ internal class BridgeService : Service() {
         if (!bleOnly && device.classicAddress != null && CompanionRecoveryAccess.target(this)?.classic?.let { !it.equals(device.classicAddress, true) } == true) revokeCompanionRecovery()
         dispatch(GlassesEvent.BeginConnection)
         supervisor.connect(device, bleOnly)
+    }
+    fun disableCompanionRecovery() {
+        CompanionRecoveryAccess.disable(this)
+        supervisor.cancelRecoveryForRevocation()
     }
     private fun revokeCompanionRecovery() {
         runCatching { CompanionRecoveryAccess.disable(this) }.onFailure { onLog("자동 감지 해제 설정 저장 실패") }
