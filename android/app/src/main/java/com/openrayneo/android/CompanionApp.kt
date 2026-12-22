@@ -63,6 +63,10 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
             model.notice = "지원되지 않는 화면입니다."
             return
         }
+        // Leaving the foreground composer cancels an unconsumed Home request.
+        // The ViewModel draft remains available, but it cannot auto-send later.
+        homeQuestionRequested = false
+        homeSubmitDraft = null
         if (CompanionRoutePolicy.isVoiceEntry(target)) {
             voiceFocusTarget = target
             voiceFocusRequest++
