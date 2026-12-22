@@ -178,7 +178,7 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                     Box(Modifier.width(28.dp).height(2.dp)
                         .background(if (active) colors.primary else Color.Transparent, CutCornerShape(1.dp)))
                     BadgedBox(badge = {
-                        if (index == CompanionRoutePolicy.WORK && pending > 0) Badge { Text(pending.toString()) }
+                        if (index == CompanionRoutePolicy.HOME && pending > 0) Badge { Text(pending.toString()) }
                     }) {
                         Box(
                             Modifier.padding(top = if (enlarged) 1.dp else 3.dp)
@@ -233,6 +233,13 @@ internal fun OpticalFrameGlyph(index: Int, color: Color, modifier: Modifier = Mo
                 join = androidx.compose.ui.graphics.StrokeJoin.Round))
         }
         when (index) {
+            CompanionRoutePolicy.HOME -> {
+                // The optical shell retains its EDITH prism; Home gets a
+                // separate, recognizable outline with a single doorway.
+                outline(.12f to .45f,.50f to .12f,.88f to .45f)
+                outline(.22f to .38f,.22f to .88f,.78f to .88f,.78f to .38f)
+                outline(.42f to .88f,.42f to .60f,.58f to .60f,.58f to .88f)
+            }
             1 -> {
                 outline(.16f to .5f,.5f to .16f,.84f to .5f,.5f to .84f,.16f to .5f)
                 line(.5f,.37f,.5f,.63f); line(.37f,.5f,.63f,.5f)
