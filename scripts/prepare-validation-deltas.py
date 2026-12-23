@@ -25,8 +25,11 @@ def run(*args, timeout=180):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT, timeout=timeout)
 
 def digest(file):
+    hashed = hashlib.sha256()
     with file.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(1024 * 1024):
+            hashed.update(chunk)
+    return hashed.hexdigest()
 
 def load(directory, tools):
     m = json.loads((directory / "update-manifest.json").read_text())

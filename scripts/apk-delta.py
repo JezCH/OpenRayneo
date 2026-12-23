@@ -2,7 +2,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Lossless APK delta. Copy unchanged raw ZIP member payloads; emit all other signed bytes literally.
 No ZIP recompression, no re-signing, bounded streaming memory. Output is byte-identical."""
-import hashlib
 import json
 from pathlib import Path
 import struct
@@ -12,10 +11,6 @@ import zipfile
 MAGIC = b"ORDELTA1"
 MAX = 1900 * 1024 * 1024
 BLOCK = 1024 * 1024
-
-def digest(path):
-    with path.open("rb") as source:
-        return hashlib.file_digest(source, "sha256").hexdigest()
 
 def transfer(source, dest, count):
     while count:
