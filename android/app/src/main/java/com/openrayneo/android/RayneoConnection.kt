@@ -33,6 +33,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         fun onFrame(frame: ProtocolCodec.Frame, source: String) {}
         // The owner supplies the same truthful feature registry as SPP.
         fun navigationHostSupported(): Boolean = false
+        // A valid empty registry is different from a connection that is closing.
+        fun capabilityReplyAllowed(): Boolean = true
         fun onBleHostCapabilityWritten(supported: Boolean) {}
         fun onLinkEvidence(category: String, detail: String) {}
     }
@@ -546,6 +548,12 @@ internal class RayneoConnection(private val context: Context, private val listen
      * never advertise a feature merely because BLE authentication succeeded. */
     private fun replyBleCapability() {
         if (!authenticationHandled || bleOnly || gatt == null || pendingCapability == null) return
+        if (!listener.capabilityReplyAllowed()) {
+            pendingCapability = null
+            earlyCapabilityStatus = "BLE 기능 응답 취소 · 연결 종료 중"
+            evidence("link-peer", "event=capability-reply-cancelled source=BLE reason=link-admission")
+            return
+        }
         val requestAge = android.os.SystemClock.elapsedRealtime() - pendingCapabilityAt
         if (requestAge >= 5_000L) {
             pendingCapability = null
@@ -580,7 +588,11 @@ internal class RayneoConnection(private val context: Context, private val listen
             val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
             listener.onLog("BLE 기능 송신 규격: " + DiagnosticCapabilityShape.describe(decoded.payload))
         }
-        enqueueBleFrame(bytes, "BLE 기능 협상 응답 전송") { result ->
+        // A capability reply is one complete GATT chunk (checked above). Reuse
+        // the existing cancellable BLE queue, including its busy-backoff retry.
+        enqueueBleFrame(bytes, "BLE 기능 협상 응답 전송", beforeWrite = {
+            session == generation && authenticationHandled && !bleOnly && listener.capabilityReplyAllowed()
+        }) { result ->
             if (session == generation) {
                 earlyCapabilityStatus = if (result.isSuccess) {
                     if (supported) "BLE 순정 내비 지원 응답 전송 · 기기 적용 미확인"

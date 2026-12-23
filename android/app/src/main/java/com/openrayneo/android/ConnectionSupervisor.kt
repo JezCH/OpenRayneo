@@ -38,6 +38,7 @@ internal class ConnectionSupervisor(
     private val bleHostCapabilityWritten: (Boolean) -> Unit = {},
     private val linkEvidenceEvent: (String, String) -> Unit = { _, _ -> },
     private val resumeInitialRestore: () -> Unit = {},
+    private val nativeCapabilityReplyAllowed: () -> Boolean = { true },
 ) : RayneoConnection.Listener {
     val transport = RayneoConnection(context, this)
     var state = LinkState(); private set
@@ -544,6 +545,7 @@ internal class ConnectionSupervisor(
     override fun onFrame(frame: ProtocolCodec.Frame, source: String) = received(frame, source)
     override fun onLog(text: String) = report(text)
     override fun navigationHostSupported(): Boolean = nativeHostSupport()
+    override fun capabilityReplyAllowed(): Boolean = !closed && nativeCapabilityReplyAllowed()
     override fun onBleHostCapabilityWritten(supported: Boolean) = bleHostCapabilityWritten(supported)
     override fun onLinkEvidence(category: String, detail: String) = linkEvidenceEvent(category, detail)
 }

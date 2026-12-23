@@ -3130,6 +3130,10 @@ internal class BridgeService : Service() {
             resumeInitialRestore = {
                 if (hostVisible && !stopAfterDisconnect) restoreLastConnection()
                 else if (foreground && !stopAfterDisconnect && manualRecoveryResume == null && CompanionRecoveryAccess.canRearm(this)) supervisor.restoreLast(companion = true)
+            }, nativeCapabilityReplyAllowed = {
+                val current = state
+                !destroyed && !current.disconnecting &&
+                    current.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)
             })
         requests = GlassesRequests(main, connection::sendFrame, connection::sendBleControl)
         requests.diagnostic = { detail -> diagnosticEvent(if (detail.startsWith("weather-rx ") || detail.contains("weatherCmd=")) "weather-wire" else "request-wire", detail) }
