@@ -1083,10 +1083,12 @@ internal class BridgeService : Service() {
         val recovery = nativeReconnectRoute
         val guidance = route.observation()?.guidance
         if (recovery != null && (now >= recovery.deadline || !recovery.plan.settingsCurrent() ||
-                guidance?.arrival == true)) {
+                guidance?.arrival == true || (route as? OfflineNativeRoute)?.arrivalConfirmed == true ||
+                route.failureReason != null)) {
             clearPreparedNativeRoute()
-            nativeStartTestStatus = if (guidance?.arrival == true) "재연결 후 실제 도착 확인 · 안내 재시작 안 함"
-                else "순정 내비 복구 만료 또는 설정 변경 · 다시 요청하세요"
+            nativeStartTestStatus = if (guidance?.arrival == true || (route as? OfflineNativeRoute)?.arrivalConfirmed == true)
+                "재연결 후 실제 도착 확인 · 안내 재시작 안 함"
+                else route.failureReason ?: "순정 내비 복구 만료 또는 설정 변경 · 다시 요청하세요"
             notifyUI()
             return nativeStartTestStatus
         }
@@ -1167,8 +1169,19 @@ internal class BridgeService : Service() {
             nativeReconnectRoute = null
             return
         }
+        val settingsCurrent = plan.settingsCurrent()
+        val rerouteEnd = tracked?.requestedEnd
+        val detachedDeviation = tracked != null && NavigationVoicePolicy.canRerouteDetached(
+            tracked.confirmedDeviation, tracked.arrivalConfirmed, tracked.remainingAutomaticReroutes,
+            rerouteEnd != null, settingsCurrent) && tracked.rerouteSettings() != null
+        if (detachedDeviation && preparedNativeRoute === tracked) {
+            // An invalid old course must never reach the queued START path.
+            // Keep the existing ticket (not a second task) until voice/close drains.
+            clearPreparedNativeRoute(preserveVoiceHandoff = true, preserveRecovery = true)
+        }
         val routeValid = !destroyed && !state.disconnecting && plan.course.usableAt(now) &&
-            plan.settingsCurrent() && tracked?.arrivalConfirmed != true && tracked?.failureReason == null
+            settingsCurrent && tracked?.arrivalConfirmed != true &&
+            (tracked?.failureReason == null || detachedDeviation)
         val decision = NavigationVoicePolicy.recoveryDecision(routeValid, now >= ticket.deadline,
             activeGuidance, ticket.retryRequired, active != null || !foreground || !viableLink || competing ||
                 (ticket.voiceHandoff && !ticket.endConfirmed) || state.nativeNavigationClosePending || voiceTransport.peerVoiceOpen ||
@@ -1182,8 +1195,8 @@ internal class BridgeService : Service() {
                 tracked?.failureReason != null -> tracked.failureReason!!
                 else -> "순정 내비 복구 만료 또는 경로 설정 변경"
             }
-            // No additional provider call or stale direction on an off-route
-            // terminal observation during voice. A new explicit route is needed.
+            // Actual terminal conditions, including exhausted reroute consent,
+            // retire the course; temporary readiness never does.
             if (active != null && active.live?.route === tracked && !active.closing)
                 closeNativeStartTest(active, terminalStatus)
 
@@ -1195,7 +1208,30 @@ internal class BridgeService : Service() {
         }
         // Busy ownership, missing capability and voice drain are waits,
         // never permission to delete or reissue the accepted route.
-        if (decision != NavigationVoicePolicy.RecoveryDecision.PREPARE) return
+        if (decision != NavigationVoicePolicy.RecoveryDecision.PREPARE) {
+            if (detachedDeviation && !ticket.retryRequired) {
+                val status = "실제 경로 이탈 확인 · 안경 AI/이전 화면 종료 후 기존 목적지 재탐색 대기"
+                if (nativeStartTestStatus != status) { nativeStartTestStatus = status; notifyUI() }
+            }
+            return
+        }
+        if (detachedDeviation) {
+            val source = checkNotNull(tracked)
+            val replacement = OfflineReroute(plan.destination, checkNotNull(rerouteEnd),
+                nativePresetConsentEpoch, plan.course.provider, plan.displayDestination,
+                checkNotNull(source.rerouteSettings()))
+            // The old course is terminal, so consume its existing one-shot
+            // budget and hand off to the SAME provider request path. That path
+            // gets a fresh GPS origin and constructs a zero-budget replacement.
+            source.remainingAutomaticReroutes--
+            clearPreparedNativeRoute()
+            diagnosticEvent("route-provider", "detached confirmed deviation; same-provider reroute after voice drain")
+            nativeStartTestStatus = requestOfflineNativeRoute(replacement.destination,
+                NaverVoiceCommand.Mode.WALK, reroute = replacement)
+                ?: "재탐색 취소 · 선택한 공급자 해제"
+            notifyUI()
+            return
+        }
         // Reuse the live GPS/matcher when it survived the HUD handoff.
         // Otherwise the existing link recovery reconstructs the exact course.
         if (tracked != null) {
@@ -1666,6 +1702,7 @@ internal class BridgeService : Service() {
     private fun settleVoiceNavigationEnd(session: NativeNavigationStartup.Session, reason: Int) {
         val ticket = nativeReconnectRoute ?: return
         if (!ticket.voiceHandoff || ticket.oldSession !== session) return
+        if (ticket.endConfirmed && reason == 2) return // duplicate close acknowledgement
         if (OfflineNativeRoute.mayRestartAfterEnd(reason, true,
                 !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL)) {
             ticket.endConfirmed = true
