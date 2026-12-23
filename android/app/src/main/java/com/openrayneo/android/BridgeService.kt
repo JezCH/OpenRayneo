@@ -300,8 +300,8 @@ internal class BridgeService : Service() {
         else -> "순정 시작 조건 확인 중"
     }
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route, requireLocation: Boolean = true): Boolean {
-        if (route is OfflineNativeRoute && ((requireLocation && !offlineLocationAvailable()) ||
-                (route.requiresProviderSelection && !configuredNativeProvider(route.provider)))) return false
+        if (route is OfflineNativeRoute && requireLocation &&
+            (!offlineLocationAvailable() || (route.requiresProviderSelection && !configuredNativeProvider(route.provider)))) return false
         val key = route.naverWalkNotificationKey
         return if (key == null) navigation.activeNavigationCount == 0
         else navigation.matchesNativeWalkSource(key, System.currentTimeMillis())
@@ -1125,7 +1125,7 @@ internal class BridgeService : Service() {
             nativeStartProbe = null
             nativeStartTestStatus = "순정 내비 화면 예약 실패 · 기존 경로가 있으면 재시도 대기"
             if (peerSid != null) rejectNativePresetStart(peerSid, nativeStartTestStatus)
-            else queueNativeRouteFailureNotice(nativeStartTestStatus)
+            else if (recovery == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
             return nativeStartTestStatus
         }
         // Keep the originating voice consent until actual READY or terminal failure.
@@ -1152,10 +1152,24 @@ internal class BridgeService : Service() {
         val tracked = ticket.trackedRoute
         tracked?.observation() // also checks the actual course expiry
         val active = nativeStartProbe
-        if (destroyed || state.disconnecting || now >= ticket.deadline ||
-            !plan.course.usableAt(now) || !plan.settingsCurrent() ||
-            !configuredNativeProvider(plan.course.provider) ||
-            tracked?.arrivalConfirmed == true || tracked?.failureReason != null) {
+        val activeGuidance = active != null && !active.closing && active.readyObserved &&
+            active.live?.route === tracked && tracked != null
+        // While an active READY display owns the tracker, preserve normal
+        // terminal guidance and the existing bounded deviation reroute.
+        if (activeGuidance && (tracked?.arrivalConfirmed == true || tracked?.failureReason != null)) {
+            nativeReconnectRoute = null
+            return
+        }
+        val routeValid = !destroyed && !state.disconnecting && plan.course.usableAt(now) &&
+            plan.settingsCurrent() && tracked?.arrivalConfirmed != true && tracked?.failureReason == null
+        val decision = NavigationVoicePolicy.recoveryDecision(routeValid, now >= ticket.deadline,
+            activeGuidance, ticket.retryRequired, active != null || !foreground || !viableLink || competing ||
+                !ticket.endConfirmed || state.nativeNavigationClosePending || voiceTransport.peerVoiceOpen ||
+                voiceTransport.source != null || conversations.state.stopping || speechOutput.speaking ||
+                agent.running || codex.running || wakePending || !configuredNativeProvider(plan.course.provider) ||
+                !offlineLocationAvailable() || state.link.phase != LinkPhase.FULL || preparedNativeRoute != null ||
+                !nativeSessionCanStart || !nativeHostRegisteredForStart())
+        if (decision == NavigationVoicePolicy.RecoveryDecision.CANCEL) {
             val terminalStatus = when {
                 tracked?.arrivalConfirmed == true -> "실측 도착 확인 · 복귀하지 않음"
                 tracked?.failureReason != null -> tracked.failureReason!!
@@ -1172,17 +1186,9 @@ internal class BridgeService : Service() {
             notifyUI()
             return
         }
-        // The accepted course survives the old display SID and ordinary voice rounds.
-        // Neither local capture failure nor a write/timeout proves a peer END/exit.
-        if (active != null || ticket.retryRequired || !foreground || !viableLink) return
-        if (ticket.voiceHandoff && (!ticket.endConfirmed || state.nativeNavigationClosePending ||
-                voiceTransport.peerVoiceOpen || voiceTransport.nativeActive ||
-                voiceTransport.source != null || conversations.state.running ||
-                conversations.state.stopping || speechOutput.speaking || agent.running ||
-                codex.running || wakePending)) return
-        if (competing) return
-        if (!offlineLocationAvailable() || state.link.phase != LinkPhase.FULL || preparedNativeRoute != null || !nativeSessionCanStart ||
-            !nativeHostRegisteredForStart()) return
+        // Busy ownership, missing capability and voice drain are waits,
+        // never permission to delete or reissue the accepted route.
+        if (decision != NavigationVoicePolicy.RecoveryDecision.PREPARE) return
         // Reuse the live GPS/matcher when it survived the HUD handoff.
         // Otherwise the existing link recovery reconstructs the exact course.
         if (tracked != null) {
@@ -1667,12 +1673,11 @@ internal class BridgeService : Service() {
         val ticket = nativeReconnectRoute ?: return
         val live = probe.live ?: return
         if (nativeStartProbe !== probe || probe.closing || !probe.readyObserved ||
-            ticket.trackedRoute !== live.route || !live.guidanceWriteCompleted ||
-            probe.session.hudFirstFrameMs == null) return
+            ticket.trackedRoute !== live.route || !live.freshHudEvidence(SystemClock.elapsedRealtime())) return
         // Peer display milestone, not proof of physical pixels. The active
         // live session now owns the same tracking object without the ticket.
         nativeReconnectRoute = null
-        diagnosticEvent("navigation-action", "recovery peer first HUD frame and guidance write; physical display unverified")
+        diagnosticEvent("navigation-action", "recovery fresh correlated measured HUD report and successful write; physical display unverified")
     }
     private fun closeNativeStartTest(probe: NativeStartProbe, reason: String) {
         if (nativeStartProbe !== probe || probe.closing) return
@@ -2791,7 +2796,7 @@ internal class BridgeService : Service() {
             !prompterReserved && !deviceSettings.state.initialization.recorder.occupied &&
             !nativeOfflineImport.busy && !nativeLiveRecorder.busy && !migration.state.busy &&
             nativeStartProbe == null &&
-            (!nativeRouteWaiting || (nativeReconnectRoute?.voiceHandoff == true && preparedNativeRoute == null)) &&
+            (!nativeRouteWaiting || nativeReconnectRoute?.voiceHandoff == true) &&
             phoneNavigationHandoff == null &&
             phoneCapabilityWait == null && realtimeNavigationHandoff == null &&
             navigationVoiceHandoff == null && navigationSwitch == null &&
@@ -3523,32 +3528,33 @@ internal class BridgeService : Service() {
                     nativeStartTestStatus = "순정 내비 재연결 재시도 · 기존 경로 보존"
                     diagnosticEvent("navigation-action", "recovery preparation discarded after renewed link loss")
                 }
-                val competingRecoveryEvent = reconnect != null &&
-                    (currentEvent is GlassesEvent.StartNativeHint || currentEvent is GlassesEvent.StartNativeSubtitle ||
-                        currentEvent == GlassesEvent.StartCaption || currentEvent == GlassesEvent.StartMediaCaption ||
-                        currentEvent == GlassesEvent.StartTranslation || currentEvent == GlassesEvent.OpenStandby ||
-                        currentEvent == GlassesEvent.PreparePrompter || currentEvent is GlassesEvent.SelectNavigation || currentEvent is GlassesEvent.RevealAnswer ||
-                        currentEvent is GlassesEvent.AnswerRequested || currentEvent == GlassesEvent.ClearDisplay)
+                if (reconnect != null && currentEvent is GlassesEvent.ExternalPage)
+                    reconnect.retryRequired = true
                 if (nativeRouteWaiting &&
                     (currentEvent == GlassesEvent.StopNavigation || currentEvent == GlassesEvent.Disconnect ||
-                        currentEvent == GlassesEvent.BeginConnection || currentEvent is GlassesEvent.ExternalPage ||
-                        (reconnect == null && (competingRecoveryEvent || currentEvent == GlassesEvent.PauseDisplay ||
-                            currentEvent == GlassesEvent.PreparePrompter ||
-                            (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL && !recoveringLinkEvent))))) {
+                        currentEvent == GlassesEvent.BeginConnection ||
+                        (reconnect == null && (currentEvent is GlassesEvent.ExternalPage ||
+                            currentEvent == GlassesEvent.PauseDisplay || currentEvent == GlassesEvent.PreparePrompter ||
+                            (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL))))) {
                     cancelNativeStartTest()
                 }
                 if (nativeStartProbe != null) {
-                    if (currentEvent == GlassesEvent.StopNavigation || currentEvent == GlassesEvent.PauseDisplay) {
+                    if (currentEvent == GlassesEvent.StopNavigation ||
+                        (currentEvent == GlassesEvent.PauseDisplay && nativeReconnectRoute == null)) {
                         cancelNativeStartTest()
                         continue
                     }
+                    if (currentEvent == GlassesEvent.PauseDisplay && nativeReconnectRoute != null) continue
                     if (currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||
                         currentEvent is GlassesEvent.ExternalPage ||
                         (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)) {
                         val probe = nativeStartProbe
                         val live = probe?.live
                         val now = SystemClock.elapsedRealtime()
-                        val existingRecovery = nativeReconnectRoute?.takeIf { recoveringLinkEvent }
+                        val existingRecovery = nativeReconnectRoute?.takeIf {
+                            recoveringLinkEvent || currentEvent is GlassesEvent.ExternalPage ||
+                                (currentEvent is GlassesEvent.LinkChanged && !state.disconnecting)
+                        }
                         val recovery = existingRecovery ?: if (currentEvent is GlassesEvent.LinkChanged &&
                             currentEvent.state.reconnectWaiting && state.link.phase == LinkPhase.FULL &&
                             foreground && !state.disconnecting && state.ownership == DisplayOwnership.APP &&
@@ -3567,9 +3573,12 @@ internal class BridgeService : Service() {
                         if (existingRecovery != null) {
                             // Link recovery uses its existing authenticated reinitialization
                             // gates, not a synthetic END from the old connection.
-                            if (!existingRecovery.endConfirmed) existingRecovery.retryRequired = true
-                            existingRecovery.voiceHandoff = false
-                            existingRecovery.endConfirmed = true
+                            if (!existingRecovery.endConfirmed || !recoveringLinkEvent)
+                                existingRecovery.retryRequired = true
+                            if (recoveringLinkEvent) {
+                                existingRecovery.voiceHandoff = false
+                                existingRecovery.endConfirmed = true
+                            }
                             probe?.let(::retireNativeDisplay)
                             clearPreparedNativeRoute(preserveRecovery = true)
                         } else {
@@ -4994,7 +5003,9 @@ internal class BridgeService : Service() {
             migration.state.busy || voiceTransport.source != null ||
             nativeStartProbe != null ||
             (nativeRouteWaiting && !(nativeReconnectRoute?.let { it.voiceHandoff && it.endConfirmed } == true &&
-                nativeVoiceOnRetiredNavigation(wake))) || phoneNavigationHandoff != null ||
+                (nativeVoiceOnRetiredNavigation(wake) || (state.ownership == DisplayOwnership.APP &&
+                    voiceTransport.peerVoiceOpen && voiceTransport.nativeActive && voiceTransport.wakeId == wake)))) ||
+            phoneNavigationHandoff != null ||
             realtimeNavigationHandoff != null || navigationSwitch != null || kakaoChoice != null ||
             navigationVoiceHandoff != null || deviceSettings.state.initialization.recorder.occupied
         if (blocked) return false
