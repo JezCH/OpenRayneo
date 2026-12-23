@@ -244,5 +244,12 @@ internal class NativeLiveNavigation(
         if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
-    fun close() { if (!closed) { closed = true; inFlight = null; runCatching { route.close() } } }
+    /** Retire the SID's writes independently of the accepted route source. */
+    fun close(closeRoute: Boolean = true) {
+        if (!closed) {
+            closed = true
+            inFlight = null
+            if (closeRoute) runCatching { route.close() }
+        }
+    }
 }
