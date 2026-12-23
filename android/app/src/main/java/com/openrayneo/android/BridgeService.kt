@@ -3199,6 +3199,7 @@ internal class BridgeService : Service() {
             deviceSettings::publishOfflineImport, conversations::refreshRecords)
         nativeLiveRecorder = NativeLiveRecorder(this, main, requests, conversations.repository::hasRecord,
             deviceSettings::publishNativeLiveRecorder)
+        nativeLiveRecorder.peerStartDiagnostic = { event -> diagnosticEvent("native-recorder-start", event) }
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
             onLoss = { message -> conversations.captureInputLoss(message) }
@@ -9017,7 +9018,7 @@ internal class BridgeService : Service() {
     /** Inspect only protocol type/mode/version and known integer result codes.
      * Voice data, JSON payloads and identifiers are never recorded. */
     private fun traceIncomingFeature(frame: ProtocolCodec.Frame, source: String) {
-        if (frame.acknowledgement || frame.protocol !in setOf(0x06, 0x20, 0x13, 0x17, 0x0d)) return
+        if (frame.acknowledgement || frame.protocol !in setOf(0x06, 0x20, 0x13, 0x17, 0x0d, 0x0e)) return
         if (frame.payload.size > 65531) return
         if (frame.protocol == 0x06) {
             diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
@@ -9029,8 +9030,21 @@ internal class BridgeService : Service() {
         }
         if (frame.protocol in setOf(0x13, 0x17) && message.type !in 1..5) return
         if (frame.protocol == 0x0d && message.type != 1) return
+        // Recorder start evidence is needed before FULL as well as after it.
+        // Never trace recorder audio or identifiers.
+        if (frame.protocol == 0x0e && message.type != 1) return
         if (message.audio?.isNotEmpty() == true) return
         val body = message.json?.takeIf { it.length <= 8192 }?.let { runCatching { JSONObject(it) }.getOrNull() }
+        if (frame.protocol == 0x0e) {
+            val request = body?.let { NativePeerRecorderControl.parse(message.type, it.opt("action"),
+                it.opt("uuid"), it.opt("sid"), it.opt("mode"), it.opt("code"), it.opt("type")) }
+            val target = nativeRecorderConsentTarget()
+            val consent = target != null && runCatching { target.first in nativeRecorderConsentDevices() }.getOrDefault(false)
+            diagnosticEvent("native-recorder-start", "stage=ingress rx=$source phase=${state.link.phase.name} " +
+                "version=${message.version} action=${body?.opt("action") as? Int} valid=${message.version == 1 && request != null} " +
+                "storedConsent=$consent fullAdmission=${state.link.phase == LinkPhase.FULL && !state.disconnecting}")
+            return
+        }
         val codes = listOf("code", "reason_code", "failed_type", "protocol_version").mapNotNull { key ->
             (body?.opt(key) as? Int)?.let { "$key=$it" }
         }.joinToString(" ")

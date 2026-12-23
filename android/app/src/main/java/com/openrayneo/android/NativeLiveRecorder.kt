@@ -20,6 +20,8 @@ internal class NativeLiveRecorder(
     private val staging = File(context.noBackupFilesDir, "native-recording-staging").apply { mkdirs() }
     private val receipts = context.getSharedPreferences("native-live-recorder", Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
+    // Fixed event vocabulary; never include UUID, SID, audio or exception text.
+    var peerStartDiagnostic: (String) -> Unit = {}
     private class Session(val device: String, val uuid: String, val sid: String, val mode: Int,
                           peerStart: Boolean = false) {
         // A transport claim is not a successful business response. Only an
@@ -182,8 +184,11 @@ internal class NativeLiveRecorder(
             }
             main.post {
                 if (session === s && !s.closing && !closed) {
-                    if (result.isFailure) finish(s, false, "녹음 저장 준비 실패 · 안경 명령 미전송")
-                    else {
+                    if (result.isFailure) {
+                        if (peerStart != null) peerStartDiagnostic("stage=durable-prepare result=failed")
+                        finish(s, false, "녹음 저장 준비 실패 · 안경 명령 미전송")
+                    } else {
+                        if (peerStart != null) peerStartDiagnostic("stage=durable-prepare result=success")
                         s.prepared = true
                         s.coveredBytes = result.getOrThrow().first
                         s.markerCount = result.getOrThrow().second
@@ -428,6 +433,7 @@ internal class NativeLiveRecorder(
                                 responseWritten = true
                                 if (startReceipt != null) {
                                     val early = startReceipt.settle(permitted())
+                                    peerStartDiagnostic("stage=response-write result=success admission=${startReceipt.acknowledged}")
                                     if (startReceipt.acknowledged && permitted()) {
                                         s.accepting = true
                                         early.forEach { receive(it, allowed, allowed) }
@@ -439,8 +445,12 @@ internal class NativeLiveRecorder(
                     }) { result ->
                         if (session === s && !s.closing && !closed) {
                             s.peerBusy = false
-                            if (!responseWritten) startReceipt?.settle(false)
+                            if (!responseWritten) {
+                                startReceipt?.settle(false)
+                                if (startReceipt != null) peerStartDiagnostic("stage=response-write result=unconfirmed")
+                            }
                             val report = result.getOrNull()
+                            if (startReceipt != null) peerStartDiagnostic("stage=readback confirmed=${report != null && observed == report} occupied=${report?.state?.occupied == true} matching=${report?.uuid == s.uuid}")
                             if (report == null || observed != report ||
                                 (report.state.occupied && report.uuid != s.uuid)) {
                                 s.confirmed = NativeRecorderState.UNKNOWN
@@ -475,12 +485,33 @@ internal class NativeLiveRecorder(
         val body = runCatching { JSONObject(m.json ?: "") }.getOrNull() ?: return
         if (m.type in setOf(1, 4, 8, 9, 10)) {
             val request = NativePeerRecorderControl.parse(m.type, body.opt("action"), body.opt("uuid"),
-                body.opt("sid"), body.opt("mode"), body.opt("code"), body.opt("type")) ?: return
+                body.opt("sid"), body.opt("mode"), body.opt("code"), body.opt("type")) ?: run {
+                if (m.type == 1) peerStartDiagnostic("stage=parse result=rejected")
+                return
+            }
             val active = session
             if (active == null) {
-                val a = armed ?: return
-                if (request.type != 1 || !a.ready || !a.allowed() ||
-                    SystemClock.elapsedRealtime() >= a.deadline || stored(a.device) != null) return
+                if (request.type != 1) return
+                val a = armed
+                if (a == null) {
+                    peerStartDiagnostic("stage=admission result=rejected reason=no-one-shot-arm")
+                    // Distinguish a delivered menu request from one that never
+                    // reached the host. Stored future consent is not activation.
+                    publish(null, "안경 녹음 시작 요청 수신 · 직접 수신 검증 대기 · 현재 60초 수신 대기 필요")
+                    return
+                }
+                val blocked = when {
+                    !a.ready -> "arm-readback-pending"
+                    !a.allowed() -> "permission-or-conflict"
+                    SystemClock.elapsedRealtime() >= a.deadline -> "arm-expired"
+                    stored(a.device) != null -> "recovery-required"
+                    else -> null
+                }
+                if (blocked != null) {
+                    peerStartDiagnostic("stage=admission result=rejected reason=$blocked")
+                    return
+                }
+                peerStartDiagnostic("stage=admission result=accepted source=one-shot-arm")
                 val uuid = checkNotNull(request.uuid)
                 val mode = checkNotNull(request.mode)
                 // One explicit arm admits one new UUID. Persist receipt
