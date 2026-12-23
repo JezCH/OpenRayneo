@@ -194,6 +194,14 @@ internal class InitializationLedger {
 
     @Synchronized fun beginAll(facts: Collection<InitializationFact> = InitializationFact.ALL) = facts.forEach(::begin)
 
+    /** A new explicit menu request may retry a failed/missing read, not
+     * an already reported fact or a read that is still running. */
+    @Synchronized fun retryMissing(fact: InitializationFact): Boolean {
+        if (outcome(fact) !in setOf(FactOutcome.ABSENT, FactOutcome.FAILED)) return false
+        outcomes[fact] = FactOutcome.PENDING
+        return true
+    }
+
     /** Record what a finished read found. Only settled outcomes are accepted. */
     @Synchronized fun settle(fact: InitializationFact, outcome: FactOutcome) {
         require(outcome.settled) { "정착되지 않은 사실 상태는 기록하지 않습니다: $outcome" }

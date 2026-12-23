@@ -130,6 +130,32 @@ class ServiceReadinessTest {
         assertEquals(EarlyMenuRefusal.MIC_UNREPORTED, (step as EarlyMenuStep.Refuse).reason)
     }
 
+    @Test fun freshMenuAfterMissingMicrophoneCanWaitForOneExplicitRead() {
+        for (failed in listOf(FactOutcome.ABSENT, FactOutcome.FAILED)) {
+            val ledger = ledger(InitializationFact.SETTINGS)
+            ledger.settle(InitializationFact.MICROPHONE, failed)
+            val queue = EarlyNativeMenuQueue()
+            queue.linkChanged(1L)
+            val old = EarlyMenuRequest(0x13, "old", "SPP", 1L, 0L)
+            queue.offer(old)
+            assertTrue(queue.step(EarlyMenuFacts(1L, true, true, null, true, false, 1L)) is EarlyMenuStep.Refuse)
+            assertEquals(EarlyMenuRefusal.MIC_UNREPORTED, queue.refusalFor(old))
+            val fresh = old.copy(sid = "fresh", receivedAt = 2L)
+            assertTrue(queue.offer(fresh) is EarlyMenuStep.Hold)
+            assertTrue(ledger.retryMissing(InitializationFact.MICROPHONE))
+            assertFalse(ledger.retryMissing(InitializationFact.MICROPHONE))
+            assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+            assertTrue(queue.step(EarlyMenuFacts(1L, true, true, null,
+                ledger.isSettled(InitializationFact.MICROPHONE), false, 3L)) is EarlyMenuStep.Hold)
+            ledger.settle(InitializationFact.MICROPHONE, FactOutcome.REPORTED)
+            assertFalse(ledger.retryMissing(InitializationFact.MICROPHONE))
+            // A reported OFF is still an explicit denial, not a missing fact.
+            assertEquals(EarlyMenuRefusal.MIC_DISABLED, (queue.step(EarlyMenuFacts(1L, true, true,
+                false, true, false, 4L)) as EarlyMenuStep.Refuse).reason)
+            assertEquals(EarlyMenuRefusal.MIC_UNREPORTED, queue.refusalFor(old))
+        }
+    }
+
     @Test fun navigationOpensOnSettingsAndRecorderWithoutStatusOrFirmware() {
         val ledger = ledger(InitializationFact.SETTINGS, InitializationFact.RECORDER)
         assertTrue(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)

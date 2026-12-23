@@ -6405,6 +6405,17 @@ internal class BridgeService : Service() {
         earlyNativeMenu = EarlyNativeMenu(frame, source, held)
         initialAssistantWake = null
         noteNativeMenu(frame.protocol, "시작 요청 접수 · 연결/마이크 확인 대기")
+        // A fresh SID after an unsuccessful initial mic read is a new reason
+        // for one read-only attempt. A repeated held/refused SID cannot rearm
+        // it. Explicit mic OFF still bypasses this hold and is refused.
+        if (state.link.phase == LinkPhase.FULL && mic == null &&
+            initialization.retryMissing(InitializationFact.MICROPHONE)) {
+            runCatching { deviceSettings.rereadMenuMicrophone(held.receivedAt + earlyMenuQueue.holdWindowMs) }
+                .onFailure { initialization.settle(InitializationFact.MICROPHONE, FactOutcome.FAILED) }
+        }
+        // If the fact is already settled without a usable flag and no retry
+        // was started, do not leave the new request waiting until its timer.
+        deliverEarlyNativeMenu()
         // Re-evaluate exactly at the end of the window so whatever is still missing is
         // reported to the user instead of the request being dropped in silence.
         main.postDelayed({
