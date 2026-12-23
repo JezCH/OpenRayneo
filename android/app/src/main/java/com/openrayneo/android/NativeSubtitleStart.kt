@@ -234,9 +234,11 @@ internal enum class NativeCaptionLayout(val setting: String, val mode: Int, val 
          * on untested firmware. Keep the verified 1.0.7.15 route, but
          * honor an explicit current peer snapshot that denies the feature.
          * Null is not an empty peer list: retain the existing pinned
-         * firmware fallback when no successful snapshot has arrived. */
-        fun supportsVerifiedSegments(firmwareVersion: String?, peerCapabilities: Map<String, String>?): Boolean {
-            if (firmwareVersion != "1.0.7.15") return false
+         * firmware fallback only before any valid response/update arrives.
+         * A non-OK reply is not proof of peer support; keep classic captions. */
+        fun supportsVerifiedSegments(firmwareVersion: String?, peerCapabilities: Map<String, String>?,
+                                     peerQueryFailed: Boolean = false): Boolean {
+            if (firmwareVersion != "1.0.7.15" || peerQueryFailed) return false
             if (peerCapabilities == null) return true
             val version = peerCapabilities["small.aisubtitle.segment"] ?: return false
             val parts = version.split('.')
