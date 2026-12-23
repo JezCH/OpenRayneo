@@ -15,7 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent
 CATALOG = ROOT / "android/app/src/main/assets/mozilla-media-models.json"
 LICENSE = ROOT / "ThirdParty/MozillaTranslation/LICENSE"
 def digest(stream):
-    return hashlib.file_digest(stream, "sha256").hexdigest()
+    hashed = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        hashed.update(chunk)
+    return hashed.hexdigest()
 def entries():
     catalog = json.loads(CATALOG.read_text())
     base = catalog["baseUrl"]
