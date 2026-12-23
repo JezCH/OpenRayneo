@@ -4719,7 +4719,10 @@ internal class BridgeService : Service() {
             deferWake(NativeWakeOwnership.DEFAULT_DEFER_LIMIT_MS, wake, "record-saving")
             nativeWakeStatus += " · 기존 기록 저장 대기 · 저장이 끝나면 이 호출로 시작"; notifyUI(); return
         }
-        resetAmbientWake(); cancelNativeChat(); nativeWakeStatus += " · 음성 수신 전환"; notifyUI()
+        resetAmbientWake(); cancelNativeChat(); nativeWakeStatus += " · 음성 수신 전환"
+        // The synchronous UI refresh collects feature diagnostics, route
+        // status and notification state. Do not put it ahead of authorized
+        // capture preparation on the native wake callback's critical path.
         val reconnectAllowed = reconnectCapture.armed
         cancelAlwaysOnRecovery(preserveSuspendedConsent = conversations.state.running && conversations.state.source == ConversationSource.NATIVE)
         if (conversations.state.running) {
@@ -4739,6 +4742,7 @@ internal class BridgeService : Service() {
                             }
                     } else resumeBackground()
                 }
+                notifyUI()
                 return
             }
             if (conversations.state.source != ConversationSource.NATIVE) {
@@ -4764,6 +4768,10 @@ internal class BridgeService : Service() {
             try { startConversation(ConversationMode.DAILY, ConversationSource.NATIVE) }
             catch (error: Exception) { refuseWake(wake, "start-failed"); conversations.report(error.message ?: "기본 응답 수신 실패") }
         }
+        // All admission gates are unchanged. On a new record the worker can
+        // now initialize while the main thread refreshes presentation; on a
+        // follow-up the existing decoder/transport start has been queued.
+        notifyUI()
     }
     /** A gate refused this wake: nothing will capture it. Drop only the local claim
      * (no wire bytes, no ACK, the observed wake event is preserved) so the session does
