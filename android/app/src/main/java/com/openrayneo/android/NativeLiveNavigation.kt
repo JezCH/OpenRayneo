@@ -76,6 +76,17 @@ internal class NativeLiveNavigation(
     /** A07: a route-registering guidance frame completed its socket write on this session. */
     var guidanceWriteCompleted = false
         private set
+    private val recentMeasuredWrites = linkedMapOf<Long, Long>()
+
+    /** Same SID/route/sequence report, successful measured socket write and
+     * current observation epoch. Still not a physical-pixel assertion. */
+    fun freshHudEvidence(now: Long): Boolean {
+        val observed = session.hudFirstMeasuredAt ?: return false
+        return !closed && failure == null &&
+            NavigationVoicePolicy.freshRecoveryDisplay(now, observed,
+                recentMeasuredWrites[observed] == route.observationEpoch,
+                route.observation()?.guidance?.let { it.freshAt(now) && !it.arrival && !it.gpsSignalWeak } == true)
+    }
     @Volatile var failure: String? = null
         private set
 
@@ -235,7 +246,12 @@ internal class NativeLiveNavigation(
         write.raster?.let { session.rasterWritten(it, success, now) }
         // A raster view/PNG write is display traffic, not the route registration a guidance
         // frame performs; only the latter counts as guidance evidence (A07).
-        if (success && write.raster == null && !write.weakLocation) guidanceWriteCompleted = true
+        if (success && write.raster == null && !write.weakLocation) {
+            guidanceWriteCompleted = true
+            recentMeasuredWrites[write.observedAtMs] = write.observationEpoch
+            if (recentMeasuredWrites.size > 16)
+                recentMeasuredWrites.remove(recentMeasuredWrites.keys.first())
+        }
         // A real or ambiguous socket failure is NOT a map-only rejection.
         // RayneoConnection invalidates that socket and publishes link loss
         // before invoking completion; BridgeService preserves the route on
@@ -244,5 +260,12 @@ internal class NativeLiveNavigation(
         if (!success) failure = "순정 내비 전송 실패"
     }
     val arrived get() = arrivalSent && inFlight == null && failure == null
-    fun close() { if (!closed) { closed = true; inFlight = null; runCatching { route.close() } } }
+    /** Retire the SID's writes independently of the accepted route source. */
+    fun close(closeRoute: Boolean = true) {
+        if (!closed) {
+            closed = true
+            inFlight = null
+            if (closeRoute) runCatching { route.close() }
+        }
+    }
 }
