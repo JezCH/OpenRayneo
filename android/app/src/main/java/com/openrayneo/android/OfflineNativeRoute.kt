@@ -141,7 +141,7 @@ internal class OfflineNativeRoute(
         val destination = requestedDestination ?: return null
         val settings = recoverySettingsCurrent ?: return null
         if (!requiresProviderSelection || closed || terminal || failureReason != null ||
-            current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
+            arrivalConfirmed || current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
         return RecoveryPlan(course, wire, destination, parameters.destination, remainingAutomaticReroutes, settings)
     }
     // Expiry, rendering and other source failures are not measured deviation.
@@ -149,6 +149,9 @@ internal class OfflineNativeRoute(
         private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
     var recoveryArrivalPending = false
+        private set
+    // Terminal evidence must survive freshness expiry while no HUD is attached.
+    var arrivalConfirmed = false
         private set
     override var failureReason: String? = null
         private set
@@ -264,6 +267,7 @@ internal class OfflineNativeRoute(
                     recoveryArrivalPending = decision == null && assessment.arrivalCandidate
                     current = when (decision) {
                         OfflineRouteProgress.Terminal.ARRIVED -> {
+                            arrivalConfirmed = true
                             diagnostic("arrival-confirmed")
                             // Continue sampling until the session actually sends
                             // the terminal frame and closes. Never freeze a
