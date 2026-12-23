@@ -122,11 +122,14 @@ internal class GlassesVoiceTransport(
     // page, even after its local wake has been declined. Never let an old
     // queued SID-less ABORT cross a fresh wake, shared page or link boundary.
     private val recoveryExitWrites = DisplayWriteFence()
+    private val ownedNormalExitWrites = DisplayWriteFence()
     private var recoveryPeerWake: String? = null
     private var recoveryExitRequested = false
+    private var ownedNormalExitRequested = false
     val unclaimedPeerExitOffer: String? get() =
         recoveryPeerWake.takeIf {
-            peerVoiceOpen && !nativeActive && wakeId == null && source == null && !recoveryExitRequested
+            peerVoiceOpen && !nativeActive && wakeId == null && source == null &&
+                !recoveryExitRequested && !ownedNormalExitRequested
         }
     val canRequestUnclaimedPeerExit get() = unclaimedPeerExitOffer != null
     val unclaimedPeerExitRequested get() = recoveryExitRequested
@@ -137,23 +140,33 @@ internal class GlassesVoiceTransport(
         recoveryExitRequested = false
     }
 
+    private fun invalidateOwnedNormalExit() {
+        ownedNormalExitWrites.invalidateSession()
+        ownedNormalExitRequested = false
+    }
+
     /** Explicit user recovery only. Stock 1.1.0 classes6.dex z1.n
      * sends phone_exit type7; tm0/d.v uses rc1 for normal stop.
      * The write does not prove peer exit. Do not retry an uncertain write. */
     fun requestUnclaimedPeerExit(expectedWake: String? = unclaimedPeerExitOffer,
                                  completed: (Boolean) -> Unit): Boolean {
         if (expectedWake == null || expectedWake != unclaimedPeerExitOffer) return false
-        return queuePeerNormalExit(expectedWake, "explicit recovery", completed)
+        recoveryExitRequested = true
+        return enqueuePeerNormalExit(recoveryExitWrites, "explicit recovery", completed)
     }
 
-    /** Both a user-requested recovery and an owned normal stop use the same
-     * per-peer one-shot fence. The SID-less exit must never cross a new wake,
-     * shared page or link. A local write is not a peer type8 confirmation. */
-    private fun queuePeerNormalExit(expectedWake: String, reason: String,
-                                    completed: (Boolean) -> Unit = {}): Boolean {
-        if (!peerVoiceOpen || recoveryPeerWake != expectedWake || recoveryExitRequested) return false
-        recoveryExitRequested = true
-        val current = recoveryExitWrites.ticket(content = false)
+    /** An owned normal stop uses its own one-shot fence so starting another
+     * audio source before SPP drains never drops the queued peer exit, while
+     * link loss, a new peer wake, or an actual peer exit still retires it. */
+    private fun queueOwnedNormalExit(expectedWake: String, reason: String): Boolean {
+        if (!peerVoiceOpen || recoveryPeerWake != expectedWake || ownedNormalExitRequested) return false
+        ownedNormalExitRequested = true
+        return enqueuePeerNormalExit(ownedNormalExitWrites, reason)
+    }
+
+    private fun enqueuePeerNormalExit(fence: DisplayWriteFence, reason: String,
+                                      completed: (Boolean) -> Unit = {}): Boolean {
+        val current = fence.ticket(content = false)
         val deadline = System.nanoTime() + 5_000_000_000L
         val frame = ProtocolCodec.display(0x0d, sequence++ and 65535, 7,
             JSONObject().put("rc", 1).toString())
@@ -280,7 +293,7 @@ internal class GlassesVoiceTransport(
                     // Release the local claim so a fresh wake can be admitted.
                     // Do not synthesize type8 or clear peerVoiceOpen.
                     wakeId = null; finalSent = null
-                    queuePeerNormalExit(capturedWake, "owned capture stopped")
+                    queueOwnedNormalExit(capturedWake, "owned capture stopped")
                 }
             } else diagnostic("native capture stop: retired wake; newer wake preserved")
         }
@@ -307,7 +320,7 @@ internal class GlassesVoiceTransport(
         wakeId = null; finalSent = null; replyCompletion = null
         return true
     }
-    fun disconnected() { invalidateUnclaimedPeerExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; replyCompletion = null }
+    fun disconnected() { invalidateUnclaimedPeerExit(); invalidateOwnedNormalExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -358,7 +371,7 @@ internal class GlassesVoiceTransport(
             diagnostic("native exit: invalid terminal body")
             return
         }
-        if (message.type == 1) invalidateUnclaimedPeerExit()
+        if (message.type == 1) { invalidateUnclaimedPeerExit(); invalidateOwnedNormalExit() }
         val body = message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
@@ -380,6 +393,7 @@ internal class GlassesVoiceTransport(
             }
             8 -> {
                 invalidateUnclaimedPeerExit()
+                invalidateOwnedNormalExit()
                 val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null

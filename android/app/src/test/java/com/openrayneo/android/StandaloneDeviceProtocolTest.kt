@@ -433,6 +433,37 @@ class StandaloneDeviceProtocolTest {
         peer(8)
         assertFalse(transport.peerVoiceOpen)
     }
+    @Test fun ownedNormalExitSurvivesStartingAnotherAudioSourceBeforeSppDrains() {
+        data class Pending(val type: Int, val claim: () -> Boolean)
+        val writes = java.util.ArrayDeque<Pending>()
+        val transport = GlassesVoiceTransport({ bytes, claim, _ ->
+            val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+            writes.addLast(Pending(m.type, claim))
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun peer(type: Int, json: String = "{}") {
+            transport.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d, 1, type, json)).single())
+        }
+        peer(1, """{"rc":1}""")
+        transport.start(ConversationSource.NATIVE)
+        writes.clear()
+        transport.stop()
+        assertEquals(listOf(2, 7), writes.map { it.type })
+        assertNull(transport.unclaimedPeerExitOffer)
+        // Starting Always-On before SPP drains must not revoke the owned type7 exit.
+        transport.start(ConversationSource.ALWAYS_ON)
+        val queued = writes.toList()
+        assertTrue(queued.first { it.type == 7 }.claim())
+        // A fresh peer type1 still invalidates any older un-drained owned exit.
+        transport.stop()
+        writes.clear()
+        peer(1, """{"rc":1}""")
+        transport.start(ConversationSource.NATIVE)
+        writes.clear()
+        transport.stop()
+        val pendingExit = writes.last { it.type == 7 }
+        peer(1, """{"rc":1}""")
+        assertFalse(pendingExit.claim())
+    }
     @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
         val writes = java.util.ArrayDeque<Pending>()
