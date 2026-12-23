@@ -6501,9 +6501,10 @@ internal class BridgeService : Service() {
             // Keep the verified firmware wire contract and respect current
             // peer evidence. Missing/unsupported segmented presentation
             // falls back to the existing Type 5 path, not a refused START.
+            val peer = currentCapabilityEvidence()
             val segmented = config.optBoolean("nativeSeparateChannels", false) &&
                 NativeCaptionLayout.supportsVerifiedSegments(deviceSettings.state.initialization.firmwareVersion,
-                    currentCapabilityEvidence().peerCapabilities) &&
+                    peer.peerCapabilities, peer.latestPeer?.result?.let { it != "OK" } == true) &&
                 (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest))
             val negotiated = baseRequest.copy(segmentedPresentation = segmented,
                 segmentedClassicTranslation = segmented && !baseRequest.captions &&
