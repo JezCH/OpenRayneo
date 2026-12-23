@@ -130,6 +130,8 @@ internal data class LinkCapabilityEvidence(
     val peerReply: PeerCapabilityObservation? = null,
     val peerChange: PeerCapabilityObservation? = null,
     val latestPeer: PeerCapabilityObservation? = null,
+    val firstPreFullReply: PeerCapabilityObservation? = null,
+    val firstPreFullChange: PeerCapabilityObservation? = null,
 ) {
     val peerCapabilities: Map<String, String>?
         get() = latestPeer?.takeIf { it.result == null || it.result == "OK" }?.capabilities
@@ -143,7 +145,8 @@ internal data class LinkCapabilityEvidence(
         fun peer(value: PeerCapabilityObservation?) =
             value?.let { "${it.source} ${it.result ?: "UPDATE"} ${it.capabilities.size}개" } ?: "미수신"
         return "세대=${generation ?: "-"} · BLE=${support(bleHostCapabilities)} · SPP=${support(sppHostCapabilities)}" +
-            " · 기기 회신=${peer(peerReply)} · 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
+            " · FULL 전 첫 회신=${peer(firstPreFullReply)} · FULL 전 첫 통지=${peer(firstPreFullChange)}" +
+            " · 기기 최신 회신=${peer(peerReply)} · 최신 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
     }
 }
 
@@ -172,12 +175,20 @@ internal class InitializationLedger {
 
     /** Type 3 is not a type 2 query receipt. */
     @Synchronized fun observePeerCapability(generation: Int, kind: Int,
-                                            observation: PeerCapabilityObservation): Boolean {
+                                            observation: PeerCapabilityObservation, preFull: Boolean = false): Boolean {
         if (capability.generation != generation) return false
         val snapshot = observation.copy(capabilities = observation.capabilities.toMap())
         return when (kind) {
-            2 -> { capability = capability.copy(peerReply = snapshot, latestPeer = snapshot); true }
-            3 -> { capability = capability.copy(peerChange = snapshot, latestPeer = snapshot); false }
+            2 -> {
+                capability = capability.copy(peerReply = snapshot, latestPeer = snapshot,
+                    firstPreFullReply = capability.firstPreFullReply ?: snapshot.takeIf { preFull && it.source == "BLE" })
+                true
+            }
+            3 -> {
+                capability = capability.copy(peerChange = snapshot, latestPeer = snapshot,
+                    firstPreFullChange = capability.firstPreFullChange ?: snapshot.takeIf { preFull && it.source == "BLE" })
+                false
+            }
             else -> false
         }
     }

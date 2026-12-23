@@ -69,6 +69,47 @@ class ServiceReadinessTest {
         assertEquals(LinkCapabilityEvidence(generation = 8), ledger.capabilityEvidence())
     }
 
+    @Test fun firstAuthenticatedPreFullVersionsSurviveLaterRepliesAndNotifications() {
+        val ledger = InitializationLedger()
+        ledger.beginCapabilityGeneration(7)
+        val versions = mutableMapOf("small.navigation.main" to "1.0.0.1")
+        val earlyReply = PeerCapabilityObservation("OK", versions, "BLE")
+        val earlyChange = PeerCapabilityObservation(null, mapOf("small.navigation.main" to "1.0.0.2"), "BLE")
+        assertTrue(ledger.observePeerCapability(7, 2, earlyReply, preFull = true))
+        assertFalse(ledger.observePeerCapability(7, 3, earlyChange, preFull = true))
+        versions["small.navigation.main"] = "1.0.0.9"
+        ledger.beginAll()
+        val latestReply = PeerCapabilityObservation("OK", emptyMap(), "SPP")
+        val latestChange = PeerCapabilityObservation(null, emptyMap(), "SPP")
+        ledger.observePeerCapability(7, 2, latestReply)
+        ledger.observePeerCapability(7, 3, latestChange)
+        assertEquals(mapOf("small.navigation.main" to "1.0.0.1"), ledger.capabilityEvidence().firstPreFullReply?.capabilities)
+        assertEquals(earlyChange, ledger.capabilityEvidence().firstPreFullChange)
+        assertEquals(latestReply, ledger.capabilityEvidence().peerReply)
+        assertEquals(latestChange, ledger.capabilityEvidence().peerChange)
+        assertEquals(emptyMap<String, String>(), ledger.capabilityEvidence().peerCapabilities)
+        ledger.observePeerCapability(7, 2, earlyChange, preFull = true)
+        assertEquals("1.0.0.1", ledger.capabilityEvidence().firstPreFullReply?.capabilities?.get("small.navigation.main"))
+        assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+        ledger.reset()
+        assertEquals(LinkCapabilityEvidence(), ledger.capabilityEvidence())
+    }
+
+    @Test fun firstEvidenceCannotCrossGenerationOrBeInventedByNonEarlyFrames() {
+        val ledger = InitializationLedger()
+        ledger.beginCapabilityGeneration(7)
+        val ble = PeerCapabilityObservation("OK", emptyMap(), "BLE")
+        val spp = PeerCapabilityObservation(null, emptyMap(), "SPP")
+        ledger.observePeerCapability(7, 2, ble)
+        ledger.observePeerCapability(7, 3, spp, preFull = true)
+        assertNull(ledger.capabilityEvidence().firstPreFullReply)
+        assertNull(ledger.capabilityEvidence().firstPreFullChange)
+        ledger.observePeerCapability(7, 2, ble, preFull = true)
+        ledger.beginCapabilityGeneration(8)
+        assertFalse(ledger.observePeerCapability(7, 2, ble, preFull = true))
+        assertEquals(LinkCapabilityEvidence(generation = 8), ledger.capabilityEvidence())
+    }
+
     @Test fun nothingIsReadyBeforeAReadSettles() {
         val ledger = InitializationLedger()
         assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)

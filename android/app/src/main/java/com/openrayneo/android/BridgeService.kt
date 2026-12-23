@@ -2423,7 +2423,7 @@ internal class BridgeService : Service() {
         if (!initialization.beginCapabilityGeneration(generation)) return
         if (message.type == 2 || message.type == 3) {
             val reply = initialization.observePeerCapability(generation, message.type,
-                PeerCapabilityObservation(message.result, message.capabilities, source))
+                PeerCapabilityObservation(message.result, message.capabilities, source), preFull = early)
             if (reply && full && peerCapabilityStatus == "기기 지원 기능 조회 중") {
                 peerCapabilityStatus = "조회 중 기기 기능 회신 관측 · ${message.result} · ${message.capabilities.size}개 · 상관/적용 미확인"
             }
@@ -9084,7 +9084,7 @@ internal class BridgeService : Service() {
         if (frame.acknowledgement || frame.protocol !in setOf(0x06, 0x20, 0x13, 0x17, 0x0d)) return
         if (frame.payload.size > 65531) return
         if (frame.protocol == 0x06) {
-            diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload), true)
+            diagnosticEvent("wire-capability", "rx=$source " + DiagnosticCapabilityShape.describe(frame.payload))
             return
         }
         val message = runCatching { frame.decodedMessage }.getOrElse {
