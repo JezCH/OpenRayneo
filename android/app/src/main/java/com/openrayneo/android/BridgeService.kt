@@ -258,7 +258,7 @@ internal class BridgeService : Service() {
     // our real support registry is on the wire can fail stock menu admission.
     private fun nativeHostRegisteredForStart() =
         NativeNavigationStartup.hostRegistered(hasLiveNativeHostSource(), nativeHostCapabilitySent,
-            nativeHostCapabilityPending, nativeHostCapabilityDirty)
+            hostCapabilityPending, hostCapabilityDirty)
     // Preparation must precede registry for a genuine one-off BRouter route.
     // Only transmitting START requires the positive registry write.
     private val nativeRouteAdmissionReady get() = nativeSessionCanStart &&
@@ -641,7 +641,7 @@ internal class BridgeService : Service() {
         return NavigationEvidence(
             providerRoutePrepared = preparedNativeRoute != null || probe?.live != null,
             hostRegistryWriteCompleted = nativeHostCapabilitySent &&
-                !nativeHostCapabilityPending && !nativeHostCapabilityDirty,
+                !hostCapabilityPending && !hostCapabilityDirty,
             startWriteCompleted = probe?.startWriteCompleted == true,
             peerCapabilitiesReported = nativeNavCapabilities != null,
             startReplyAccepted = session?.startAccepted == true,
@@ -702,8 +702,8 @@ internal class BridgeService : Service() {
         // Resend the actual host registry before requesting the peer's
         // navigation profile. A provider change must not query behind the
         // previous registration and then invalidate an accepted candidate.
-        if (requery) nativeHostCapabilityDirty = true
-        syncNativeHostCapability()
+        if (requery) hostCapabilityDirty = true
+        syncHostCapabilities()
         if (requery && !nativeStartTestPending && pendingNavProbe == null &&
             kakaoChoice == null) probeNativeNavigation()
         notifyUI()
@@ -1340,7 +1340,7 @@ internal class BridgeService : Service() {
                         diagnosticEvent("navigation-start-wait", reason)
                         notifyUI()
                     }
-                    if (!nativeHostRegisteredForStart()) syncNativeHostCapability()
+                    if (!nativeHostRegisteredForStart()) syncHostCapabilities()
                 }
             }
         }
@@ -1747,8 +1747,8 @@ internal class BridgeService : Service() {
         if (nativeNavRetryAt > 0L && now < nativeNavRetryAt + 8_000L) {
             // Reconcile the desired registry even when this callback precedes
             // the periodic service tick (for example, readback completion).
-            syncNativeHostCapability()
-            if (nativeHostCapabilityPending || nativeHostCapabilityDirty ||
+            syncHostCapabilities()
+            if (hostCapabilityPending || hostCapabilityDirty ||
                 (nativeNavQueryAttempts == 1 &&
                     initialization.readiness(ServiceSurface.NATIVE_NAVIGATION).state == ReadinessState.WAITING)) return
         }
@@ -1778,8 +1778,8 @@ internal class BridgeService : Service() {
         // retain it. A fresh explicit probe must refresh the actual registry,
         // even when the provider and cached successful write are unchanged.
         // Reuse an already pending publication; setup refresh may have queued it.
-        if (!nativeHostCapabilityPending) nativeHostCapabilityDirty = true
-        syncNativeHostCapability()
+        if (!hostCapabilityPending) hostCapabilityDirty = true
+        syncHostCapabilities()
         negotiateNativeNavigation()
         notifyUI()
     }
@@ -1813,8 +1813,8 @@ internal class BridgeService : Service() {
             // A missing correlated reply is not proof the previous registry
             // was retained. Refresh once before the existing bounded retry,
             // rather than repeating the query with identical cached state.
-            if (!nativeNavQuerySettled && !nativeHostCapabilityPending)
-                nativeHostCapabilityDirty = true
+            if (!nativeNavQuerySettled && !hostCapabilityPending)
+                hostCapabilityDirty = true
             nativeNavCapabilityStatus = reason + if (nativeNavQuerySettled)
                 " · 수동 조회 가능" else " · 1회 재시도 대기"
             if (nativeNavCapabilities != null) nativeNavCapabilityStatus +=
@@ -2347,10 +2347,18 @@ internal class BridgeService : Service() {
     private var capabilitySequence = 0x6900
     private var capabilityRevision = 0L
     // Current-link last successful host capability write, not a peer ACK.
-    private val nativeHostCapabilitySent get() = initialization.capabilityEvidence().sppHostSupport == true
-    private var nativeHostCapabilityPending = false
-    private var nativeHostCapabilityDirty = false
-    private var nativeHostCapabilityRetryAt = 0L
+    private val nativeHostCapabilitySent get() =
+        currentCapabilityEvidence().sppHostCapabilities?.get(NativeNavigationStartup.HOST_CAPABILITY_NAME) ==
+            NativeNavigationStartup.HOST_CAPABILITY_VERSION
+
+    private fun currentCapabilityEvidence(): LinkCapabilityEvidence {
+        val evidence = initialization.capabilityEvidence()
+        return evidence.takeIf { ::supervisor.isInitialized && it.generation == connection.connectionGeneration }
+            ?: LinkCapabilityEvidence()
+    }
+    private var hostCapabilityPending = false
+    private var hostCapabilityDirty = false
+    private var hostCapabilityRetryAt = 0L
     @Volatile private var peerCapabilityRevision = 0L
     var peerCapabilityStatus = "현재 연결의 기능 조회 대기"; private set
     /** The socket can remain open during graceful close. Recheck at actual dispatch,
@@ -2389,34 +2397,27 @@ internal class BridgeService : Service() {
         val early = state.link.phase == LinkPhase.CONNECTING && source == "BLE" &&
             connection.authenticatedBleGeneration != null
         if (!full && !early) return
-        val body = runCatching { JSONObject(frame.payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return
-        val kind = body.deviceInt("type")
-        if (kind == 2 || kind == 3) {
-            val items = body.optJSONArray("capabilities") ?: return
-            // Preserve the previously accepted array as an observation, not proof of
-            // validity, correlation, or that the phone registration was applied.
-            val result = when (body.optString("ret")) {
-                "OK" -> "OK"
-                "" -> "결과 코드 없음"
-                else -> "OK 이외 결과"
-            }
-            val reply = initialization.observePeerCapability(kind,
-                PeerCapabilityObservation(result, items.length(), source))
+        val message = ProtocolCodec.decodeCapabilities(frame) ?: return
+        val generation = connection.connectionGeneration
+        if (!initialization.beginCapabilityGeneration(generation)) return
+        if (message.type == 2 || message.type == 3) {
+            val reply = initialization.observePeerCapability(generation, message.type,
+                PeerCapabilityObservation(message.result, message.capabilities, source))
             if (reply && full && peerCapabilityStatus == "기기 지원 기능 조회 중") {
-                peerCapabilityStatus = "조회 중 기기 기능 회신 관측 · $result · ${items.length()}개 · 상관/적용 미확인"
+                peerCapabilityStatus = "조회 중 기기 기능 회신 관측 · ${message.result} · ${message.capabilities.size}개 · 상관/적용 미확인"
             }
             notifyUI()
             return
         }
         // Pre-FULL type-1 handling belongs to the existing BLE queue.
-        if (kind != 1 || !full) return
-        sendNativeHostCapability(reply = true, supported = hasLiveNativeHostSource())
+        if (message.type != 1 || !full) return
+        sendHostCapabilities(reply = true, capabilities = hostCapabilitySnapshot())
     }
     private fun resetHostCapabilityState() {
         capabilityRevision++
-        nativeHostCapabilityPending = false
-        nativeHostCapabilityDirty = false
-        nativeHostCapabilityRetryAt = 0L
+        hostCapabilityPending = false
+        hostCapabilityDirty = false
+        hostCapabilityRetryAt = 0L
         peerCapabilityRevision++
         capabilityStatus = "현재 연결의 협상 요청 미수신"
         peerCapabilityStatus = "현재 연결의 기능 조회 대기"
@@ -2442,52 +2443,63 @@ internal class BridgeService : Service() {
             route.failureReason != null,
             route.observation()?.guidance?.arrival == true)
     }
-    private fun syncNativeHostCapability() {
+    /** Single live registration source for authenticated BLE and SPP.
+     * Only verified feature/version contracts; transient readiness is separate. */
+    private fun hostCapabilitySnapshot(): Map<String, String> =
+        if (hasLiveNativeHostSource()) mapOf(
+            NativeNavigationStartup.HOST_CAPABILITY_NAME to NativeNavigationStartup.HOST_CAPABILITY_VERSION)
+        else emptyMap()
+
+    private fun syncHostCapabilities() {
         if (destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL ||
-            nativeHostCapabilityPending || SystemClock.elapsedRealtime() < nativeHostCapabilityRetryAt) return
-        val supported = hasLiveNativeHostSource()
-        if (supported != nativeHostCapabilitySent || nativeHostCapabilityDirty) {
-            nativeHostCapabilityDirty = false
-            sendNativeHostCapability(reply = false, supported = supported)
+            hostCapabilityPending || SystemClock.elapsedRealtime() < hostCapabilityRetryAt) return
+        val generation = connection.connectionGeneration
+        if (!initialization.beginCapabilityGeneration(generation)) return
+        val capabilities = hostCapabilitySnapshot()
+        // Null is unsent, not a successful empty registration.
+        if (capabilities != currentCapabilityEvidence().sppHostCapabilities || hostCapabilityDirty) {
+            hostCapabilityDirty = false
+            sendHostCapabilities(reply = false, capabilities = capabilities)
         }
     }
-    private fun sendNativeHostCapability(reply: Boolean, supported: Boolean) {
+    private fun sendHostCapabilities(reply: Boolean, capabilities: Map<String, String>) {
+        val generation = connection.connectionGeneration
+        if (!initialization.beginCapabilityGeneration(generation)) return
+        val snapshot = capabilities.toMap()
         val revision = ++capabilityRevision
-        nativeHostCapabilityPending = true
-        capabilityStatus = if (supported) "사용 가능한 경로 공급 기능 확인 · 순정 내비 지원 목록 전송 중"
-            else "실제 경로 공급 미확인 · 빈 지원 목록 전송 중"
+        hostCapabilityPending = true
+        capabilityStatus = if (snapshot.isNotEmpty()) "휴대폰 지원 목록 ${snapshot.size}개 전송 중"
+            else "빈 지원 목록 전송 중"
         fun finish(success: Boolean) {
-            if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting ||
-                revision != capabilityRevision) return
-            nativeHostCapabilityPending = false
+            if (!capabilityWriteAllowed() || generation != connection.connectionGeneration) return
+            // Record each actual successful write, even if another type-1
+            // response was queued before its callback. The latest revision
+            // alone controls pending and retry state.
+            if (success) initialization.hostCapabilityWritten(generation, ble = false, capabilities = snapshot)
+            if (revision != capabilityRevision) return
+            hostCapabilityPending = false
             if (success) {
-                initialization.hostCapabilityWritten(ble = false, supported = supported)
-                nativeHostCapabilityRetryAt = 0L
-                // The configured provider may have changed while this write
-                // was queued. Keep reconciliation pending until the current
-                // desired snapshot is written; never clear a newer dirty mark.
-                if (hasLiveNativeHostSource() != supported) nativeHostCapabilityDirty = true
-                capabilityStatus = if (supported) "app.navigation.main 1.0.0.0 전송 · 안경 적용 미확인"
-                    else "실제 경로 공급 미확인 · 빈 지원 목록 전송 · 안경 적용 미확인"
+                hostCapabilityRetryAt = 0L
+                if (hostCapabilitySnapshot() != snapshot) hostCapabilityDirty = true
+                capabilityStatus = if (snapshot.isNotEmpty()) "휴대폰 지원 목록 ${snapshot.size}개 전송 · 안경 적용 미확인"
+                    else "빈 지원 목록 전송 · 안경 적용 미확인"
             } else {
-                nativeHostCapabilityDirty = true
-                nativeHostCapabilityRetryAt = SystemClock.elapsedRealtime() + 5_000L
+                hostCapabilityDirty = true
+                hostCapabilityRetryAt = SystemClock.elapsedRealtime() + 5_000L
                 capabilityStatus = "휴대폰 기능 협상 전송 실패"
             }
             recordNavigationEvidence()
             notifyUI()
         }
         runCatching {
-            val frame = ProtocolCodec.navigationHostCapabilities(capabilitySequence++ and 65535, reply, supported)
+            val frame = ProtocolCodec.hostCapabilities(capabilitySequence++ and 65535, reply, snapshot)
             runCatching {
                 val decoded = ProtocolCodec.StreamDecoder().append(frame).single()
                 diagnosticEvent("wire-capability-tx", "SPP " + DiagnosticCapabilityShape.describe(decoded.payload))
             }
-            // The transport already fences socket/generation. Preserve each real type-1
-            // reply and type-3 notification; do not conflate them to cancel a newer revision.
             connection.sendFrame(frame, ::capabilityWriteAllowed) { result ->
                 val notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted
-                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply supported=$supported success=${result.isSuccess} notSubmitted=$notSubmitted")
+                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply count=${snapshot.size} success=${result.isSuccess} notSubmitted=$notSubmitted")
                 finish(result.isSuccess)
             }
         }.onFailure { finish(false) }
@@ -2995,7 +3007,7 @@ internal class BridgeService : Service() {
             if (resumeAfterNativeNavigation) resumeBackground()
             // Reflect actual source availability on the stock reciprocal
             // feature registry, not merely the peer's navigation profile.
-            syncNativeHostCapability()
+            syncHostCapabilities()
             content.pollPeerWeather()
             if (nativeOfflineImport.busy && (conversations.state.running || conversations.state.stopping ||
                     voiceTransport.nativeActive || voiceTransport.source != null || translator.active ||
@@ -3117,13 +3129,18 @@ internal class BridgeService : Service() {
                     releaseConfirmedNativeClose()
                 }
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
-            nativeHostSupport = { !destroyed && !state.disconnecting && hasLiveNativeHostSource() },
-            bleHostCapabilityWritten = { supported ->
-                if (!destroyed && !state.disconnecting &&
-                    state.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) {
-                    initialization.hostCapabilityWritten(ble = true, supported = supported)
-                    // Preserve the existing FULL/SPP reconciliation, not peer acceptance.
-                    nativeHostCapabilityDirty = true
+            hostCapabilities = { generation ->
+                check(!destroyed && !state.disconnecting && generation == connection.connectionGeneration &&
+                    state.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL))
+                check(initialization.beginCapabilityGeneration(generation))
+                hostCapabilitySnapshot()
+            },
+            bleHostCapabilityWritten = { generation, capabilities ->
+                if (!destroyed && !state.disconnecting && generation == connection.connectionGeneration &&
+                    state.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL) &&
+                    initialization.hostCapabilityWritten(generation, ble = true, capabilities = capabilities)) {
+                    // Preserve existing FULL/SPP reconciliation, not peer acceptance.
+                    hostCapabilityDirty = true
                 }
             },
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) },
@@ -3634,7 +3651,7 @@ internal class BridgeService : Service() {
                     // A configured real phone navigation capability must be
                     // registered on the authenticated link before optional queries.
                     // Do not wait for the 1s tick or a completed route.
-                    syncNativeHostCapability()
+                    syncHostCapabilities()
                     syncHostVisibility()
                     queryPeerCapabilities()
                     // Establish the navigation protocol before optional readback
@@ -9053,12 +9070,12 @@ internal class BridgeService : Service() {
             diagnosticEvent("firmware", deviceSettings.state.initialization.firmwareVersion?.takeIf { it.matches(Regex("[0-9A-Za-z._-]{1,64}")) } ?: "current-link version unconfirmed", true)
             diagnosticEvent("connection", "link=${state.link.phase} disconnecting=${state.disconnecting} foreground=$foreground readback=${deviceSettings.state.readback} mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")} ", true)
             diagnosticEvent("link-negotiation", connection.linkEvidence, true)
-            diagnosticEvent("host-capability", capabilityStatus + " · " + initialization.capabilityEvidence().summary(), true)
+            diagnosticEvent("host-capability", capabilityStatus + " · " + currentCapabilityEvidence().summary(), true)
             diagnosticEvent("display", "intent=${state.intent.javaClass.simpleName} owner=${state.ownership} mode=${page?.mode} phase=${page?.phase} written=${page != null && page.writtenContent == page.content} error=${state.error != null}", true)
             diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} dropCount=${a.dropped} error=${a.error != null}", true)
             if (a.active) diagnosticEvent("audio-timing", a.diagnosticTiming(), true)
             val probe = nativeStartProbe
-            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${verifiedNativeNavCapabilities?.raster != null} priorRaster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$nativeHostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
+            diagnosticEvent("navigation", "queryAttempts=$nativeNavQueryAttempts settled=$nativeNavQuerySettled querying=$nativeNavCapabilitiesQuerying raster=${verifiedNativeNavCapabilities?.raster != null} priorRaster=${nativeNavCapabilities?.raster != null} hostWrite=$nativeHostCapabilitySent hostPending=$hostCapabilityPending prepared=${preparedNativeRoute != null} calculating=${offlinePreparation != null} waiting=$nativeRouteWaiting phase=${probe?.session?.phase} accepted=${probe?.session?.startAccepted} ready=${probe?.session?.glassReady} reject=${probe?.session?.rejectionCode} rasterState=${probe?.session?.rasterState} closing=${probe?.closing} evidence=${navigationEvidence.reported().level.name} guidanceWrite=${probe?.live?.guidanceWriteCompleted == true} hudFrame=${probe?.session?.hudFirstFrameMs != null} mapCommit=${probe?.session?.mapCommitObserved == true}", true)
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)

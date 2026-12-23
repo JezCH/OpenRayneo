@@ -118,25 +118,31 @@ internal data class ServiceReadiness(
  * bookkeeping in the service; synchronized so a fact reported from a worker-posted callback can
  * never interleave with a link reset.
  */
-internal data class PeerCapabilityObservation(val result: String, val count: Int, val source: String)
+internal data class PeerCapabilityObservation(val result: String?, val capabilities: Map<String, String>,
+                                              val source: String)
 
-/** Local writes and peer registry observations are independent evidence.
- * Neither is a receipt that the glasses applied this phone's registry. */
+/** Null = not sent / not observed. Empty map = a real empty list.
+ * A successful local write is never evidence of peer application. */
 internal data class LinkCapabilityEvidence(
-    val bleHostSupport: Boolean? = null,
-    val sppHostSupport: Boolean? = null,
+    val generation: Int? = null,
+    val bleHostCapabilities: Map<String, String>? = null,
+    val sppHostCapabilities: Map<String, String>? = null,
     val peerReply: PeerCapabilityObservation? = null,
     val peerChange: PeerCapabilityObservation? = null,
+    val latestPeer: PeerCapabilityObservation? = null,
 ) {
+    val peerCapabilities: Map<String, String>?
+        get() = latestPeer?.takeIf { it.result == null || it.result == "OK" }?.capabilities
+
     fun summary(): String {
-        fun support(value: Boolean?) = when (value) {
-            null -> "미전송"
-            true -> "내비 지원 전송"
-            false -> "빈 목록 전송"
+        fun support(value: Map<String, String>?) = when {
+            value == null -> "미전송"
+            value.isEmpty() -> "빈 목록 전송"
+            else -> "${value.size}개 지원 전송"
         }
         fun peer(value: PeerCapabilityObservation?) =
-            value?.let { "${it.source} ${it.result} ${it.count}개" } ?: "미수신"
-        return "BLE=${support(bleHostSupport)} · SPP=${support(sppHostSupport)}" +
+            value?.let { "${it.source} ${it.result ?: "UPDATE"} ${it.capabilities.size}개" } ?: "미수신"
+        return "세대=${generation ?: "-"} · BLE=${support(bleHostCapabilities)} · SPP=${support(sppHostCapabilities)}" +
             " · 기기 회신=${peer(peerReply)} · 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
     }
 }
@@ -147,18 +153,34 @@ internal class InitializationLedger {
 
     @Synchronized fun capabilityEvidence(): LinkCapabilityEvidence = capability
 
-    @Synchronized fun hostCapabilityWritten(ble: Boolean, supported: Boolean) {
-        capability = if (ble) capability.copy(bleHostSupport = supported)
-            else capability.copy(sppHostSupport = supported)
+    /** Only authenticated current ingress/dispatch, never delayed completion. */
+    @Synchronized fun beginCapabilityGeneration(generation: Int): Boolean {
+        val previous = capability.generation
+        if (previous != null && generation < previous) return false
+        if (previous != generation) capability = LinkCapabilityEvidence(generation = generation)
+        return true
     }
 
-    /** Returns true for a type-2 reply only; a type-3 notification cannot settle a query. */
-    @Synchronized fun observePeerCapability(kind: Int, observation: PeerCapabilityObservation): Boolean =
-        when (kind) {
-            2 -> { capability = capability.copy(peerReply = observation); true }
-            3 -> { capability = capability.copy(peerChange = observation); false }
+    @Synchronized fun hostCapabilityWritten(generation: Int, ble: Boolean,
+                                            capabilities: Map<String, String>): Boolean {
+        if (capability.generation != generation) return false
+        val snapshot = capabilities.toMap()
+        capability = if (ble) capability.copy(bleHostCapabilities = snapshot)
+            else capability.copy(sppHostCapabilities = snapshot)
+        return true
+    }
+
+    /** Type 3 is not a type 2 query receipt. */
+    @Synchronized fun observePeerCapability(generation: Int, kind: Int,
+                                            observation: PeerCapabilityObservation): Boolean {
+        if (capability.generation != generation) return false
+        val snapshot = observation.copy(capabilities = observation.capabilities.toMap())
+        return when (kind) {
+            2 -> { capability = capability.copy(peerReply = snapshot, latestPeer = snapshot); true }
+            3 -> { capability = capability.copy(peerChange = snapshot, latestPeer = snapshot); false }
             else -> false
         }
+    }
 
     @Synchronized fun outcome(fact: InitializationFact): FactOutcome = outcomes[fact] ?: FactOutcome.UNREQUESTED
 

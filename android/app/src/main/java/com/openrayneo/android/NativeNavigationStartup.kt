@@ -11,6 +11,10 @@ import java.util.UUID
  * sending guidance or a map. A separately consented, stationary START/READY/END
  * diagnostic may test session negotiation without sending route data. */
 internal object NativeNavigationStartup {
+    // Firmware phase14 admission table: verified EDITH host contract.
+    const val HOST_CAPABILITY_NAME = "app.navigation.main"
+    const val HOST_CAPABILITY_VERSION = "1.0.0.0"
+
     /** A real configured or prepared provider plus current-link registry write.
      * The peer's START_REPLY remains the only evidence of admission. */
     fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =

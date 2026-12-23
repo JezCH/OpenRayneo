@@ -32,10 +32,10 @@ internal class RayneoConnection(private val context: Context, private val listen
         fun onLog(text: String)
         fun onFrame(frame: ProtocolCodec.Frame, source: String) {}
         // The owner supplies the same truthful feature registry as SPP.
-        fun navigationHostSupported(): Boolean = false
+        fun hostCapabilities(generation: Int): Map<String, String> = emptyMap()
         // A valid empty registry is different from a connection that is closing.
         fun capabilityReplyAllowed(): Boolean = true
-        fun onBleHostCapabilityWritten(supported: Boolean) {}
+        fun onBleHostCapabilityWritten(generation: Int, capabilities: Map<String, String>) {}
         fun onLinkEvidence(category: String, detail: String) {}
     }
 
@@ -95,6 +95,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleWriteTimeout: Runnable? = null
     private val busyDelays = longArrayOf(80, 160, 320, 640)
     @Volatile private var generation = 0
+    val connectionGeneration: Int get() = generation
     val authenticatedBleGeneration: Int? get() = generation.takeIf { authenticationHandled && gatt != null && !bleOnly }
     private var bondReceiver: BroadcastReceiver? = null
     private var connectionStage = "연결 대기 중"
@@ -562,9 +563,16 @@ internal class RayneoConnection(private val context: Context, private val listen
             log("BLE 기능 협상: $earlyCapabilityStatus")
             return
         }
-        val supported = runCatching { listener.navigationHostSupported() }.getOrDefault(false)
-        val bytes = ProtocolCodec.navigationHostCapabilities(earlyCapabilitySequence and 65535,
-            reply = true, supported = supported)
+        val session = generation
+        // A failed snapshot computation is not a successful empty reply.
+        val capabilities = runCatching { listener.hostCapabilities(session).toMap() }.getOrElse {
+            earlyCapabilityStatus = "BLE 지원 목록 준비 실패 · 새 요청 대기"
+            pendingCapability = null
+            log("BLE 기능 협상: $earlyCapabilityStatus")
+            return
+        }
+        val bytes = ProtocolCodec.hostCapabilities(earlyCapabilitySequence and 65535,
+            reply = true, capabilities = capabilities)
         if (bleWrites.size >= 32 || bytes.size > blePayloadSize) {
             earlyCapabilityStatus = if (bleWrites.size >= 32) "BLE 혼잡 · 대기열 배출 대기" else "BLE 크기 제한"
             // Preserve the prior known SPP path, only if the socket is already
@@ -579,11 +587,10 @@ internal class RayneoConnection(private val context: Context, private val listen
             return
         }
         earlyCapabilitySequence++
-        val session = generation
         pendingCapability = null
         earlyCapabilityStatus = "BLE 응답 전송 중"
         val requestReceivedAt = pendingCapabilityAt
-        evidence("link-peer", "event=capability-reply-queued source=BLE supported=$supported ageMs=$requestAge bytes=${bytes.size}")
+        evidence("link-peer", "event=capability-reply-queued source=BLE count=${capabilities.size} ageMs=$requestAge bytes=${bytes.size}")
         runCatching {
             val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
             listener.onLog("BLE 기능 송신 규격: " + DiagnosticCapabilityShape.describe(decoded.payload))
@@ -595,12 +602,12 @@ internal class RayneoConnection(private val context: Context, private val listen
         }) { result ->
             if (session == generation) {
                 earlyCapabilityStatus = if (result.isSuccess) {
-                    if (supported) "BLE 순정 내비 지원 응답 전송 · 기기 적용 미확인"
+                    if (capabilities.isNotEmpty()) "BLE 지원 목록 응답 전송 · 기기 적용 미확인"
                     else "BLE 빈 지원 응답 전송 · 기기 적용 미확인"
                 } else "BLE 응답 전송 실패"
                 val elapsed = android.os.SystemClock.elapsedRealtime() - requestReceivedAt
-                evidence("link-peer", "event=capability-reply-result source=BLE supported=$supported success=${result.isSuccess} ageMs=$elapsed")
-                if (result.isSuccess) listener.onBleHostCapabilityWritten(supported)
+                evidence("link-peer", "event=capability-reply-result source=BLE count=${capabilities.size} success=${result.isSuccess} ageMs=$elapsed")
+                if (result.isSuccess) listener.onBleHostCapabilityWritten(session, capabilities)
                 log("BLE 기능 협상: $earlyCapabilityStatus")
             }
         }

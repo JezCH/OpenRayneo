@@ -5,6 +5,10 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NaverNavigationRegressionTest {
+    private fun navigationCapabilities(supported: Boolean) =
+        if (supported) mapOf(NativeNavigationStartup.HOST_CAPABILITY_NAME to NativeNavigationStartup.HOST_CAPABILITY_VERSION)
+        else emptyMap()
+
     @Test fun realtimeNavigationTicketNeverSurvivesReplacementOrLinkChange() {
         val ticket = RealtimeNavigationTicket("actual-link", 40_000L)
         assertTrue(ticket.valid(ticket, "actual-link", 39_999L))
@@ -292,7 +296,7 @@ class NaverNavigationRegressionTest {
         assertFalse(startup.oneOffHostSupported(true, true, true, true, false))
         assertFalse(startup.oneOffHostSupported(true, true, true, false, true))
         val frame = ProtocolCodec.StreamDecoder().append(
-            ProtocolCodec.navigationHostCapabilities(1, true, supported)).single()
+            ProtocolCodec.hostCapabilities(1, true, navigationCapabilities(supported))).single()
         val items = org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).getJSONArray("capabilities")
         assertEquals("1.0.0.0", items.getJSONObject(0).getString("app.navigation.main"))
     }
@@ -325,7 +329,7 @@ class NaverNavigationRegressionTest {
     @Test fun reciprocalNavigationCapabilityUsesExactHostIdAndWithdrawsWhenUnavailable() {
         fun decode(reply: Boolean, supported: Boolean): org.json.JSONObject {
             val frame = ProtocolCodec.StreamDecoder().append(
-                ProtocolCodec.navigationHostCapabilities(0x6901, reply, supported)).single()
+                ProtocolCodec.hostCapabilities(0x6901, reply, navigationCapabilities(supported))).single()
             assertEquals(0x06, frame.protocol)
             return org.json.JSONObject(frame.payload.toString(Charsets.UTF_8))
         }
@@ -1273,10 +1277,10 @@ class NaverNavigationRegressionTest {
         assertTrue(available(ready))
         for (i in ready.indices) assertFalse("missing prerequisite $i", available(ready.mapIndexed { j, value -> j != i && value }))
         // Neither a route, fresh GPS fix, peer PNG profile nor session is an input.
-        val idle = ProtocolCodec.StreamDecoder().append(ProtocolCodec.navigationHostCapabilities(1, true, available(ready))).single()
+        val idle = ProtocolCodec.StreamDecoder().append(ProtocolCodec.hostCapabilities(1, true, navigationCapabilities(available(ready)))).single()
         val body = org.json.JSONObject(idle.payload.toString(Charsets.UTF_8))
         assertEquals("1.0.0.0", body.getJSONArray("capabilities").getJSONObject(0).getString("app.navigation.main"))
-        val revoked = ProtocolCodec.StreamDecoder().append(ProtocolCodec.navigationHostCapabilities(2, false, available(ready.mapIndexed { i, b -> i != 0 && b }))).single()
+        val revoked = ProtocolCodec.StreamDecoder().append(ProtocolCodec.hostCapabilities(2, false, navigationCapabilities(available(ready.mapIndexed { i, b -> i != 0 && b })))).single()
         val update = org.json.JSONObject(revoked.payload.toString(Charsets.UTF_8))
         assertEquals(3, update.getInt("type"))
         assertEquals(0, update.getJSONArray("capabilities").length())
