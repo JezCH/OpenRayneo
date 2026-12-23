@@ -270,6 +270,26 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }, delay)
     }
 
+    /** A new, explicit stock-menu START can recover an earlier missing mic
+     * read. Reuse the serialized Launcher read and its correlation; never
+     * write privacy settings or repeat the whole connection initialization.
+     * The existing menu window also bounds submission on a busy worker. */
+    fun rereadMenuMicrophone(deadlineMs: Long) {
+        val epoch = connectionEpoch
+        requests.withPermission({ android.os.SystemClock.elapsedRealtime() < deadlineMs }) {
+            requests.perform({
+                readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                    prefer = { it.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null })
+            }) { result ->
+                if (!closed && epoch == connectionEpoch) {
+                    report(InitializationFact.MICROPHONE, outcomeOf(result) {
+                        it?.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") != null
+                    }, epoch)
+                }
+            }
+        }
+    }
+
     /** A read's result as the ledger records it: a failed read is not a reply that lacked the fact. */
     private inline fun <T> outcomeOf(read: Result<T>, reported: (T) -> Boolean): FactOutcome = when {
         read.isFailure -> FactOutcome.FAILED

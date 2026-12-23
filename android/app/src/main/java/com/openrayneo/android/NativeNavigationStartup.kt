@@ -11,10 +11,26 @@ import java.util.UUID
  * sending guidance or a map. A separately consented, stationary START/READY/END
  * diagnostic may test session negotiation without sending route data. */
 internal object NativeNavigationStartup {
+    // Firmware phase14 admission table: verified EDITH host contract.
+    const val HOST_CAPABILITY_NAME = "app.navigation.main"
+    const val HOST_CAPABILITY_VERSION = "1.0.0.0"
+
     /** A real configured or prepared provider plus current-link registry write.
      * The peer's START_REPLY remains the only evidence of admission. */
     fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =
         source && written && !pending && !dirty
+
+    /** Existing authorized one-off route only: registration is independent of
+     * GPS freshness, map rendering and a pending peer re-query. Losing the
+     * route, actual peer profile, source consent or terminal state still
+     * withdraws this limited support. */
+    fun oneOffHostSupported(peerRasterReported: Boolean, sourceMatches: Boolean,
+                            settingsCurrent: Boolean, failed: Boolean, arrived: Boolean) =
+        peerRasterReported && sourceMatches && settingsCurrent && !failed && !arrived
+
+    /** The prior one-off START gate, kept independent of host registration. */
+    fun oneOffStartReady(fresh: Boolean, arrived: Boolean, miniMap: Boolean, overviewMap: Boolean) =
+        fresh && !arrived && miniMap && overviewMap
 
     internal class WriteDeadline {
         companion object {

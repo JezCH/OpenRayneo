@@ -73,9 +73,7 @@ internal object ProtocolCodec {
     fun shouldRejectInitialPairing(accepted: Boolean?, ble: Boolean, pairingStarted: Boolean, ready: Boolean) =
         accepted == false && ble && pairingStarted && !ready
 
-    fun isCapabilityRequest(frame: Frame): Boolean =
-        frame.protocol == 6 && !frame.acknowledgement && frame.payload.size in 1..8192 &&
-            runCatching { org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).opt("type") == 1 }.getOrDefault(false)
+    fun isCapabilityRequest(frame: Frame): Boolean = decodeCapabilities(frame)?.type == 1
 
     /** Only explicit launcher settings/readback and enabling commands, one ATT payload.
      * AIX IO/Turbo IO demonstrate BLE launcher traffic; no guessed capability or account writes. */
@@ -104,21 +102,65 @@ internal object ProtocolCodec {
     fun hostVisibility(sequence: Int, visible: Boolean): ByteArray =
         frame(0x10, sequence, byteArrayOf(0x1f, 0, 1, if (visible) 2 else 1))
 
-    /** Reciprocal stock phone feature registration, separate from navigation
-     * business 0x20 capability query. Stock 1.0.7.15 admission table 0x10404D90,
-     * matcher call 0x10742A9E; official Android APK 0x2075048..0x2075064.
-     * Upstream CapabilityController uses [name, version] pairs and type 3 for
-     * changed local registrations. Caller must establish actual source support. */
-    fun navigationHostCapabilities(sequence: Int, reply: Boolean, supported: Boolean): ByteArray {
-        val items = if (supported) """[{"app.navigation.main":"1.0.0.0"}]""" else "[]"
+    /** RNLink business 6, not navigation business 0x20 or RAPP/SLP2.
+     * Stock 1.0.7.15 phase15: singleton-object items, 128 entries, 8192
+     * UTF-8 bytes, four decimal version components. Only the host service
+     * owner may declare actual feature support. */
+    data class CapabilityMessage(val type: Int, val result: String?,
+                                 val capabilities: Map<String, String>)
+
+    private val capabilityVersion = Regex("[0-9]{1,3}(\\.[0-9]{1,3}){3}")
+    private val capabilityResults = setOf("OK", "TEMP_UNAVAILABLE", "UNSUPPORTED_TYPE",
+        "INVALID_REQUEST", "INTERNAL_ERROR")
+
+    private fun validCapability(name: String, version: String): Boolean =
+        name.toByteArray(Charsets.UTF_8).size in 1..32 &&
+            name.split('.').let { it.size == 3 && it.all { segment -> segment.isNotEmpty() } } &&
+            capabilityVersion.matches(version)
+
+    fun hostCapabilities(sequence: Int, reply: Boolean, capabilities: Map<String, String>): ByteArray {
+        require(capabilities.size <= 128 && capabilities.all { (name, version) -> validCapability(name, version) })
+        val items = capabilities.toSortedMap().entries.joinToString(",", "[", "]") { (name, version) ->
+            "{${org.json.JSONObject.quote(name)}:${org.json.JSONObject.quote(version)}}"
+        }
         val json = if (reply) """{"type":2,"ret":"OK","capabilities":$items}"""
             else """{"type":3,"capabilities":$items}"""
-        return frame(0x06, sequence, json.toByteArray(Charsets.UTF_8))
+        val payload = json.toByteArray(Charsets.UTF_8)
+        require(payload.size in 1..8192)
+        return frame(0x06, sequence, payload)
     }
-    fun emptyCapabilityReply(sequence: Int): ByteArray =
-        navigationHostCapabilities(sequence, reply = true, supported = false)
 
-    /** Upstream CapabilityController's read-only peer capability request. */
+    /** Reject invalid shapes; do not turn them into an empty peer registry.
+     * Duplicate names are ambiguous; no unverified normalization policy. */
+    fun decodeCapabilities(frame: Frame): CapabilityMessage? {
+        if (frame.protocol != 0x06 || frame.acknowledgement || frame.payload.size !in 1..8192) return null
+        return runCatching {
+            val utf8 = Charsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(frame.payload)).toString()
+            val reader = org.json.JSONTokener(utf8)
+            val root = reader.nextValue() as? org.json.JSONObject ?: return null
+            if (reader.nextClean() != '\u0000') return null
+            val type = root.opt("type") as? Int ?: return null
+            if (type == 1) return if (root.length() == 1) CapabilityMessage(1, null, emptyMap()) else null
+            if (type !in 2..3 || root.length() != (if (type == 2) 3 else 2)) return null
+            val result = if (type == 2) root.opt("ret") as? String ?: return null else null
+            if (type == 2 && result !in capabilityResults) return null
+            val items = root.optJSONArray("capabilities") ?: return null
+            if (items.length() > 128 || (result != null && result != "OK" && items.length() != 0)) return null
+            val entries = linkedMapOf<String, String>()
+            for (i in 0 until items.length()) {
+                val item = items.optJSONObject(i) ?: return null
+                if (item.length() != 1) return null
+                val name = item.keys().next()
+                val version = item.opt(name) as? String ?: return null
+                if (!validCapability(name, version) || entries.put(name, version) != null) return null
+            }
+            CapabilityMessage(type, result, entries.toMap())
+        }.getOrNull()
+    }
+
+    fun emptyCapabilityReply(sequence: Int): ByteArray =
+        hostCapabilities(sequence, reply = true, capabilities = emptyMap())
+
     fun capabilityQuery(sequence: Int): ByteArray =
         frame(0x06, sequence, """{"type":1}""".toByteArray(Charsets.UTF_8))
 
