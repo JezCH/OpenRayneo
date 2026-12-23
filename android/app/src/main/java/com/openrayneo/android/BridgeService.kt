@@ -67,6 +67,7 @@ internal class BridgeService : Service() {
     // Privacy consent is local to this installation and authenticated peer.
     // Do not export it as ordinary settings or inherit it from another device.
     private lateinit var nativeRecorderConsent: AppSettings
+    @Volatile private var nativeRecorderConsentRevision = 0L
     lateinit var conversations: ConversationController; private set
     lateinit var voiceTransport: GlassesVoiceTransport; private set
     lateinit var requests: GlassesRequests; private set
@@ -2777,8 +2778,8 @@ internal class BridgeService : Service() {
     fun cancelNativeLiveArm() { nativeLiveRecorder.cancelArm() }
 
     // A confirmation dialog is valid only for the FULL link it was opened on.
-    // Stored consent is not a wire authorization: the stock 609 start contract
-    // must be verified before a new automatic admission path is enabled.
+    // Consent alone is not sufficient: explicit normal code, current IDLE,
+    // no competing owner and a previously unseen UUID are required.
     fun nativeRecorderConsentTarget(): Pair<String, Long>? {
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return null
         val device = connection.resolvedClassicAddress?.lowercase(java.util.Locale.ROOT) ?: return null
@@ -2804,7 +2805,20 @@ internal class BridgeService : Service() {
         // Also works while disconnected. Never affect another device or the
         // separately approved one-shot/manual recording or recovery path.
         nativeRecorderConsent.editStored { it.remove(device) }
+        nativeRecorderConsentRevision++
+        nativeLiveRecorder.revokeAutomatic(device)
         notifyUI()
+    }
+
+    private fun automaticNativeRecorderTarget(): Pair<String, () -> Boolean>? {
+        if (!nativeLiveControlAllowed() ||
+            deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE) return null
+        val target = nativeRecorderConsentTarget() ?: return null
+        if (!runCatching { target.first in nativeRecorderConsentDevices() }.getOrDefault(false)) return null
+        val revision = nativeRecorderConsentRevision
+        val inherited = requests.permission()
+        return target.first to { inherited() && revision == nativeRecorderConsentRevision &&
+            nativeRecorderConsentTarget() == target }
     }
 
     fun recoverNativeLiveRecording() {
@@ -3097,7 +3111,8 @@ internal class BridgeService : Service() {
                 requests.receive(frame, source)
                 if (::nativeOfflineImport.isInitialized && state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                     nativeOfflineImport.receive(frame)
-                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed, ::nativeLiveControlAllowed)
+                    nativeLiveRecorder.receive(frame, ::nativeLiveStopAllowed, ::nativeLiveControlAllowed,
+                        ::automaticNativeRecorderTarget)
                 }
                 // Assistant control events (not audio) go to the app log, to see how the firmware behaves around barge-in.
                 if (frame.protocol == 0x0d) frame.decodedMessage.let { m ->

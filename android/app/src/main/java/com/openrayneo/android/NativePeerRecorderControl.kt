@@ -37,6 +37,12 @@ internal object NativePeerRecorderControl {
     fun validSid(sid: String) = sid.matches(Regex("[0-9]{1,20}"))
 
     data class Request(val type: Int, val uuid: String?, val sid: String?, val mode: Int?, val code: Int?) {
+        // RayNeo AI 609: handler 0x3cc9ef8; 0x3cca334 compares
+        // Smi(1), normal ACK PP 0x10dd58. Missing code is only
+        // accepted by explicit one-shot, never unattended admission.
+        val normalAutomaticStart get() = type == 1 && code == 1 &&
+            uuid?.let { validUuid(it) } == true && (mode == 1 || mode == 2)
+
         fun owns(activeUuid: String, knownOccupied: Boolean): Boolean =
             uuid == activeUuid || (uuid == null && type == 4 && knownOccupied)
 

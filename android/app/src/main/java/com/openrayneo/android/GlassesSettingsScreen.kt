@@ -82,12 +82,12 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 var confirmArm by remember { mutableStateOf(false) }
                 var confirmAutoConsent by remember { mutableStateOf<Pair<String, Long>?>(null) }
                 Text("안경 직접 녹음 자동 수신 동의", style = MaterialTheme.typography.titleMedium)
-                Note("기기별 기본 미동의 · 동의는 이 휴대폰에만 저장됩니다. 순정 시작 요청 검증이 완료되기 전에는 자동 수신이 작동하지 않습니다.")
+                Note("기기별 기본 미동의 · 동의는 이 휴대폰에만 저장됩니다. 정상적인 안경 시작 요청만 자동 수신합니다.")
                 consentTarget?.let { target ->
                     if (target.first !in consentDevices) {
                         ToolOutlinedButton(onClick = { confirmAutoConsent = target },
                             modifier = Modifier.fillMaxWidth()) { Text("현재 안경 자동 수신 동의") }
-                    } else Note("현재 안경 동의 저장됨 · 자동 수신 검증 대기")
+                    } else Note("현재 안경 자동 수신 동의 저장됨")
                 }
                 consentDevices.sorted().forEach { device ->
                     val label = if (device == consentTarget?.first) "현재 안경" else "안경 …" + device.takeLast(5)
@@ -99,7 +99,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 confirmAutoConsent?.let { target ->
                     AlertDialog(onDismissRequest = { confirmAutoConsent = null },
                         title = { Text("현재 안경의 자동 녹음 수신에 동의") },
-                        text = { Text("순정 시작 요청 검증 후, 안경에서 직접 시작한 녹음을 화면이 꺼져 있어도 휴대폰에 암호화해 저장하도록 허용합니다. 자동 녹음을 시작하거나 AI로 전송하지 않습니다. 주변 사람의 녹음 동의를 확인하고 언제든 철회할 수 있습니다. 현재 버전에서는 동의만 저장됩니다.") },
+                        text = { Text("안경에서 직접 시작한 정상 녹음을 화면이 꺼져 있어도 휴대폰에 암호화해 수신하도록 허용합니다. 휴대폰이 자동으로 마이크를 시작하거나 AI로 전송하지 않습니다. 주변 사람의 녹음 동의를 확인하고 언제든 철회할 수 있습니다. 연결·기기 상태에 따라 수동 복구가 필요할 수 있습니다.") },
                         confirmButton = { TextButton(onClick = { confirmAutoConsent = null
                             model.attempt { model.service().grantNativeRecorderConsent(target); consentRevision++ }
                         }) { Text("동의") } },

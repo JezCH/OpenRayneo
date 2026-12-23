@@ -10,7 +10,8 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.Executors
 
-/** Explicitly owned stock recorder session. No automatic start or replay.
+/** Explicitly owned stock recorder session. Consented normal peer starts
+ * can be received, but never issue an unattended host start or replay.
  * Raw live ranges are durable; a live completion signal without an exact
  * length does not create a completed ConversationRecord. */
 internal class NativeLiveRecorder(
@@ -23,7 +24,7 @@ internal class NativeLiveRecorder(
     // Fixed event vocabulary; never include UUID, SID, audio or exception text.
     var peerStartDiagnostic: (String) -> Unit = {}
     private class Session(val device: String, val uuid: String, val sid: String, val mode: Int,
-                          peerStart: Boolean = false) {
+                          peerStart: Boolean = false, val automaticPermission: (() -> Boolean)? = null) {
         // A transport claim is not a successful business response. Only an
         // explicitly armed peer start may hold bounded in-flight frames.
         val peerStartReceipt = if (peerStart) NativePeerRecorderControl.StartReceipt<ProtocolCodec.Frame>() else null
@@ -152,9 +153,19 @@ internal class NativeLiveRecorder(
         publish(null, notice)
     }
     fun poll() {
-        val a = armed ?: return
-        if (!a.allowed() || SystemClock.elapsedRealtime() >= a.deadline)
-            cancelArm("안경 녹음 수신 대기 종료")
+        armed?.let { a ->
+            if (!a.allowed() || SystemClock.elapsedRealtime() >= a.deadline)
+                cancelArm("안경 녹음 수신 대기 종료")
+        }
+        session?.takeIf { it.automaticPermission?.invoke() == false }?.let {
+            finish(it, false, "자동 수신 동의 또는 연결 변경 · 받은 데이터 보존")
+        }
+    }
+
+    fun revokeAutomatic(device: String) {
+        session?.takeIf { it.device == device && it.automaticPermission != null }?.let {
+            finish(it, false, "자동 수신 동의 철회 · 받은 데이터 보존")
+        }
     }
 
     private fun prepare(s: Session, start: Boolean, allowed: () -> Boolean,
@@ -408,7 +419,7 @@ internal class NativeLiveRecorder(
         val inherited = requests.permission()
         val permitted = {
             inherited() && !closed && session === s && !s.closing && !s.foreign && allowed() &&
-                (request.type in setOf(4, 8) || !s.failed)
+                s.automaticPermission?.invoke() != false && (request.type in setOf(4, 8) || !s.failed)
         }
         val startReceipt = s.peerStartReceipt?.takeIf { request.type == 1 && !it.acknowledged }
         var responseWritten = false // main-owned; independent of subsequent readback
@@ -478,7 +489,8 @@ internal class NativeLiveRecorder(
         }
     }
 
-    fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean, resumeAllowed: () -> Boolean) {
+    fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean, resumeAllowed: () -> Boolean,
+                automatic: (() -> Pair<String, () -> Boolean>?)? = null) {
         if (frame.protocol != 0x0e || frame.acknowledgement) return
         val m = frame.decodedMessage
         if (m.version != 1 || m.type !in setOf(1, 3, 4, 6, 8, 9, 10, 11)) return
@@ -494,10 +506,19 @@ internal class NativeLiveRecorder(
                 if (request.type != 1) return
                 val a = armed
                 if (a == null) {
-                    peerStartDiagnostic("stage=admission result=rejected reason=no-one-shot-arm")
-                    // Distinguish a delivered menu request from one that never
-                    // reached the host. Stored future consent is not activation.
-                    publish(null, "안경 녹음 시작 요청 수신 · 직접 수신 검증 대기 · 현재 60초 수신 대기 필요")
+                    val target = if (request.normalAutomaticStart) automatic?.invoke() else null
+                    if (target == null || !target.second() || !resumeAllowed() || stored(target.first) != null) {
+                        peerStartDiagnostic("stage=admission result=rejected reason=automatic-gate")
+                        publish(null, "안경 녹음 요청 수신 · 자동 수신 조건 미충족 · 기존 수신 대기 또는 복구 확인")
+                        return
+                    }
+                    val (device, permission) = target
+                    peerStartDiagnostic("stage=admission result=accepted source=consented-normal")
+                    // Same writer, archive/staging duplicate check and
+                    // transport receipt as the explicitly armed path.
+                    prepare(Session(device, checkNotNull(request.uuid), request.sid.orEmpty(),
+                        checkNotNull(request.mode), peerStart = true, automaticPermission = permission),
+                        true, { permission() && resumeAllowed() }, request)
                     return
                 }
                 val blocked = when {
@@ -533,7 +554,7 @@ internal class NativeLiveRecorder(
             return
         }
         val s = session ?: return
-        if (s.closing || s.foreign) return
+        if (s.closing || s.foreign || s.automaticPermission?.invoke() == false) return
         if (!s.accepting) {
             // Only the explicitly armed UUID can bridge the reader/write
             // callback race. Nothing reaches storage before write success.

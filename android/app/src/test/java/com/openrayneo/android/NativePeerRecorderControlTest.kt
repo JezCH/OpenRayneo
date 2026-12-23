@@ -43,6 +43,17 @@ class NativePeerRecorderControlTest {
         assertNull(parse(1, mode = 1, code = 2))
     }
 
+    @Test fun unattendedAdmissionRequiresExplicitStockNormalCode() {
+        assertTrue(parse(1, mode = 1, sid = "42", startType = 1, code = 1)!!.normalAutomaticStart)
+        assertTrue(parse(1, mode = 2, code = 1)!!.normalAutomaticStart)
+        assertFalse(parse(1, mode = 1)!!.normalAutomaticStart)
+        for (code in listOf(2, 3, 6, 17, 18, 22, 23, 24, 25, 26, 99))
+            assertNull(parse(1, mode = 1, code = code))
+        assertFalse(parse(4, code = 1)!!.normalAutomaticStart)
+        assertNull(parse(1, mode = 1, code = "1"))
+        assertNull(parse(1, mode = 1, code = 1, action = 2))
+    }
+
     @Test fun malformedIdentifiersRejectWholeRequest() {
         assertNull(parse(8, uuid = "bad id"))
         assertNull(parse(8, uuid = 5))
