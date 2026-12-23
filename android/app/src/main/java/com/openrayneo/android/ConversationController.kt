@@ -109,7 +109,7 @@ internal class ConversationController(private val context: Context, private val 
     private var resamplers = List(2) { ConversationAudio() }
     private val engines = mutableMapOf<Int, SpeakerEngine>()
     private val activeASR = mutableMapOf<Int, SpeechRound>()
-    private data class Round(val channel: Int, val baseFrame: Long, var endFrame: Long? = null,
+    private data class Round(val channel: Int, val baseFrame: Long, val wake: String?, var endFrame: Long? = null,
                              val watchdog: LocalAsrProgressWatchdog? = null)
     // Controller worker only. An automatic recovery never rotates engines or
     // repeatedly queues new work behind a possibly hung native model owner.
@@ -142,6 +142,21 @@ internal class ConversationController(private val context: Context, private val 
         }
         if (closing && stopWriterReady) completeStop()
     }
+    // A superseded native ASR round is still an archive owner, not a
+    // live-question owner. Its failure must not cancel the newer wake.
+    // Preserve the existing incompleteness marker even when raw audio was
+    // retained; do not falsely claim that the missing transcript recovered.
+    private fun retireOldNativeAsr(round: SpeechRound, info: Round): Boolean {
+        if (state.source != ConversationSource.NATIVE || replaying ||
+            info.wake == null || info.wake == roundId || activeASR[info.channel] === round) return false
+        if (rounds[round] !== info) return false
+        rounds.remove(round)
+        nativeReinvokeTranscriptIncomplete = true
+        round.cancel()
+        if (closing && stopWriterReady && rounds.isEmpty()) completeStop()
+        return true
+    }
+
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
@@ -152,16 +167,16 @@ internal class ConversationController(private val context: Context, private val 
                 val stalled = rounds.entries.firstNotNullOfOrNull { (round, info) ->
                     val watchdog = info.watchdog ?: return@firstNotNullOfOrNull null
                     val meter = round.timing() ?: return@firstNotNullOfOrNull null
-                    watchdog.check(now, meter)?.let { info.channel to it }
+                    watchdog.check(now, meter)?.let { Triple(round, info, it) }
                 }
                 if (stalled != null) {
-                    val (channel, fault) = stalled
-                    val reason = "채널 $channel: " + when (fault) {
+                    val (round, info, fault) = stalled
+                    val reason = "채널 ${info.channel}: " + when (fault) {
                         LocalAsrProgressWatchdog.Fault.INITIALIZATION -> "기기 ASR 초기화 완료 미확인"
                         LocalAsrProgressWatchdog.Fault.PROCESSING -> "기기 ASR 입력 처리 진행 없음"
                         LocalAsrProgressWatchdog.Fault.FINALIZATION -> "기기 ASR 마지막 전사 완료 미확인"
                     }
-                    localAsrFault(reason)
+                    if (!retireOldNativeAsr(round, info)) localAsrFault(reason)
                 }
             }
             if (!disposed) worker.postDelayed(this, 2_000L)
@@ -190,6 +205,14 @@ internal class ConversationController(private val context: Context, private val 
     private var nativeBatchChange = 0L
     private var nativeBatchSize = 0
     private var nativeBatchTimer: Runnable? = null
+    // One fixed writer boundary for the existing endpoint candidate, not
+    // another turn/session owner. All fields are controller-worker owned.
+    private class NativeDrain {
+        var throughFrame: Long? = null
+        var confirmationQueued = false
+        var confirmed = false
+    }
+    private var nativeDrain: NativeDrain? = null
     private var nativePartialPending = false
     private var nativePartialAt = 0L
     private var nativeFinalHoldUntil = 0L
@@ -202,6 +225,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun resetNativeBatch() {
         nativeBatchTimer?.let(worker::removeCallbacks); nativeBatchTimer = null
         nativeBatchWake = null; nativeBatchStart = 0L; nativeBatchChange = 0L; nativeBatchSize = 0
+        nativeDrain = null
     }
     @Volatile private var agentContextGeneration = 0
     private var previous = emptyList<String>()
@@ -379,6 +403,22 @@ internal class ConversationController(private val context: Context, private val 
         val old = record!!
         val policy = if (recovering) old.channelPolicy else SpeakerChannelPolicy.policy(state.source, channels)
         record = old.copy(audioChannels = channels, channelPolicy = policy)
+        // The first authorized PCM already established the actual channel count.
+        // Start the same local ASR rounds now, before speaker setup and the
+        // channel metadata commit, so model preparation can overlap that work.
+        // The initial durable record and raw writer gates remain unchanged;
+        // process() still appends PCM only after prepareChannels returns.
+        if (!recovering && state.source == ConversationSource.NATIVE &&
+            state.mode != ConversationMode.ENROLL && !closing && !deferredProcessing &&
+            roundId != null && SpeechRounds.model(config) != null) {
+            try {
+                for (channel in 1..channels) {
+                    if (activeASR[channel] == null) startASR(channel, laneStarts[channel] ?: roundBaseMS * 16)
+                }
+            } catch (error: Exception) {
+                localAsrFault("기기 ASR 초기화 실패: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
         if (policy == SpeakerChannelPolicy.DUAL_SELF && state.mode != ConversationMode.ENROLL) repository.ensureSelf()
         val needed = if (state.mode == ConversationMode.ENROLL) listOf(enrollmentChannel) else (1..channels).filterNot(::fixedSelf)
         engines.keys.filter { it !in needed }.toList().forEach { engines.remove(it)?.close() }
@@ -481,7 +521,7 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun startASR(channel: Int, baseFrame: Long) {
         val token = generation; val epoch = asrEpoch; val wake = roundId
-        val info = Round(channel, baseFrame, watchdog = if (SpeechRounds.model(config) != null)
+        val info = Round(channel, baseFrame, wake, watchdog = if (SpeechRounds.model(config) != null)
             LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null)
         lateinit var round: SpeechRound
         // A finishing round may still contribute its final transcript. Once
@@ -492,6 +532,7 @@ internal class ConversationController(private val context: Context, private val 
             if (registered() && state.running) {
                 val base = baseFrame * 1000 / 16000
                 if (state.source == ConversationSource.NATIVE && wake != null && wake == roundId) {
+                    nativeDrain = null
                     nativePartialPending = false
                     // Streaming recognizers also finalize at a maximum length
                     // (15s zipformer/nemotron, 12s SenseVoice). A forced cut
@@ -513,6 +554,7 @@ internal class ConversationController(private val context: Context, private val 
             }
         } }, { message -> worker.post {
             if (!registered()) return@post
+            if (retireOldNativeAsr(round, info)) return@post
             rounds.remove(round)
             if (activeASR[channel] === round) activeASR.remove(channel)
             if (info.watchdog != null) localAsrFault("채널 $channel: $message")
@@ -534,6 +576,7 @@ internal class ConversationController(private val context: Context, private val 
             // current input owner can extend its interim or endpoint state.
             if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
                 if (text.isNotBlank()) {
+                    nativeDrain = null
                     nativePartialPending = true
                     nativePartialAt = android.os.SystemClock.elapsedRealtime()
                     if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
@@ -545,6 +588,7 @@ internal class ConversationController(private val context: Context, private val 
             if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
                 val changed = if (speaking) nativeSpeechChannels.add(channel) else nativeSpeechChannels.remove(channel)
                 if (changed) {
+                    nativeDrain = null
                     nativeSpeechChangedAt = android.os.SystemClock.elapsedRealtime()
                     if (nativeBatchWake == wake) nativeBatchChange = nativeSpeechChangedAt
                     drainAgent()
@@ -578,12 +622,17 @@ internal class ConversationController(private val context: Context, private val 
                 audioIncomplete = it.audioIncomplete || nativeReinvokeAudioIncomplete,
                 transcriptIncomplete = it.transcriptIncomplete || nativeReinvokeTranscriptIncomplete) }; saveRecord()
             if (liveBackfill) return@post
-            engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
-            if (state.source == ConversationSource.NATIVE) {
+            // Retire the old native execution context before flushing its
+            // archived sentences. A late main-thread request result must not
+            // requeue the prior question into the new turn.
+            if (state.source == ConversationSource.NATIVE && wakeId != roundId) {
+                agentContextGeneration++; dispatching = false
+                roundId = wakeId
                 if (wakeId != rejectedNativeWake) rejectedNativeWake = null
                 resetNativeRecognition()
                 pendingAgent.removeAll { it.roundId != wakeId }
             }
+            engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             lanes().forEach { laneStarts[it] = base }
         } }
     }
@@ -704,6 +753,52 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(segments = record!!.segments, records = repository.records, people = repository.people, activeRecord = record))
         return true
     }
+    // Controller worker only. Wait for the fixed endpoint boundary, not
+    // an empty moving queue: continuous silent PCM may always leave a chunk
+    // outstanding. Local timing includes the currently executing chunk.
+    private fun nativeInputPending(throughFrame: Long): Boolean = lanes().any { channel ->
+        if ((inputThrough[channel] ?: roundBaseMS * 16) < throughFrame) return@any true
+        val round = activeASR[channel] ?: return@any false
+        val info = rounds[round] ?: return@any false
+        val timing = round.timing() ?: return@any false
+        !timing.initialized || timing.processedSamples < (throughFrame - info.baseFrame).coerceAtLeast(0L)
+    }
+
+    private fun nativeDrainReady(wake: String): Boolean {
+        val token = generation; val contextToken = agentContextGeneration
+        val drain = nativeDrain ?: NativeDrain().also { candidate ->
+            nativeDrain = candidate
+            // Order behind PCM already accepted by the writer. Later PCM
+            // remains live but cannot move this candidate's drain target.
+            writer.post {
+                val through = samples
+                worker.post {
+                    if (token == generation && contextToken == agentContextGeneration &&
+                        roundId == wake && nativeDrain === candidate) {
+                        candidate.throughFrame = through
+                        drainAgent()
+                    }
+                }
+            }
+        }
+        val through = drain.throughFrame ?: return false
+        if (nativeInputPending(through)) return false
+        if (!drain.confirmationQueued) {
+            drain.confirmationQueued = true
+            // The ASR executor publishes callbacks before advancing its
+            // processed-sample meter. Let already-posted speech/final
+            // callbacks run before committing the candidate.
+            worker.post {
+                if (token == generation && contextToken == agentContextGeneration &&
+                    roundId == wake && nativeDrain === drain) {
+                    drain.confirmed = true
+                    drainAgent()
+                }
+            }
+        }
+        return drain.confirmed
+    }
+
     private fun drainAgent() {
         if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed || captureIncomplete) return
         if (state.source == ConversationSource.NATIVE) {
@@ -719,7 +814,10 @@ internal class ConversationController(private val context: Context, private val 
             if (nativeBatchWake != wake) {
                 resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
             }
-            if (nativeBatchSize != pendingAgent.size) { nativeBatchSize = pendingAgent.size; nativeBatchChange = now }
+            if (nativeBatchSize != pendingAgent.size) {
+                nativeDrain = null
+                nativeBatchSize = pendingAgent.size; nativeBatchChange = now
+            }
             // Never execute an earlier sentence while a subsequent interim
             // result is unresolved. Fail closed instead of dispatching a
             // truncated command if recognition stalls or exceeds the limit.
@@ -733,7 +831,17 @@ internal class ConversationController(private val context: Context, private val 
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
             }
-            val readyAt = decision.readyAt
+            // Do not commit a prefix while already-admitted PCM may still
+            // produce another final or a speech-active callback. Only check
+            // at an otherwise eligible endpoint; reuse the existing batch
+            // timer and its original 60s unresolved-turn ceiling.
+            if (decision.readyAt > now) nativeDrain = null
+            val inputPending = decision.readyAt <= now && !nativeDrainReady(wake)
+            if (inputPending && now >= nativeBatchStart + 60_000L) {
+                pauseLive("음성 질문의 마지막 입력 처리가 완료되지 않았습니다. 다시 질문해 주세요")
+                return
+            }
+            val readyAt = if (inputPending) minOf(now + 100L, nativeBatchStart + 60_000L) else decision.readyAt
             val delay = readyAt - now
             if (delay > 0L) {
                 nativeBatchTimer?.let(worker::removeCallbacks)
@@ -928,7 +1036,12 @@ internal class ConversationController(private val context: Context, private val 
         if (transcriptOnly) {
             val incomplete = transcriptInterrupted || deferredProcessing || nativeReinvokeTranscriptIncomplete || pendingSentences.isNotEmpty()
             record = record?.copy(audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = incomplete)
-        } else if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
+        } else {
+            if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
+            // A retired round may fail after the terminal writer snapshot.
+            // Its historical transcript gap must still survive the final save.
+            if (nativeReinvokeTranscriptIncomplete) record = record?.copy(transcriptIncomplete = true)
+        }
         if ((captureIncomplete || nativeReinvokeAudioIncomplete) && !transcriptOnly) record = record?.copy(audioIncomplete = true)
         val persisted = saveRecord(finalAttempt = true); val finished = record
         val finalMessage = if (!persisted) "기록 정보 저장 실패 · 기존 저장본을 확인하세요"
@@ -938,7 +1051,8 @@ internal class ConversationController(private val context: Context, private val 
         else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
-        } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
+        } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다"
+        else if (nativeReinvokeTranscriptIncomplete) "원본 오디오 저장 · 이전 질문 전사 일부 미완료" else message
         // Native questions require live wake authorization through drainAgent,
         // never the record-stop fallback (which bypasses the endpoint gate).
         if (!disposed && persisted && !rawWriteFailed && !metadataFailed && !captureIncomplete &&

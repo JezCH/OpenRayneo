@@ -42,8 +42,18 @@ def fetch(url, target, size=None, sha=None):
     if size and sha and target.is_file() and target.stat().st_size == size and digest(target) == sha:
         return
     part = target.with_name(target.name + ".part")
-    subprocess.run(["curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
-                    "--connect-timeout", "30", "--max-time", "1800", "--output", str(part), url], check=True)
+    command = ["curl", "--fail", "--location", "--silent", "--show-error", "--retry", "3",
+               "--connect-timeout", "30", "--max-time", "1800", "--output", str(part), url]
+    result = subprocess.run(command, check=False)
+    # CI has seen curl 92 (HTTP/2 stream CANCEL) after the pinned model
+    # redirect. Retry the identical URL once with HTTP/1.1, not a mirror or
+    # unverified cache. The existing size/hash checks below still govern use.
+    if result.returncode == 92:
+        print("HTTP/2 model transfer failed; retrying via HTTP/1.1", flush=True)
+        part.unlink(missing_ok=True)
+        subprocess.run([command[0], "--http1.1", *command[1:]], check=True)
+    else:
+        result.check_returncode()
     assert part.stat().st_size > 0 and (size is None or part.stat().st_size == size), f"Bad model size: {url}"
     assert sha is None or digest(part) == sha, f"Bad model digest: {url}"
     part.replace(target)
