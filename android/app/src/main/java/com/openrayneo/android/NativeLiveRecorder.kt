@@ -20,7 +20,11 @@ internal class NativeLiveRecorder(
     private val staging = File(context.noBackupFilesDir, "native-recording-staging").apply { mkdirs() }
     private val receipts = context.getSharedPreferences("native-live-recorder", Context.MODE_PRIVATE)
     private val worker = Executors.newSingleThreadExecutor()
-    private class Session(val device: String, val uuid: String, val sid: String, val mode: Int) {
+    private class Session(val device: String, val uuid: String, val sid: String, val mode: Int,
+                          peerStart: Boolean = false) {
+        // Only a glasses-originated, not-yet-submitted start can be withdrawn here.
+        // Audio admission is a different fact and may change after submission.
+        @Volatile var peerStartPending = peerStart
         lateinit var coverage: NativeRecordingCoverage
         @Volatile var accepting = false
         @Volatile var closing = false
@@ -387,7 +391,12 @@ internal class NativeLiveRecorder(
                         publish(s, "안경 요청 응답 미전송 · 녹음 상태 확인 필요")
                     } else requests.withPermission(permitted) { requests.perform({
                         requests.requestWithDispatch(0x0e, request.type, JSONObject(request.response(s.uuid)),
-                            wait = false, onDispatched = { if (request.type == 1) s.accepting = true })
+                            wait = false, onDispatched = {
+                                if (request.type == 1) {
+                                    s.peerStartPending = false
+                                    s.accepting = true
+                                }
+                            })
                         query()
                     }) { result ->
                         if (session === s && !s.closing && !closed) {
@@ -437,7 +446,13 @@ internal class NativeLiveRecorder(
                 // One explicit arm admits one new UUID. Persist receipt
                 // and writer before any code1 response or audio admission.
                 armed = null
-                prepare(Session(a.device, uuid, request.sid.orEmpty(), mode), true, a.allowed, request)
+                prepare(Session(a.device, uuid, request.sid.orEmpty(), mode, peerStart = true), true, a.allowed, request)
+            } else if (!active.closing && request.withdrawsPendingStart(active.uuid, active.peerStartPending)) {
+                // A real, explicitly matching stop may arrive while the writer is
+                // preparing or its start response is queued. Close admission;
+                // the existing teardown drains accepted work and retains receipts.
+                // Do not manufacture a stop ACK or claim remote IDLE.
+                finish(active, false, "안경 시작 중 중지 요청 · 수신 정리됨 · 실제 녹음 상태 복구 확인 필요")
             } else if (active.accepting && !active.foreign &&
                 request.owns(active.uuid, active.confirmed.occupied) &&
                 (request.type != 1 || (request.sid.orEmpty() == active.sid && request.mode == active.mode))) {

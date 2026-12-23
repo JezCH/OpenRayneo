@@ -80,6 +80,19 @@ class NativePeerRecorderControlTest {
         assertTrue(parse(4, uuid = "other")!!.owns("other", false))
     }
 
+    @Test fun onlyExplicitMatchingStopWithdrawsPendingPeerStart() {
+        assertTrue(parse(4, code = 1)!!.withdrawsPendingStart("u-1", true))
+        assertTrue(parse(4, code = 2)!!.withdrawsPendingStart("u-1", true))
+        assertFalse(parse(4, code = 1)!!.withdrawsPendingStart("u-1", false))
+        assertFalse(parse(4, code = 1, uuid = "other")!!.withdrawsPendingStart("u-1", true))
+        assertFalse(parse(4, code = 1, uuid = null)!!.withdrawsPendingStart("u-1", true))
+        assertFalse(parse(4)!!.withdrawsPendingStart("u-1", true))
+        assertFalse(parse(8, code = 1)!!.withdrawsPendingStart("u-1", true))
+        assertFalse(parse(9, code = 1)!!.withdrawsPendingStart("u-1", true))
+        assertNull(parse(4, action = 2, code = 1))
+        assertNull(parse(4, uuid = "bad id", code = 1))
+    }
+
     @Test fun responsesCarryBusinessCodeNotTransportAck() {
         val start = parse(1, mode = 2, sid = "9")!!.response("act")
         assertEquals(mapOf("action" to 2, "uuid" to "act", "type" to 1, "mode" to 2, "code" to 1, "sid" to "9"), start)

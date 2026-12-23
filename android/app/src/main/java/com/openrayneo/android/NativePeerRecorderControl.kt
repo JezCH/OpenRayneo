@@ -11,6 +11,11 @@ internal object NativePeerRecorderControl {
         fun owns(activeUuid: String, knownOccupied: Boolean): Boolean =
             uuid == activeUuid || (uuid == null && type == 4 && knownOccupied)
 
+        // Anonymous stop is only an occupied-session legacy path, not proof
+        // of a request to withdraw a new unsubmitted start.
+        fun withdrawsPendingStart(activeUuid: String, pending: Boolean): Boolean =
+            pending && type == 4 && uuid == activeUuid && code in setOf(1, 2)
+
         fun response(activeUuid: String): Map<String, Any> = buildMap {
             put("action", 2)
             if (type != 4) put("uuid", activeUuid)
