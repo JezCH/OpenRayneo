@@ -542,9 +542,15 @@ class NaverNavigationRegressionTest {
         assertFalse(recovered.weakLocation)
         assertFalse(live.locationRecoveryPending)
         live.written(recovered, true, 13110)
-        assertNull(live.next(10, 17000))
-        assertNull(live.next(11, 24000))
-        assertNotNull(live.failure)
+        val stale = checkNotNull(live.next(10, 17000))
+        assertTrue(stale.weakLocation)
+        assertEquals(-1, org.json.JSONObject(ProtocolCodec.message(
+            ProtocolCodec.StreamDecoder().append(stale.packet).single().payload).json!!).getInt("route_remain_distance_m"))
+        live.written(stale, true, 17010)
+        val prolonged = checkNotNull(live.next(11, 24000))
+        assertTrue(prolonged.weakLocation)
+        live.written(prolonged, true, 24010)
+        assertNull(live.failure)
         live.close()
         assertTrue(closed)
     }
@@ -588,7 +594,27 @@ class NaverNavigationRegressionTest {
             assertFalse(live.guidanceWriteCompleted)
             if (!recover) {
                 assertNull(live.next(4, 61100L))
-                assertEquals("GPS 위치 복구 시간 초과", live.failure)
+                assertNull(live.failure)
+                assertTrue(live.locationRecoveryPending)
+                assertFalse(live.guidanceWriteCompleted)
+                stamp = 120_000L
+                val recovered = checkNotNull(live.next(5, 120_100L))
+                assertFalse(recovered.weakLocation)
+                assertTrue(live.canWrite(recovered, 120_100L))
+                // A queued frame is not a new registration. Retain the
+                // ticket while the transport owner settles the old write.
+                assertNull(live.next(6, 125_100L))
+                assertTrue(live.transportWaiting)
+                assertFalse(live.canWrite(recovered, 125_100L))
+                live.written(recovered, false, 125_100L, notSubmitted = true)
+                assertNull(live.failure)
+                assertFalse(live.transportWaiting)
+                assertFalse(live.guidanceWriteCompleted)
+                stamp = 126_000L
+                val fresh = checkNotNull(live.next(7, 126_100L))
+                assertFalse(fresh.weakLocation)
+                live.written(fresh, true, 126_110L)
+                assertTrue(live.guidanceWriteCompleted)
                 live.close()
                 continue
             }
@@ -863,6 +889,7 @@ class NaverNavigationRegressionTest {
         session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
             .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
         val png = fixturePng(true)
+        var currentPng = png
         assertTrue(png.size in 8193..65536)
         var observedAt = 1000L
         var arrival = false
@@ -872,7 +899,7 @@ class NaverNavigationRegressionTest {
             override val token = "fixture-route"
             override fun observation() = NativeLiveNavigation.Observation(
                 NativePhoneGuidance.Snapshot(observedAt, if (arrival) 4 else 1, 0, 0, 0, -1,
-                    100, 300, -1, "", "", "fixture", false, arrival), png, null)
+                    100, 300, -1, "", "", "fixture", false, arrival), currentPng, null)
             override fun close() {}
         }
         val live = NativeLiveNavigation(session, route)
@@ -960,11 +987,79 @@ class NaverNavigationRegressionTest {
             assertEquals(1L, newHeader.getLong("frame_seq"))
             assertEquals(0, newHeader.getInt("fragment_index"))
             assertNull(live.failure)
-            // A real/ambiguous write failure is still terminal.
-            live.written(newView, false, 11040)
+            // A correlated peer rejection is a map-only fault, unlike
+            // an ambiguous socket failure. Finish the current frame, reject
+            // it, and keep measured guidance flowing without replay.
+            live.written(newView, true, 11040)
+            var sequence = 14
+            var tick = 11050L
+            var lastHeaderForView = newHeader
+            while (session.rasterState == NativeRasterTransfer.State.SENDING) {
+                val fragment = checkNotNull(live.next(sequence++, tick))
+                assertEquals(0x35, message(fragment).type)
+                lastHeaderForView = org.json.JSONObject(message(fragment).json!!)
+                live.written(fragment, true, tick++)
+            }
+            assertEquals(NativeRasterTransfer.State.AWAITING_COMMIT, session.rasterState)
+            val rejected = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 2).put("frame_seq", lastHeaderForView.getLong("frame_seq"))
+                .put("crc32", lastHeaderForView.getLong("crc32")).put("code", 44)
+            session.receive(ProtocolCodec.Message(0x37, rejected.toString(), null, 1, 0, 1))
+            assertEquals(NativeRasterTransfer.State.FAILED, session.rasterState)
+            observedAt = 11100L
+            val guidanceAfterRejection = checkNotNull(live.next(sequence++, 11110L))
+            assertEquals(0x34, message(guidanceAfterRejection).type)
+            live.written(guidanceAfterRejection, true, 11120L)
+            assertNull(live.failure)
+            assertNull(live.next(sequence++, 11130L))
+            // Invalid local PNG bytes must not abort the journey either.
+            currentPng = byteArrayOf(1, 2, 3)
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 3).toString(), null, 1, 0, 2))
+            assertNull(live.next(sequence++, 11140L))
+            assertTrue(live.mapRecoveryPending)
+            assertNull(live.failure)
+            observedAt = 11200L
+            val afterInvalid = checkNotNull(live.next(sequence++, 11210L))
+            assertEquals(0x34, message(afterInvalid).type)
+            live.written(afterInvalid, true, 11220L)
+            currentPng = png
+            session.receive(ProtocolCodec.Message(0x39, request.put("view_generation", 4).toString(), null, 1, 0, 2))
+            val freshView = checkNotNull(live.next(sequence, 11230L))
+            assertEquals(0x35, message(freshView).type)
+            assertEquals(4L, org.json.JSONObject(message(freshView).json!!).getLong("view_generation"))
+            // A real/ambiguous socket failure remains terminal for this
+            // device session. The connection owner handles route recovery.
+            live.written(freshView, false, 11240L)
             assertNotNull(live.failure)
         }
         live.close()
+    }
+
+    @Test fun gpsRecoveryRearmsOnlyOnActualEligibilityOrMeasurement() {
+        val gps = RouteLocationPolicy.Recovery()
+        val fused = RouteLocationPolicy.Recovery()
+        assertFalse(gps.claim(1_000L, true, true, 1_000L))
+        assertFalse(fused.claim(1_000L, true, true, 1_000L))
+        assertTrue(gps.claim(16_000L, true, true, 1_000L))
+        assertFalse(gps.claim(30_999L, true, true, 16_000L))
+        assertTrue(gps.claim(31_000L, true, true, 16_000L))
+        assertTrue(gps.claim(61_000L, true, true, 31_000L))
+        assertFalse(gps.claim(200_000L, true, true, 61_000L))
+        assertEquals(3, gps.attempts)
+        assertEquals(0, fused.attempts)
+        // Actual restriction, then permission/provider/power restoration:
+        // re-register even with a recent callback and an old success flag.
+        assertFalse(gps.claim(201_000L, false, true, 200_999L))
+        assertTrue(gps.claim(202_000L, true, true, 201_999L))
+        assertEquals(1, gps.attempts)
+        assertFalse(gps.claim(203_000L, true, false, 202_000L))
+        assertTrue(gps.claim(217_000L, true, false, 202_000L))
+        gps.validMeasurement()
+        assertEquals(0, gps.attempts)
+        assertFalse(gps.claim(218_000L, true, true, 218_000L))
+        // Independent provider failure does not share GPS's retry budget.
+        assertTrue(fused.claim(218_000L, true, false, 217_999L))
+        assertEquals(1, fused.attempts)
     }
 
     @Test fun exactTurnOnlyNeverGuessFromEtaOrConflict() {
