@@ -11,6 +11,27 @@ import android.os.*
 import org.json.JSONObject
 import java.time.LocalTime
 
+/** Pure composition of the existing host snapshot, not a second registry.
+ * RayNeo AI 1.1.5 (609) libapp SHA256 85b601516dc8d138cec092d95a5c86e7df5a2f60b6d2541fc0edda57c970b99a:
+ * caption/conversation late-final initializer 0x1f1216c -> 1.0.0.1;
+ * recorder provider 0x27eb8e4 -> 1.0.0.0. See #786 for field/pool evidence.
+ * The host can offer a configured implementation before the peer readback,
+ * mic, ASR, GPS, model poll or recording arm is ready. All START/consent,
+ * firmware-specific presentation, ownership and resource gates stay intact.
+ * WorkPal and Muse are deliberately absent: version discovery is not implementation. */
+internal fun buildHostCapabilitySnapshot(
+    navigationSupported: Boolean,
+    segmentedCaptionEnabled: Boolean,
+    conversationConfigured: Boolean,
+    recorderSupported: Boolean
+): Map<String, String> = buildMap {
+    if (navigationSupported)
+        put(NativeNavigationStartup.HOST_CAPABILITY_NAME, NativeNavigationStartup.HOST_CAPABILITY_VERSION)
+    if (segmentedCaptionEnabled) put("app.aisubtitle.segment", "1.0.0.1")
+    if (conversationConfigured) put("app.conversationassist.main", "1.0.0.1")
+    if (recorderSupported) put("app.recorder.isolation", "1.0.0.0")
+}
+
 internal class BridgeService : Service() {
     inner class LocalBinder : Binder() { val service get() = this@BridgeService }
     private val binder = LocalBinder()
@@ -2446,9 +2467,11 @@ internal class BridgeService : Service() {
     /** Single live registration source for authenticated BLE and SPP.
      * Only verified feature/version contracts; transient readiness is separate. */
     private fun hostCapabilitySnapshot(): Map<String, String> =
-        if (hasLiveNativeHostSource()) mapOf(
-            NativeNavigationStartup.HOST_CAPABILITY_NAME to NativeNavigationStartup.HOST_CAPABILITY_VERSION)
-        else emptyMap()
+        buildHostCapabilitySnapshot(
+            navigationSupported = hasLiveNativeHostSource(),
+            segmentedCaptionEnabled = settings.read().optBoolean("nativeSeparateChannels", false),
+            conversationConfigured = ::agentServer.isInitialized && aiConfigured(),
+            recorderSupported = ::nativeLiveRecorder.isInitialized)
 
     private fun syncHostCapabilities() {
         if (destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL ||

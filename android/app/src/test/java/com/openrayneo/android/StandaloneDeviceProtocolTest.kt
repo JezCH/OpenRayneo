@@ -5,6 +5,31 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun stock609HostSnapshotUsesVerifiedVersionsAndOnlyImplementedFeatures() {
+        val expected = linkedMapOf(
+            "app.navigation.main" to "1.0.0.0",
+            "app.aisubtitle.segment" to "1.0.0.1",
+            "app.conversationassist.main" to "1.0.0.1",
+            "app.recorder.isolation" to "1.0.0.0")
+        val all = buildHostCapabilitySnapshot(true, true, true, true)
+        assertEquals(expected, all)
+        assertEquals(emptyMap<String, String>(), buildHostCapabilitySnapshot(false, false, false, false))
+        assertEquals(mapOf("app.recorder.isolation" to "1.0.0.0"),
+            buildHostCapabilitySnapshot(false, false, false, true))
+        assertEquals(expected - "app.aisubtitle.segment" - "app.conversationassist.main",
+            buildHostCapabilitySnapshot(true, false, false, true))
+        assertFalse(all.containsKey("app.workpal.main"))
+        assertFalse(all.containsKey("app.muse.main"))
+        for (reply in listOf(true, false)) {
+            val bytes = ProtocolCodec.hostCapabilities(1, reply, all)
+            val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
+            assertEquals(expected, checkNotNull(ProtocolCodec.decodeCapabilities(decoded)).capabilities)
+            // Existing BLE single-chunk fallback must account for the entire frame.
+            assertTrue(bytes.size > 160 - 3)
+            assertTrue(bytes.size <= 512 - 3)
+        }
+    }
+
     @Test fun singingCanJoinTwoExactCurrentCueFinalsWithoutSearchingOtherSongs() {
         val timeline = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐")
         val start = timeline.singingCues[0].byteOffset
