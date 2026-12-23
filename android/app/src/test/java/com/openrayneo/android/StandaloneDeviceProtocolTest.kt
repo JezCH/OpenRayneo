@@ -5,6 +5,32 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class StandaloneDeviceProtocolTest {
+    @Test fun stock609HostSnapshotUsesVerifiedVersionsAndOnlyImplementedFeatures() {
+        val expected = linkedMapOf(
+            "app.navigation.main" to "1.0.0.0",
+            "app.aisubtitle.segment" to "1.0.0.1",
+            "app.conversationassist.main" to "1.0.0.1",
+            "app.recorder.isolation" to "1.0.0.0")
+        val all = buildHostCapabilitySnapshot(true, true, true, true)
+        assertEquals(expected, all)
+        assertEquals(emptyMap<String, String>(), buildHostCapabilitySnapshot(false, false, false, false))
+        assertEquals(mapOf("app.recorder.isolation" to "1.0.0.0"),
+            buildHostCapabilitySnapshot(false, false, false, true))
+        assertEquals(expected - "app.aisubtitle.segment" - "app.conversationassist.main",
+            buildHostCapabilitySnapshot(true, false, false, true))
+        assertFalse(all.containsKey("app.workpal.main"))
+        assertFalse(all.containsKey("app.muse.main"))
+        for (reply in listOf(true, false)) {
+            val bytes = ProtocolCodec.hostCapabilities(1, reply, all)
+            val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
+            assertEquals(expected, checkNotNull(ProtocolCodec.decodeCapabilities(decoded)).capabilities)
+            // Existing BLE single-chunk fallback must account for the entire frame.
+            assertEquals(if (reply) 198 else 187, bytes.size)
+            assertTrue(bytes.size > 160 - 3)
+            assertTrue(bytes.size <= 512 - 3)
+        }
+    }
+
     @Test fun singingCanJoinTwoExactCurrentCueFinalsWithoutSearchingOtherSongs() {
         val timeline = TimedLyrics.parse("[00:01] 푸른 하늘 위로 날아가\n[00:02] 새로운 아침을 기다려\n[00:03] 멀리 있는 별을 바라봐")
         val start = timeline.singingCues[0].byteOffset
@@ -1092,6 +1118,36 @@ class StandaloneDeviceProtocolTest {
         assertEquals(0x09, f.protocol)
         assertArrayEquals(byteArrayOf(8, 1, 16, 1, 26, 0, 34, 0), f.payload)
     }
+    @Test fun reciprocalCapabilityCodecRoundTripsCompleteVersionedSnapshots() {
+        // Fixture names, not production advertisements.
+        val entries = mapOf("test.feature.one" to "1.2.3.4", "test.feature.two" to "2.0.0.0")
+        for (reply in listOf(true, false)) {
+            val frame = ProtocolCodec.StreamDecoder().append(ProtocolCodec.hostCapabilities(1, reply, entries)).single()
+            val parsed = checkNotNull(ProtocolCodec.decodeCapabilities(frame))
+            assertEquals(if (reply) 2 else 3, parsed.type)
+            assertEquals(if (reply) "OK" else null, parsed.result)
+            assertEquals(entries, parsed.capabilities)
+        }
+        fun parse(json: String) = ProtocolCodec.decodeCapabilities(
+            ProtocolCodec.Frame(6, 1, json.toByteArray(Charsets.UTF_8)))
+        assertEquals(1, parse("""{"type":1}""")?.type)
+        assertEquals(emptyMap<String, String>(), parse("""{"type":2,"ret":"OK","capabilities":[]}""")?.capabilities)
+        assertEquals("TEMP_UNAVAILABLE", parse("""{"type":2,"ret":"TEMP_UNAVAILABLE","capabilities":[]}""")?.result)
+        for (invalid in listOf(
+            """{"type":1,"extra":1}""",
+            """{"type":"1"}""",
+            """{"type":3,"capabilities":[["test.feature.one","1.0.0.0"]]}""",
+            """{"type":3,"capabilities":[{"test.feature.one":"1.0"}]}""",
+            """{"type":3,"capabilities":[{"test.feature.one":1}]}""",
+            """{"type":3,"capabilities":[{"test.feature.one":"1.0.0.0"},{"test.feature.one":"2.0.0.0"}]}""",
+            """{"type":3,"capabilities":[{"test.feature.one":"1.0.0.0","test.feature.two":"1.0.0.0"}]}""",
+            """{"type":2,"ret":"TEMP_UNAVAILABLE","capabilities":[{"test.feature.one":"1.0.0.0"}]}""",
+            """{"type":2,"ret":"UNKNOWN","capabilities":[]}""",
+            """{"type":3,"capabilities":[]} trailing"""
+        )) assertNull(invalid, parse(invalid))
+        assertNull(ProtocolCodec.decodeCapabilities(ProtocolCodec.Frame(6, 1, ByteArray(8193))))
+    }
+
     @Test fun capabilityAndRecordingVisibilityUseSeparateWireContracts() {
         val capability = ProtocolCodec.StreamDecoder().append(ProtocolCodec.emptyCapabilityReply(0x6900)).single()
         assertEquals(6, capability.protocol)

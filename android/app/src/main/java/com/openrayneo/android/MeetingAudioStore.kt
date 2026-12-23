@@ -82,6 +82,37 @@ internal class MeetingAudioStore(context: Context) {
             clearWriter()
         }
     }
+    /** Read-only integrity check before an offline import commits its record.
+     * Verify the authenticated blocks, exact frame count and terminal EOF.
+     * No recovery/truncation or new key creation is allowed here. */
+    fun verifyCompleted(id: String, expectedFrames: Long, expectedChannels: Int, running: () -> Boolean) {
+        check(id != recordingId)
+        require(expectedFrames > 0 && expectedChannels in 1..2)
+        DataInputStream(file(id).inputStream().buffered()).use { input ->
+            check(header(input) == expectedChannels) { "저장 음원 채널 불일치" }
+            val frameBytes = 2 * expectedChannels
+            var remaining = expectedFrames
+            while (true) {
+                check(running()) { "음원 검증 중지" }
+                val length = input.readInt()
+                if (length == 0) {
+                    check(remaining == 0L && input.read() == -1) { "저장 음원 길이 또는 종료 표식 불일치" }
+                    break
+                }
+                check(length in 28..128000) { "저장 음원 블록 길이 오류" }
+                val encrypted = ByteArray(length)
+                input.readFully(encrypted)
+                val decoded = decrypt(encrypted)
+                try {
+                    check(decoded.isNotEmpty() && decoded.size % frameBytes == 0) { "저장 음원 프레임 형식 오류" }
+                    val frames = decoded.size / frameBytes
+                    check(frames.toLong() <= remaining) { "저장 음원 길이 초과" }
+                    remaining -= frames
+                } finally { decoded.fill(0) }
+            }
+        }
+    }
+
     /** A failed write may have persisted only a prefix. Never retry that
      * block or append a normal terminator. Leave the file for recovery. */
     fun abandonWrite() {
@@ -164,11 +195,16 @@ internal class MeetingAudioStore(context: Context) {
                 val boundary = input.filePointer
                 if (input.length() - boundary < 4) return null
                 val length = input.readInt()
-                if (length == 0) { finished = true; input.seek(boundary); return null }
-                if (input.length() - input.filePointer < length) { input.seek(boundary); return null }
+                if (length == 0) {
+                    check(skip == 0L && input.filePointer == input.length()) { "녹음 시작 위치 또는 종료 표식 불일치" }
+                    finished = true; input.seek(boundary); return null
+                }
                 require(length in 28..128000)
+                if (input.length() - input.filePointer < length) { input.seek(boundary); return null }
                 val bytes = ByteArray(length); input.readFully(bytes)
-                current = decrypt(bytes); offset = minOf(skip, current.size.toLong()).toInt(); skip -= offset
+                current = decrypt(bytes)
+                check(current.isNotEmpty() && current.size % (2 * channelCount) == 0) { "녹음 프레임 형식 오류" }
+                offset = minOf(skip, current.size.toLong()).toInt(); skip -= offset
             }
             val count = minOf(maxFrames * 2 * channelCount, current.size - offset)
             val block = ConversationPCM.decode(current.copyOfRange(offset, offset + count), channelCount)

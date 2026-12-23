@@ -131,17 +131,33 @@ internal class OfflineNativeRoute(
         internal set
     val requestedEnd get() = course.requestedEnd
 
-    /** Only a calculated provider route with its original settings contract can
-     * be retained after link loss. No GPS listener, rendered pixels, old route
-     * token or socket write is retained. Recovered routes get no new ticket. */
+    /** Accepted provider course and original settings contract. HUD handoffs
+     * may retain the live tracker separately; a replacement never replays an
+     * old SID or extends the original recovery deadline. */
     internal class RecoveryPlan(val course: OfflineWalkingRoute.Route, val wire: Wire,
         val destination: String, val displayDestination: String, val rerouteBudget: Int,
-        val settingsCurrent: () -> Boolean)
+        val settingsCurrent: () -> Boolean) {
+        fun afterReroute(replacement: OfflineWalkingRoute.Route,
+                         replacementSettingsCurrent: () -> Boolean): RecoveryPlan {
+            require(rerouteBudget > 0 && course.requestedEnd != null &&
+                replacement.provider == course.provider &&
+                replacement.requestedEnd == course.requestedEnd &&
+                settingsCurrent() && replacementSettingsCurrent())
+            // The original destination, provider consent and one-shot budget
+            // belong to the journey, not the new HUD SID.
+            return RecoveryPlan(replacement, wire, destination, displayDestination, 0) {
+                settingsCurrent() && replacementSettingsCurrent()
+            }
+        }
+
+        fun boundedDeadline(previous: Long): Long =
+            minOf(previous, course.expiresAtElapsedMs ?: Long.MAX_VALUE)
+    }
     fun recoveryPlan(now: Long): RecoveryPlan? {
         val destination = requestedDestination ?: return null
         val settings = recoverySettingsCurrent ?: return null
         if (!requiresProviderSelection || closed || terminal || failureReason != null ||
-            current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
+            arrivalConfirmed || current?.guidance?.arrival == true || !course.usableAt(now) || !settings()) return null
         return RecoveryPlan(course, wire, destination, parameters.destination, remainingAutomaticReroutes, settings)
     }
     // Expiry, rendering and other source failures are not measured deviation.
@@ -149,6 +165,9 @@ internal class OfflineNativeRoute(
         private set
     private val terminalTracker = OfflineRouteProgress.TerminalTracker()
     var recoveryArrivalPending = false
+        private set
+    // Terminal evidence must survive freshness expiry while no HUD is attached.
+    var arrivalConfirmed = false
         private set
     override var failureReason: String? = null
         private set
@@ -264,6 +283,7 @@ internal class OfflineNativeRoute(
                     recoveryArrivalPending = decision == null && assessment.arrivalCandidate
                     current = when (decision) {
                         OfflineRouteProgress.Terminal.ARRIVED -> {
+                            arrivalConfirmed = true
                             diagnostic("arrival-confirmed")
                             // Continue sampling until the session actually sends
                             // the terminal frame and closes. Never freeze a

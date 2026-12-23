@@ -34,10 +34,11 @@ internal class ConnectionSupervisor(
     private val discovered: (RayneoConnection.Device) -> Unit,
     private val received: (ProtocolCodec.Frame, String) -> Unit,
     private val report: (String) -> Unit,
-    private val nativeHostSupport: () -> Boolean = { false },
-    private val bleHostCapabilityWritten: () -> Unit = {},
+    private val hostCapabilities: (Int) -> Map<String, String> = { emptyMap() },
+    private val bleHostCapabilityWritten: (Int, Map<String, String>) -> Unit = { _, _ -> },
     private val linkEvidenceEvent: (String, String) -> Unit = { _, _ -> },
     private val resumeInitialRestore: () -> Unit = {},
+    private val nativeCapabilityReplyAllowed: () -> Boolean = { true },
 ) : RayneoConnection.Listener {
     val transport = RayneoConnection(context, this)
     var state = LinkState(); private set
@@ -543,7 +544,9 @@ internal class ConnectionSupervisor(
     }
     override fun onFrame(frame: ProtocolCodec.Frame, source: String) = received(frame, source)
     override fun onLog(text: String) = report(text)
-    override fun navigationHostSupported(): Boolean = nativeHostSupport()
-    override fun onBleHostCapabilityWritten() = bleHostCapabilityWritten()
+    override fun hostCapabilities(generation: Int): Map<String, String> = hostCapabilities.invoke(generation)
+    override fun capabilityReplyAllowed(): Boolean = !closed && nativeCapabilityReplyAllowed()
+    override fun onBleHostCapabilityWritten(generation: Int, capabilities: Map<String, String>) =
+        bleHostCapabilityWritten(generation, capabilities)
     override fun onLinkEvidence(category: String, detail: String) = linkEvidenceEvent(category, detail)
 }

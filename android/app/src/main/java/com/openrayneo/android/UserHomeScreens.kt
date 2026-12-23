@@ -238,16 +238,17 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val availableWidth = maxWidth
                     val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    // A tool can outlive its originating question. Use the existing live
-                    // work projection before connection readiness, even with an idle composer.
-                    val ai = if (idleCommand) s.aiLiveStatuses.firstOrNull() ?: selectedAiStatus(model) else null
+                    // Work can outlive its question or run alongside another device activity.
+                    // Read the existing live projection; a retained receipt is never live execution.
+                    val liveAi = s.aiLiveStatuses.firstOrNull()
+                    val ai = if (idleCommand) liveAi ?: selectedAiStatus(model) else liveAi
+                    val recentResult = if (idleCommand && liveAi == null) {
+                        s.agentReceipts.firstOrNull { it.kind == AiWorkQueuePolicy.Kind.HISTORY }
+                    } else null
                     val blocked = !s.available || s.aiApprovalCount > 0 ||
                         (!idleCommand && (c.stopping || c.reprocessing))
-                    val requesting = !blocked && if (idleCommand) {
-                        s.aiActiveToolCount > 0
-                    } else {
-                        s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning
-                    }
+                    val requesting = !blocked && (s.aiActiveToolCount > 0 ||
+                        s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning)
                     val playing = !idleCommand && !blocked && s.speechPlaying && s.speechEngineStarted
                     val source = model.takeIf { !idleCommand && !blocked && s.audioLevels.active && coreVisible }
                     val tone = when {
@@ -279,15 +280,24 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                             audioModel = source, audioSession = if (source == null) 0L else s.audioLevels.startedAt)
                     }
                     val commandHeading: @Composable () -> Unit = {
-                        if (ai != null) {
+                        if (idleCommand) {
                             Text("질문하기", style = MaterialTheme.typography.titleLarge,
                                 modifier = Modifier.semantics { heading() })
-                            OpticalStateLine("AI · " + ai.label, tone)
+                            if (ai != null) OpticalStateLine("AI · " + ai.label, tone)
+                            // Reuse the receipt's qualified status, not a fabricated success.
+                            // History is visibly separate from the live state and never animates the core.
+                            recentResult?.let { receipt ->
+                                Text("최근 업무 · " + receipt.origin + " · " + receipt.status,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
                         } else {
                             Text("현재 활동", style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(activity, style = MaterialTheme.typography.headlineSmall,
                                 modifier = Modifier.semantics { heading() })
+                            if (ai != null && ai.label != activity)
+                                OpticalStateLine("AI · " + ai.label, tone)
                         }
                     }
                     if (centered) {

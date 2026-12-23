@@ -32,8 +32,10 @@ internal class RayneoConnection(private val context: Context, private val listen
         fun onLog(text: String)
         fun onFrame(frame: ProtocolCodec.Frame, source: String) {}
         // The owner supplies the same truthful feature registry as SPP.
-        fun navigationHostSupported(): Boolean = false
-        fun onBleHostCapabilityWritten() {}
+        fun hostCapabilities(generation: Int): Map<String, String> = emptyMap()
+        // A valid empty registry is different from a connection that is closing.
+        fun capabilityReplyAllowed(): Boolean = true
+        fun onBleHostCapabilityWritten(generation: Int, capabilities: Map<String, String>) {}
         fun onLinkEvidence(category: String, detail: String) {}
     }
 
@@ -93,6 +95,7 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleWriteTimeout: Runnable? = null
     private val busyDelays = longArrayOf(80, 160, 320, 640)
     @Volatile private var generation = 0
+    val connectionGeneration: Int get() = generation
     val authenticatedBleGeneration: Int? get() = generation.takeIf { authenticationHandled && gatt != null && !bleOnly }
     private var bondReceiver: BroadcastReceiver? = null
     private var connectionStage = "연결 대기 중"
@@ -516,8 +519,11 @@ internal class RayneoConnection(private val context: Context, private val listen
                         if (frame.protocol == 0x10) processPairing(frame)
                         else if (frame.protocol == 0x06 && !bleOnly &&
                             ProtocolCodec.isCapabilityRequest(frame)) {
+                            val replaced = pendingCapability != null
                             pendingCapability = frame
                             pendingCapabilityAt = android.os.SystemClock.elapsedRealtime()
+                            // This ingress is consumed here, not by BridgeService's wire trace.
+                            evidence("link-peer", "event=capability-query source=BLE type=1 replaced=$replaced")
                             earlyCapabilityStatus = if (authenticationHandled) "BLE 요청 수신" else "요청 수신 · 인증 확인 대기"
                             log("BLE 기능 협상 요청 수신")
                             if (authenticationHandled) replyBleCapability()
@@ -541,17 +547,39 @@ internal class RayneoConnection(private val context: Context, private val listen
      * drain and retain the existing SPP fallback when BLE cannot enqueue.
      * The owner determines support independently of transport readiness;
      * never advertise a feature merely because BLE authentication succeeded. */
+    /** Called by the owner once its FULL state is published, before it
+     * enqueues optional SPP startup traffic. A queued request is consumed
+     * only by the existing BLE reply/fallback path. */
+    fun drainInitialCapabilityRequest() {
+        if (ready && !bleOnly && pendingCapability != null) guarded { replyBleCapability() }
+    }
+
     private fun replyBleCapability() {
         if (!authenticationHandled || bleOnly || gatt == null || pendingCapability == null) return
-        if (android.os.SystemClock.elapsedRealtime() - pendingCapabilityAt >= 5_000L) {
+        if (!listener.capabilityReplyAllowed()) {
             pendingCapability = null
+            earlyCapabilityStatus = "BLE 기능 응답 취소 · 연결 종료 중"
+            evidence("link-peer", "event=capability-reply-cancelled source=BLE reason=link-admission")
+            return
+        }
+        val requestAge = android.os.SystemClock.elapsedRealtime() - pendingCapabilityAt
+        if (requestAge >= 5_000L) {
+            pendingCapability = null
+            evidence("link-peer", "event=capability-query-expired source=BLE ageMs=$requestAge")
             earlyCapabilityStatus = "BLE 요청 5초 경과 · 새 요청 대기"
             log("BLE 기능 협상: $earlyCapabilityStatus")
             return
         }
-        val supported = runCatching { listener.navigationHostSupported() }.getOrDefault(false)
-        val bytes = ProtocolCodec.navigationHostCapabilities(earlyCapabilitySequence and 65535,
-            reply = true, supported = supported)
+        val session = generation
+        // A failed snapshot computation is not a successful empty reply.
+        val capabilities = runCatching { listener.hostCapabilities(session).toMap() }.getOrElse {
+            earlyCapabilityStatus = "BLE 지원 목록 준비 실패 · 새 요청 대기"
+            pendingCapability = null
+            log("BLE 기능 협상: $earlyCapabilityStatus")
+            return
+        }
+        val bytes = ProtocolCodec.hostCapabilities(earlyCapabilitySequence and 65535,
+            reply = true, capabilities = capabilities)
         if (bleWrites.size >= 32 || bytes.size > blePayloadSize) {
             earlyCapabilityStatus = if (bleWrites.size >= 32) "BLE 혼잡 · 대기열 배출 대기" else "BLE 크기 제한"
             // Preserve the prior known SPP path, only if the socket is already
@@ -560,25 +588,34 @@ internal class RayneoConnection(private val context: Context, private val listen
                 val request = pendingCapability ?: return
                 pendingCapability = null
                 earlyCapabilityStatus = "BLE 전송 불가 · SPP 경유 응답"
+                evidence("link-peer", "event=capability-fallback source=BLE target=SPP ageMs=$requestAge bytes=${bytes.size} mtuPayload=$blePayloadSize")
                 listener.onFrame(request, "BLE")
             }
             return
         }
         earlyCapabilitySequence++
-        val session = generation
         pendingCapability = null
         earlyCapabilityStatus = "BLE 응답 전송 중"
+        val requestReceivedAt = pendingCapabilityAt
+        evidence("link-peer", "event=capability-reply-queued source=BLE count=${capabilities.size} ageMs=$requestAge bytes=${bytes.size}")
         runCatching {
             val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
             listener.onLog("BLE 기능 송신 규격: " + DiagnosticCapabilityShape.describe(decoded.payload))
         }
-        enqueueBleFrame(bytes, "BLE 기능 협상 응답 전송") { result ->
+        // A capability reply is one complete GATT chunk (checked above). Reuse
+        // the existing cancellable BLE queue, including its busy-backoff retry.
+        enqueueBleFrame(bytes, "BLE 기능 협상 응답 전송", beforeWrite = {
+            session == generation && authenticationHandled && !bleOnly && listener.capabilityReplyAllowed() &&
+                android.os.SystemClock.elapsedRealtime() - requestReceivedAt < 5_000L
+        }) { result ->
             if (session == generation) {
                 earlyCapabilityStatus = if (result.isSuccess) {
-                    if (supported) "BLE 순정 내비 지원 응답 전송 · 기기 적용 미확인"
+                    if (capabilities.isNotEmpty()) "BLE 지원 목록 응답 전송 · 기기 적용 미확인"
                     else "BLE 빈 지원 응답 전송 · 기기 적용 미확인"
                 } else "BLE 응답 전송 실패"
-                if (result.isSuccess) listener.onBleHostCapabilityWritten()
+                val elapsed = android.os.SystemClock.elapsedRealtime() - requestReceivedAt
+                evidence("link-peer", "event=capability-reply-result source=BLE count=${capabilities.size} success=${result.isSuccess} ageMs=$elapsed")
+                if (result.isSuccess) listener.onBleHostCapabilityWritten(session, capabilities)
                 log("BLE 기능 협상: $earlyCapabilityStatus")
             }
         }
@@ -678,17 +715,25 @@ internal class RayneoConnection(private val context: Context, private val listen
         if (bleWriting || bleRetry != null) return
         // Check at each submission, including after GATT busy backoff.
         // Discard only an unsent complete control frame; keep pairing/ACK traffic.
+        var discarded = false
         while (bleWrites.isNotEmpty()) {
             val next = bleWrites.first()
             val guard = next.beforeWrite
             if (guard == null || runCatching { guard() }.getOrDefault(false)) break
             bleWrites.removeFirst()
+            discarded = true
             bleBusyRetries = 0
             next.callback?.let { cb ->
                 main.post { cb(Result.failure(IllegalStateException("BLE 제어 요청이 만료되거나 취소되어 전송하지 않음"))) }
             }
         }
-        if (bleWrites.isEmpty()) return
+        if (bleWrites.isEmpty()) {
+            // There will be no write-completion callback after dropping the
+            // last unsent chunk. Give a newer pending query the same drain
+            // opportunity it would receive after a successful write.
+            if (discarded) replyBleCapability()
+            return
+        }
         val connection = checkNotNull(gatt)
         val session = generation
         val result = connection.writeCharacteristic(checkNotNull(send), bleWrites.first().bytes,
@@ -899,8 +944,9 @@ internal class RayneoConnection(private val context: Context, private val listen
                     sppRecovery.connected()
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
+                    // The owner drains any held capability query after FULL
+                    // is actually installed, before its startup writes.
                     state("연결됨: BLE 인증과 RFCOMM 모두 정상", ready = true)
-                    if (session == generation && socket === pending && ready) guarded { replyBleCapability() }
                 }
             } catch (error: Exception) {
                 main.post {

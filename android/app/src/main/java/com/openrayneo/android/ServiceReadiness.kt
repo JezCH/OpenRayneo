@@ -118,8 +118,80 @@ internal data class ServiceReadiness(
  * bookkeeping in the service; synchronized so a fact reported from a worker-posted callback can
  * never interleave with a link reset.
  */
+internal data class PeerCapabilityObservation(val result: String?, val capabilities: Map<String, String>,
+                                              val source: String)
+
+/** Null = not sent / not observed. Empty map = a real empty list.
+ * A successful local write is never evidence of peer application. */
+internal data class LinkCapabilityEvidence(
+    val generation: Int? = null,
+    val bleHostCapabilities: Map<String, String>? = null,
+    val sppHostCapabilities: Map<String, String>? = null,
+    val peerReply: PeerCapabilityObservation? = null,
+    val peerChange: PeerCapabilityObservation? = null,
+    val latestPeer: PeerCapabilityObservation? = null,
+    val firstPreFullReply: PeerCapabilityObservation? = null,
+    val firstPreFullChange: PeerCapabilityObservation? = null,
+) {
+    val peerCapabilities: Map<String, String>?
+        get() = latestPeer?.takeIf { it.result == null || it.result == "OK" }?.capabilities
+
+    fun summary(): String {
+        fun support(value: Map<String, String>?) = when {
+            value == null -> "미전송"
+            value.isEmpty() -> "빈 목록 전송"
+            else -> "${value.size}개 지원 전송"
+        }
+        fun peer(value: PeerCapabilityObservation?) =
+            value?.let { "${it.source} ${it.result ?: "UPDATE"} ${it.capabilities.size}개" } ?: "미수신"
+        return "세대=${generation ?: "-"} · BLE=${support(bleHostCapabilities)} · SPP=${support(sppHostCapabilities)}" +
+            " · FULL 전 첫 회신=${peer(firstPreFullReply)} · FULL 전 첫 통지=${peer(firstPreFullChange)}" +
+            " · 기기 최신 회신=${peer(peerReply)} · 최신 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
+    }
+}
+
 internal class InitializationLedger {
     private val outcomes = LinkedHashMap<InitializationFact, FactOutcome>()
+    private var capability = LinkCapabilityEvidence()
+
+    @Synchronized fun capabilityEvidence(): LinkCapabilityEvidence = capability
+
+    /** Only authenticated current ingress/dispatch, never delayed completion. */
+    @Synchronized fun beginCapabilityGeneration(generation: Int): Boolean {
+        val previous = capability.generation
+        if (previous != null && generation < previous) return false
+        if (previous != generation) capability = LinkCapabilityEvidence(generation = generation)
+        return true
+    }
+
+    @Synchronized fun hostCapabilityWritten(generation: Int, ble: Boolean,
+                                            capabilities: Map<String, String>): Boolean {
+        if (capability.generation != generation) return false
+        val snapshot = capabilities.toMap()
+        capability = if (ble) capability.copy(bleHostCapabilities = snapshot)
+            else capability.copy(sppHostCapabilities = snapshot)
+        return true
+    }
+
+    /** Type 3 is not a type 2 query receipt. */
+    @Synchronized fun observePeerCapability(generation: Int, kind: Int,
+                                            observation: PeerCapabilityObservation, preFull: Boolean = false): Boolean {
+        if (capability.generation != generation) return false
+        val snapshot = observation.copy(capabilities = observation.capabilities.toMap())
+        return when (kind) {
+            2 -> {
+                capability = capability.copy(peerReply = snapshot, latestPeer = snapshot,
+                    firstPreFullReply = capability.firstPreFullReply ?: snapshot.takeIf { preFull && it.source == "BLE" })
+                true
+            }
+            3 -> {
+                capability = capability.copy(peerChange = snapshot, latestPeer = snapshot,
+                    firstPreFullChange = capability.firstPreFullChange ?: snapshot.takeIf { preFull && it.source == "BLE" })
+                false
+            }
+            else -> false
+        }
+    }
 
     @Synchronized fun outcome(fact: InitializationFact): FactOutcome = outcomes[fact] ?: FactOutcome.UNREQUESTED
 
@@ -132,6 +204,14 @@ internal class InitializationLedger {
     }
 
     @Synchronized fun beginAll(facts: Collection<InitializationFact> = InitializationFact.ALL) = facts.forEach(::begin)
+
+    /** A new explicit menu request may retry a failed/missing read, not
+     * an already reported fact or a read that is still running. */
+    @Synchronized fun retryMissing(fact: InitializationFact): Boolean {
+        if (outcome(fact) !in setOf(FactOutcome.ABSENT, FactOutcome.FAILED)) return false
+        outcomes[fact] = FactOutcome.PENDING
+        return true
+    }
 
     /** Record what a finished read found. Only settled outcomes are accepted. */
     @Synchronized fun settle(fact: InitializationFact, outcome: FactOutcome) {
@@ -150,7 +230,10 @@ internal class InitializationLedger {
     }
 
     /** A new authenticated link owns its own facts; nothing carries over. */
-    @Synchronized fun reset() = outcomes.clear()
+    @Synchronized fun reset() {
+        outcomes.clear()
+        capability = LinkCapabilityEvidence()
+    }
 
     @Synchronized fun readiness(surface: ServiceSurface): ServiceReadiness {
         val required = ServiceSurface.required(surface)
