@@ -2311,7 +2311,8 @@ internal class BridgeService : Service() {
         }
     }
     lateinit var speechOutput: KoreanSpeechOutput; private set
-    var state = GlassesState(); private set
+    // Publish the immutable reducer snapshot to the SPP pre-write admission check.
+    @Volatile var state = GlassesState(); private set
     val status get() = state.link.detail
     val ready get() = state.link.phase in setOf(LinkPhase.FULL, LinkPhase.BLE_ONLY)
     val busy get() = state.link.phase in setOf(LinkPhase.SCANNING, LinkPhase.CONNECTING, LinkPhase.RETRY_WAIT, LinkPhase.CLOSING)
@@ -2338,15 +2339,22 @@ internal class BridgeService : Service() {
     private var nativeHostCapabilityPending = false
     private var nativeHostCapabilityDirty = false
     private var nativeHostCapabilityRetryAt = 0L
-    private var peerCapabilityRevision = 0L
+    @Volatile private var peerCapabilityRevision = 0L
     var peerCapabilityStatus = "현재 연결의 기능 조회 대기"; private set
+    /** The socket can remain open during graceful close. Recheck at actual dispatch,
+     * not only when the main thread enqueues a capability message. */
+    private fun capabilityWriteAllowed(): Boolean {
+        val current = state
+        return !destroyed && current.link.phase == LinkPhase.FULL && !current.disconnecting
+    }
     private fun queryPeerCapabilities() {
-        if (destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL) return
+        if (!capabilityWriteAllowed()) return
         val revision = ++peerCapabilityRevision
         peerCapabilityStatus = "기기 지원 기능 조회 중"
         runCatching {
-            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535)) { result ->
-                if (destroyed || state.link.phase != LinkPhase.FULL || revision != peerCapabilityRevision) return@sendFrame
+            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535),
+                { capabilityWriteAllowed() && revision == peerCapabilityRevision }) { result ->
+                if (!capabilityWriteAllowed() || revision != peerCapabilityRevision) return@sendFrame
                 if (result.isFailure && peerCapabilityStatus == "기기 지원 기능 조회 중") {
                     peerCapabilityStatus = "조회 전송 실패"
                     notifyUI()
@@ -2354,7 +2362,7 @@ internal class BridgeService : Service() {
             }
         }.onFailure { peerCapabilityStatus = "조회 전송 실패" }
         main.postDelayed({
-            if (!destroyed && revision == peerCapabilityRevision && peerCapabilityStatus == "기기 지원 기능 조회 중") {
+            if (capabilityWriteAllowed() && revision == peerCapabilityRevision && peerCapabilityStatus == "기기 지원 기능 조회 중") {
                 peerCapabilityStatus = "5초 내 기기 기능 회신 미확인"
                 notifyUI()
             }
@@ -2461,8 +2469,11 @@ internal class BridgeService : Service() {
                 val decoded = ProtocolCodec.StreamDecoder().append(frame).single()
                 diagnosticEvent("wire-capability-tx", "SPP " + DiagnosticCapabilityShape.describe(decoded.payload))
             }
-            connection.sendFrame(frame) { result ->
-                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply supported=$supported success=${result.isSuccess}")
+            // The transport already fences socket/generation. Preserve each real type-1
+            // reply and type-3 notification; do not conflate them to cancel a newer revision.
+            connection.sendFrame(frame, ::capabilityWriteAllowed) { result ->
+                val notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted
+                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply supported=$supported success=${result.isSuccess} notSubmitted=$notSubmitted")
                 finish(result.isSuccess)
             }
         }.onFailure { finish(false) }
