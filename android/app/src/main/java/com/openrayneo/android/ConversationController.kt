@@ -578,12 +578,17 @@ internal class ConversationController(private val context: Context, private val 
                 audioIncomplete = it.audioIncomplete || nativeReinvokeAudioIncomplete,
                 transcriptIncomplete = it.transcriptIncomplete || nativeReinvokeTranscriptIncomplete) }; saveRecord()
             if (liveBackfill) return@post
-            engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
-            if (state.source == ConversationSource.NATIVE) {
+            // Retire the old native execution context before flushing its
+            // archived sentences. A late main-thread request result must not
+            // requeue the prior question into the new turn.
+            if (state.source == ConversationSource.NATIVE && wakeId != roundId) {
+                agentContextGeneration++; dispatching = false
+                roundId = wakeId
                 if (wakeId != rejectedNativeWake) rejectedNativeWake = null
                 resetNativeRecognition()
                 pendingAgent.removeAll { it.roundId != wakeId }
             }
+            engines.values.forEach { it.beginRound(base / 16) }; drainSentences(); finishRounds(); roundId = wakeId; roundBaseMS = base / 16
             lanes().forEach { laneStarts[it] = base }
         } }
     }
@@ -704,6 +709,17 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(segments = record!!.segments, records = repository.records, people = repository.people, activeRecord = record))
         return true
     }
+    // Controller worker only. The ASR queue excludes the chunk currently
+    // executing; compare the existing input cursor against processed samples
+    // instead of treating an empty executor queue as a finished question.
+    private fun nativeInputPending(): Boolean = queuedSamples.get() > 0 ||
+        activeASR.any { (channel, round) ->
+            val info = rounds[round] ?: return@any false
+            val timing = round.timing() ?: return@any false
+            !timing.initialized || timing.processedSamples <
+                ((inputThrough[channel] ?: info.baseFrame) - info.baseFrame).coerceAtLeast(0L)
+        }
+
     private fun drainAgent() {
         if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed || captureIncomplete) return
         if (state.source == ConversationSource.NATIVE) {
@@ -733,7 +749,16 @@ internal class ConversationController(private val context: Context, private val 
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
             }
-            val readyAt = decision.readyAt
+            // Do not commit a prefix while already-admitted PCM may still
+            // produce another final or a speech-active callback. Only check
+            // at an otherwise eligible endpoint; reuse the existing batch
+            // timer and its original 60s unresolved-turn ceiling.
+            val inputPending = decision.readyAt <= now && nativeInputPending()
+            if (inputPending && now >= nativeBatchStart + 60_000L) {
+                pauseLive("음성 질문의 마지막 입력 처리가 완료되지 않았습니다. 다시 질문해 주세요")
+                return
+            }
+            val readyAt = if (inputPending) minOf(now + 100L, nativeBatchStart + 60_000L) else decision.readyAt
             val delay = readyAt - now
             if (delay > 0L) {
                 nativeBatchTimer?.let(worker::removeCallbacks)
