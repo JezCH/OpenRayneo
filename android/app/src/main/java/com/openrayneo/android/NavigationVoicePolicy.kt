@@ -22,6 +22,14 @@ internal object NavigationVoicePolicy {
         else -> RecoveryDecision.PREPARE
     }
 
+    // A terminal measured deviation may consume the journey's existing one-shot
+    // reroute budget; missing GPS, expired settings or arrival never do.
+    fun canRerouteDetached(confirmedDeviation: Boolean, arrived: Boolean,
+                          remainingBudget: Int, originalDestinationKnown: Boolean,
+                          settingsCurrent: Boolean): Boolean =
+        confirmedDeviation && !arrived && remainingBudget > 0 &&
+            originalDestinationKnown && settingsCurrent
+
     fun freshRecoveryDisplay(now: Long, observed: Long, matchingSuccessfulWrite: Boolean,
                              currentMeasuredGuidance: Boolean): Boolean =
         matchingSuccessfulWrite && currentMeasuredGuidance && observed >= 0 &&
