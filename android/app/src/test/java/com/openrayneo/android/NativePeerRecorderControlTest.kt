@@ -93,6 +93,50 @@ class NativePeerRecorderControlTest {
         assertNull(parse(4, uuid = "bad id", code = 1))
     }
 
+    @Test fun peerStartClaimDoesNotAuthorizeAudioAndSuccessDrainsInOrder() {
+        val receipt = NativePeerRecorderControl.StartReceipt<String>()
+        assertFalse(receipt.offer("before claim", 10))
+        receipt.claim()
+        assertTrue(receipt.awaiting)
+        assertFalse(receipt.acknowledged)
+        assertTrue(receipt.offer("first", 10))
+        assertTrue(receipt.offer("second", 10))
+        assertEquals(listOf("first", "second"), receipt.settle(true))
+        assertTrue(receipt.acknowledged)
+        assertFalse(receipt.awaiting)
+        assertFalse(receipt.offer("late", 10))
+        assertTrue(receipt.settle(true).isEmpty())
+    }
+
+    @Test fun peerStartFailureOrRevocationDiscardsAndCannotReopen() {
+        val receipt = NativePeerRecorderControl.StartReceipt<String>()
+        receipt.claim()
+        assertTrue(receipt.offer("early", 10))
+        assertTrue(receipt.settle(false).isEmpty())
+        receipt.claim()
+        assertTrue(receipt.settle(true).isEmpty())
+        assertFalse(receipt.acknowledged)
+        assertFalse(receipt.offer("late", 10))
+        val beforeClaim = NativePeerRecorderControl.StartReceipt<String>()
+        beforeClaim.settle(false)
+        beforeClaim.claim()
+        assertFalse(beforeClaim.awaiting)
+        assertFalse(beforeClaim.acknowledged)
+    }
+
+    @Test fun peerStartBufferIsBoundedByBytesAndFrameCount() {
+        val bytes = NativePeerRecorderControl.StartReceipt<String>()
+        bytes.claim()
+        assertTrue(bytes.offer("limit", 2 * 1024 * 1024))
+        assertFalse(bytes.offer("overflow", 1))
+        assertTrue(bytes.settle(false).isEmpty())
+        val count = NativePeerRecorderControl.StartReceipt<Int>()
+        count.claim()
+        repeat(512) { assertTrue(count.offer(it, 1)) }
+        assertFalse(count.offer(512, 1))
+        assertEquals((0 until 512).toList(), count.settle(true))
+    }
+
     @Test fun responsesCarryBusinessCodeNotTransportAck() {
         val start = parse(1, mode = 2, sid = "9")!!.response("act")
         assertEquals(mapOf("action" to 2, "uuid" to "act", "type" to 1, "mode" to 2, "code" to 1, "sid" to "9"), start)
