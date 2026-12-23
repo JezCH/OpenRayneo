@@ -82,7 +82,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 var confirmArm by remember { mutableStateOf(false) }
                 var confirmAutoConsent by remember { mutableStateOf<Pair<String, Long>?>(null) }
                 Text("안경 직접 녹음 자동 수신 동의", style = MaterialTheme.typography.titleMedium)
-                Note("기기별 기본 미동의 · 동의는 이 휴대폰에만 저장됩니다. 정상적인 안경 시작 요청만 자동 수신합니다.")
+                Note("기기별 기본 미동의 · 정상적인 안경 시작 요청만 자동 수신합니다. 종료 후 같은 녹음의 전체 음원을 확인합니다.")
                 consentTarget?.let { target ->
                     if (target.first !in consentDevices) {
                         ToolOutlinedButton(onClick = { confirmAutoConsent = target },
@@ -99,7 +99,7 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 confirmAutoConsent?.let { target ->
                     AlertDialog(onDismissRequest = { confirmAutoConsent = null },
                         title = { Text("현재 안경의 자동 녹음 수신에 동의") },
-                        text = { Text("안경에서 직접 시작한 정상 녹음을 화면이 꺼져 있어도 휴대폰에 암호화해 수신하도록 허용합니다. 휴대폰이 자동으로 마이크를 시작하거나 AI로 전송하지 않습니다. 주변 사람의 녹음 동의를 확인하고 언제든 철회할 수 있습니다. 연결·기기 상태에 따라 수동 복구가 필요할 수 있습니다.") },
+                        text = { Text("안경에서 직접 시작한 정상 녹음을 화면이 꺼져 있어도 휴대폰에 암호화해 수신하도록 허용합니다. 종료 후 같은 녹음의 전체 음원을 확인해 보관합니다. 휴대폰이 자동으로 마이크를 시작하거나 AI로 전송하지 않습니다. 주변 사람의 녹음 동의를 확인하고 언제든 철회할 수 있습니다. 연결·기기 상태에 따라 수동 복구가 필요할 수 있습니다.") },
                         confirmButton = { TextButton(onClick = { confirmAutoConsent = null
                             model.attempt { model.service().grantNativeRecorderConsent(target); consentRevision++ }
                         }) { Text("동의") } },

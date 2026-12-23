@@ -2753,8 +2753,11 @@ internal class BridgeService : Service() {
     fun cancelNativeOfflineImport() { nativeOfflineImport.cancel() }
 
     private fun nativeLiveControlAllowed(): Boolean =
+        !nativeOfflineImport.busy && nativeRecorderCaptureFree()
+
+    private fun nativeRecorderCaptureFree(): Boolean =
         !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
-            !nativeOfflineImport.busy && !conversations.state.running && !conversations.state.stopping &&
+            !conversations.state.running && !conversations.state.stopping &&
             !voiceTransport.nativeActive && voiceTransport.source == null &&
             !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null &&
             !migration.state.busy && !navigation.enabled && state.intent == DisplayIntent.Idle && state.session == null
@@ -2807,6 +2810,7 @@ internal class BridgeService : Service() {
         nativeRecorderConsent.editStored { it.remove(device) }
         nativeRecorderConsentRevision++
         nativeLiveRecorder.revokeAutomatic(device)
+        nativeOfflineImport.revokeAutomatic(device)
         notifyUI()
     }
 
@@ -2819,6 +2823,40 @@ internal class BridgeService : Service() {
         val inherited = requests.permission()
         return target.first to { inherited() && revision == nativeRecorderConsentRevision &&
             nativeRecorderConsentTarget() == target }
+    }
+
+    private fun completeAutomaticNativeRecording(device: String, uuid: String, permission: () -> Boolean) {
+        val allowed = { permission() && nativeRecorderCaptureFree() && !nativeLiveRecorder.busy }
+        val ready = { allowed() && !nativeOfflineImport.busy }
+        if (!ready() || deviceSettings.state.busy) {
+            onLog("자동 녹음 목록 조회 대기 불가 · 원본 및 복구 정보 유지")
+            return
+        }
+        // Only the just-completed, explicitly consented session may select
+        // an item. NativeOfflineImport rechecks IDLE and exact inventory itself.
+        runCatching {
+            requests.withPermission(ready) {
+                deviceSettings.refreshOfflineRecordings { inventory ->
+                    if (!ready()) return@refreshOfflineRecordings
+                    val item = inventory?.items?.singleOrNull { it.uuid == uuid }
+                    if (item == null || !NativeOfflineImport.supports(item)) {
+                        onLog("자동 녹음 전체 길이 미확인 · 원본 및 복구 정보 유지")
+                        return@refreshOfflineRecordings
+                    }
+                    runCatching {
+                        val listPermission = deviceSettings.offlineImportPermission(item)
+                        nativeOfflineImport.start(item, device, { allowed() && listPermission() },
+                            automaticDevice = device, completed = {
+                                // Retire only via existing archived UUID + fresh
+                                // IDLE receipt recovery. Failed import retains it.
+                                if (ready()) runCatching {
+                                    nativeLiveRecorder.recover(device, ready)
+                                }
+                            })
+                    }.onFailure { onLog("자동 녹음 가져오기 실패 · 원본 및 복구 정보 유지") }
+                }
+            }
+        }.onFailure { onLog("자동 녹음 목록 조회 실패 · 원본 및 복구 정보 유지") }
     }
 
     fun recoverNativeLiveRecording() {
@@ -3213,7 +3251,7 @@ internal class BridgeService : Service() {
         nativeOfflineImport = NativeOfflineImport(this, main, requests, conversations.repository,
             deviceSettings::publishOfflineImport, conversations::refreshRecords)
         nativeLiveRecorder = NativeLiveRecorder(this, main, requests, conversations.repository::hasRecord,
-            deviceSettings::publishNativeLiveRecorder)
+            deviceSettings::publishNativeLiveRecorder, ::completeAutomaticNativeRecording)
         nativeLiveRecorder.peerStartDiagnostic = { event -> diagnosticEvent("native-recorder-start", event) }
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {

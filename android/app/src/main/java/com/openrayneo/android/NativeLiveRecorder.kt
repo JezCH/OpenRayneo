@@ -16,7 +16,8 @@ import java.util.concurrent.Executors
  * length does not create a completed ConversationRecord. */
 internal class NativeLiveRecorder(
     context: Context, private val main: Handler, private val requests: GlassesRequests,
-    private val archiveContains: (String) -> Boolean, private val changed: (NativeLiveRecorderView) -> Unit
+    private val archiveContains: (String) -> Boolean, private val changed: (NativeLiveRecorderView) -> Unit,
+    private val automaticFinished: (String, String, () -> Boolean) -> Unit = { _, _, _ -> }
 ) {
     private val staging = File(context.noBackupFilesDir, "native-recording-staging").apply { mkdirs() }
     private val receipts = context.getSharedPreferences("native-live-recorder", Context.MODE_PRIVATE)
@@ -41,6 +42,9 @@ internal class NativeLiveRecorder(
         var writerFailed = false // worker-owned
         @Volatile var foreign = false
         var peerBusy = false
+        var peerType: Int? = null
+        var pendingPeerStop: Pair<NativePeerRecorderControl.Request, () -> Boolean>? = null
+        var automaticStopConfirmed = false
         var pending = 0
         var pendingBytes = 0
         var coveredBytes = 0
@@ -157,8 +161,17 @@ internal class NativeLiveRecorder(
             if (!a.allowed() || SystemClock.elapsedRealtime() >= a.deadline)
                 cancelArm("안경 녹음 수신 대기 종료")
         }
-        session?.takeIf { it.automaticPermission?.invoke() == false }?.let {
-            finish(it, false, "자동 수신 동의 또는 연결 변경 · 받은 데이터 보존")
+        val s = session ?: return
+        val permission = s.automaticPermission ?: return
+        if (s.closing) return
+        if (!permission()) {
+            finish(s, false, "자동 수신 동의 또는 연결 변경 · 받은 데이터 보존")
+        } else if (s.prepared && s.peerStartAcknowledged && !s.foreign &&
+            !s.controlBusy && !s.peerBusy && (s.completionSeen || s.automaticStopConfirmed) &&
+            s.confirmed == NativeRecorderState.IDLE && observed?.state == NativeRecorderState.IDLE) {
+            // Live completed:true is not a complete audio proof. Close and
+            // checkpoint the same UUID, then select it from fresh inventory.
+            finish(s, false, "실시간 수신 보존 · 전체 녹음 확인 중", completeAutomatic = true)
         }
     }
 
@@ -409,13 +422,22 @@ internal class NativeLiveRecorder(
      * Stop/pause must remain possible even if storage has failed. The
      * response is not a statement that the full audio is saved. */
     private fun peerReply(s: Session, request: NativePeerRecorderControl.Request, allowed: () -> Boolean) {
-        if (s.peerBusy || s.closing) return
+        if (s.closing) return
+        if (s.peerBusy) {
+            // A successful start ACK is separate from readback. A matching
+            // stop may arrive during readback; retain only that pending stop.
+            if (request.type == 4 && s.peerType != 4 && s.peerStartAcknowledged &&
+                s.accepting && !s.foreign && request.owns(s.uuid, s.confirmed.occupied))
+                s.pendingPeerStop = request to allowed
+            return
+        }
         if (s.foreign || !s.prepared || !allowed() ||
             (request.type in setOf(1, 9, 10) && s.failed)) {
             publish(s, "안경 요청 응답 미전송 · 녹음 상태 확인 필요")
             return
         }
         s.peerBusy = true
+        s.peerType = request.type
         val inherited = requests.permission()
         val permitted = {
             inherited() && !closed && session === s && !s.closing && !s.foreign && allowed() &&
@@ -432,7 +454,9 @@ internal class NativeLiveRecorder(
                     if (!permitted()) {
                         startReceipt?.settle(false)
                         s.peerBusy = false
+                        s.peerType = null
                         publish(s, "안경 요청 응답 미전송 · 녹음 상태 확인 필요")
+                        drainPeerStop(s)
                     } else requests.withPermission(permitted) { requests.perform({
                         requests.requestWithDispatch(0x0e, request.type, JSONObject(request.response(s.uuid)),
                             wait = false, onDispatched = { startReceipt?.claim() })
@@ -456,6 +480,7 @@ internal class NativeLiveRecorder(
                     }) { result ->
                         if (session === s && !s.closing && !closed) {
                             s.peerBusy = false
+                            s.peerType = null
                             if (!responseWritten) {
                                 startReceipt?.settle(false)
                                 if (startReceipt != null) peerStartDiagnostic("stage=response-write result=unconfirmed")
@@ -479,14 +504,25 @@ internal class NativeLiveRecorder(
                                 }
                                 val confirmed = expected == report.state &&
                                     (request.type != 10 || request.mode == report.mode)
+                                if (s.automaticPermission != null && request.type == 4 &&
+                                    responseWritten && report.state == NativeRecorderState.IDLE)
+                                    s.automaticStopConfirmed = true
                                 publish(s, if (confirmed) report.state.label
                                     else "안경 요청 적용 미확인 · 현재 ${report.state.label}")
                             }
+                            drainPeerStop(s)
                         }
                     } }
                 }
             }
         }
+    }
+
+    private fun drainPeerStop(s: Session) {
+        val stop = s.pendingPeerStop ?: return
+        s.pendingPeerStop = null
+        if (session === s && !s.closing && !s.foreign && s.accepting && stop.second())
+            peerReply(s, stop.first, stop.second)
     }
 
     fun receive(frame: ProtocolCodec.Frame, allowed: () -> Boolean, resumeAllowed: () -> Boolean,
@@ -628,7 +664,7 @@ internal class NativeLiveRecorder(
         cancelArm("연결 끊김 · 안경 녹음 수신 대기 해제")
         session?.let { finish(it, false, "연결 끊김 · 받은 데이터 보존, 녹음 상태 복구 필요") }
     }
-    private fun finish(s: Session, retire: Boolean, notice: String) {
+    private fun finish(s: Session, retire: Boolean, notice: String, completeAutomatic: Boolean = false) {
         if (s.closing) return
         s.closing = true; s.accepting = false
         s.peerStartReceipt?.settle(false)
@@ -642,6 +678,9 @@ internal class NativeLiveRecorder(
                 if (session === s) {
                     session = null
                     publish(null, if (result.isSuccess) notice else "녹음 복구 저장 실패 · 기존 파일 유지")
+                    val permission = s.automaticPermission
+                    if (completeAutomatic && result.isSuccess && !closed && permission != null && permission())
+                        automaticFinished(s.device, s.uuid, permission)
                 }
             }
         }
