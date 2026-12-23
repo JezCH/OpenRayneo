@@ -52,6 +52,39 @@ class NavigationRecoveryPolicyTest {
         assertEquals(RecoveryDecision.WAIT, decide(expired = true, active = true))
     }
 
+    @Test fun rerouteAdoptsOnlySameAcceptedDestinationAndPreservesDeadlineAndConsent() {
+        val end = NaverWalkingCourse.Point(37.01, 127.0)
+        val otherEnd = NaverWalkingCourse.Point(37.02, 127.0)
+        fun course(start: Double, destination: NaverWalkingCourse.Point = end,
+                   provider: String = "kakao", expiry: Long? = null) =
+            OfflineWalkingRoute.Route(NaverWalkingCourse.Course(listOf(
+                NaverWalkingCourse.Point(start, 127.0), destination)), emptyList(),
+                null, null, provider, destination, expiry)
+        var originalConsent = true
+        var replacementConsent = true
+        val old = course(37.0)
+        val plan = OfflineNativeRoute.RecoveryPlan(old, checkNotNull(OfflineNativeRoute.verifiedWire()),
+            "원래 목적지", "원래 HUD", 1) { originalConsent }
+        val replacement = course(37.005, expiry = 8000L)
+        val next = plan.afterReroute(replacement) { replacementConsent }
+        assertSame(replacement, next.course)
+        assertEquals(plan.destination, next.destination)
+        assertEquals(plan.displayDestination, next.displayDestination)
+        assertEquals(0, next.rerouteBudget)
+        assertEquals(8000L, next.boundedDeadline(9000L))
+        assertEquals(7000L, next.boundedDeadline(7000L))
+        assertTrue(next.settingsCurrent())
+        assertTrue(runCatching { next.afterReroute(replacement) { true } }.isFailure)
+        assertTrue(runCatching { plan.afterReroute(course(37.005, otherEnd)) { true } }.isFailure)
+        assertTrue(runCatching { plan.afterReroute(course(37.005, provider = "brouter")) { true } }.isFailure)
+        replacementConsent = false
+        assertFalse(next.settingsCurrent())
+        replacementConsent = true
+        originalConsent = false
+        assertFalse(next.settingsCurrent())
+        assertTrue(runCatching { plan.afterReroute(replacement) { true } }.isFailure)
+    }
+
     @Test fun freshDisplayNeedsExactSuccessfulWriteAndMeasuredObservation() {
         val observed = 1000L
         val expires = observed + NativePhoneGuidance.VALID_FOR_MS
