@@ -598,7 +598,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         // A capability reply is one complete GATT chunk (checked above). Reuse
         // the existing cancellable BLE queue, including its busy-backoff retry.
         enqueueBleFrame(bytes, "BLE 기능 협상 응답 전송", beforeWrite = {
-            session == generation && authenticationHandled && !bleOnly && listener.capabilityReplyAllowed()
+            session == generation && authenticationHandled && !bleOnly && listener.capabilityReplyAllowed() &&
+                android.os.SystemClock.elapsedRealtime() - requestReceivedAt < 5_000L
         }) { result ->
             if (session == generation) {
                 earlyCapabilityStatus = if (result.isSuccess) {
@@ -707,17 +708,25 @@ internal class RayneoConnection(private val context: Context, private val listen
         if (bleWriting || bleRetry != null) return
         // Check at each submission, including after GATT busy backoff.
         // Discard only an unsent complete control frame; keep pairing/ACK traffic.
+        var discarded = false
         while (bleWrites.isNotEmpty()) {
             val next = bleWrites.first()
             val guard = next.beforeWrite
             if (guard == null || runCatching { guard() }.getOrDefault(false)) break
             bleWrites.removeFirst()
+            discarded = true
             bleBusyRetries = 0
             next.callback?.let { cb ->
                 main.post { cb(Result.failure(IllegalStateException("BLE 제어 요청이 만료되거나 취소되어 전송하지 않음"))) }
             }
         }
-        if (bleWrites.isEmpty()) return
+        if (bleWrites.isEmpty()) {
+            // There will be no write-completion callback after dropping the
+            // last unsent chunk. Give a newer pending query the same drain
+            // opportunity it would receive after a successful write.
+            if (discarded) replyBleCapability()
+            return
+        }
         val connection = checkNotNull(gatt)
         val session = generation
         val result = connection.writeCharacteristic(checkNotNull(send), bleWrites.first().bytes,
