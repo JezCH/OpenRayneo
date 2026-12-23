@@ -195,11 +195,16 @@ internal class MeetingAudioStore(context: Context) {
                 val boundary = input.filePointer
                 if (input.length() - boundary < 4) return null
                 val length = input.readInt()
-                if (length == 0) { finished = true; input.seek(boundary); return null }
-                if (input.length() - input.filePointer < length) { input.seek(boundary); return null }
+                if (length == 0) {
+                    check(skip == 0L && input.filePointer == input.length()) { "녹음 시작 위치 또는 종료 표식 불일치" }
+                    finished = true; input.seek(boundary); return null
+                }
                 require(length in 28..128000)
+                if (input.length() - input.filePointer < length) { input.seek(boundary); return null }
                 val bytes = ByteArray(length); input.readFully(bytes)
-                current = decrypt(bytes); offset = minOf(skip, current.size.toLong()).toInt(); skip -= offset
+                current = decrypt(bytes)
+                check(current.isNotEmpty() && current.size % (2 * channelCount) == 0) { "녹음 프레임 형식 오류" }
+                offset = minOf(skip, current.size.toLong()).toInt(); skip -= offset
             }
             val count = minOf(maxFrames * 2 * channelCount, current.size - offset)
             val block = ConversationPCM.decode(current.copyOfRange(offset, offset + count), channelCount)

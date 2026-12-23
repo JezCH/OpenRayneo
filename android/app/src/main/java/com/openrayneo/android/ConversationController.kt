@@ -941,6 +941,10 @@ internal class ConversationController(private val context: Context, private val 
                     else if (!live && tail?.finished == true) {
                         check(tailSamples == old.audioSamples) { "저장 음원이 기록된 전체 길이에 미달합니다" }
                         replayReadComplete = true; stop(); return
+                    } else if (!live) {
+                        // Historical replay never has an active writer. A partial
+                        // block or missing terminator cannot become ready by polling.
+                        error("저장 음원이 완전하지 않습니다 · 원본 보존")
                     }
                     if (live) {
                         val pending = samples - tailSamples > 16000
