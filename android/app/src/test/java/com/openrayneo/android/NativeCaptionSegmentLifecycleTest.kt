@@ -16,6 +16,23 @@ class NativeCaptionSegmentLifecycleTest {
                         final: Boolean = true) =
         PageContent("k", text, answer, final, captionSegment = seg)
 
+    @Test fun verifiedSegmentLayoutDistinguishesUnknownPeerFromExplicitUnsupported() {
+        val key = "small.aisubtitle.segment"
+        assertTrue(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", null))
+        assertTrue(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", mapOf(key to "1.3.0.0")))
+        assertTrue(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", mapOf(key to "1.0.0.0")))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", emptyMap()))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", mapOf("app.aisubtitle.segment" to "1.0.0.1")))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", mapOf(key to "0.999.999.999")))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", mapOf(key to "1.4")))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments("1.0.7.16", mapOf(key to "1.4.0.0")))
+        assertFalse(NativeCaptionLayout.supportsVerifiedSegments(null, mapOf(key to "1.4.0.0")))
+        assertEquals(NativeCaptionLayout.TRANSCRIPT, NativeCaptionLayout.choose(true,
+            NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", emptyMap())))
+        assertEquals(NativeCaptionLayout.TRANSLATION, NativeCaptionLayout.choose(false,
+            NativeCaptionLayout.supportsVerifiedSegments("1.0.7.15", emptyMap())))
+    }
+
     @Test fun lanesKeepIndependentOpenSegmentsAndIds() {
         val segments = NativeCaptionSegments()
         val a = segments.partial(1)

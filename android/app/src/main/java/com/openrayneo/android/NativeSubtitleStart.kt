@@ -228,6 +228,22 @@ internal enum class NativeCaptionLayout(val setting: String, val mode: Int, val 
     MULTI_CLASSIC("multi_classic", 1, 4, true);
 
     companion object {
+        /** Stock 609 CaptionGlassCapability.minimumVersion is 1.0.0.0
+         * (initializer 0x1f2d52c); OTA55's distinct runtime minimum is
+         * 1.4.0.0 (0x1f0e820). Neither proves Type 12 wire compatibility
+         * on untested firmware. Keep the verified 1.0.7.15 route, but
+         * honor an explicit current peer snapshot that denies the feature.
+         * Null is not an empty peer list: retain the existing pinned
+         * firmware fallback when no successful snapshot has arrived. */
+        fun supportsVerifiedSegments(firmwareVersion: String?, peerCapabilities: Map<String, String>?): Boolean {
+            if (firmwareVersion != "1.0.7.15") return false
+            if (peerCapabilities == null) return true
+            val version = peerCapabilities["small.aisubtitle.segment"] ?: return false
+            val parts = version.split('.')
+            return parts.size == 4 && parts.all { it.length in 1..3 && it.all { ch -> ch in '0'..'9' } } &&
+                parts.first().toInt() >= 1
+        }
+
         fun choose(captions: Boolean, segmented: Boolean, classicTranslation: Boolean = false) = if (captions) {
             if (segmented) MULTI_TRANSCRIPT else TRANSCRIPT
         } else {
