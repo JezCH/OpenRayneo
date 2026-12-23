@@ -917,7 +917,7 @@ internal class BridgeService : Service() {
                 val invalidOwner = if (continuation == null)
                     state.link.phase != LinkPhase.FULL || nativePresetConsentEpoch != pending.epoch ||
                         !offlineProviderAvailable(provider)
-                    else nativeReconnectRoute !== continuation
+                    else !NavigationVoicePolicy.ownsRecoveryCalculation(continuation, nativeReconnectRoute)
                 if (destroyed || state.disconnecting || invalidOwner ||
                     SystemClock.elapsedRealtime() >= pending.deadline || !pending.settingsCurrent()) {
                     if (continuation != null && nativeReconnectRoute === continuation)
@@ -1108,8 +1108,8 @@ internal class BridgeService : Service() {
         }
         // The accepted detached reroute belongs to the journey, not the link.
         // Preserve its exact pending owner only on recovery-preserving cleanup.
-        if (!preserveRecovery || offlinePreparation?.continuation == null ||
-            offlinePreparation?.continuation !== nativeReconnectRoute) {
+        if (!preserveRecovery || !NavigationVoicePolicy.ownsRecoveryCalculation(
+                offlinePreparation?.continuation, nativeReconnectRoute)) {
             offlinePreparation?.future?.cancel(true)
             offlinePreparation = null
         }
