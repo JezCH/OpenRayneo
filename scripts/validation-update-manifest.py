@@ -23,13 +23,15 @@ signer = signers[0].lower()
 assert signer == os.environ["OPENRAYNEO_EXPECTED_SIGNER"], "Wrong certificate"
 assert re.fullmatch(r"[0-9a-f]{40}", os.environ["GITHUB_SHA"]), "Invalid commit"
 assert 0 < apk.stat().st_size <= 1900 * 1024 * 1024, "APK exceeds supported update size"
+apk_hash = hashlib.sha256()
 with apk.open("rb") as stream:
-    digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    while chunk := stream.read(1024 * 1024):
+        apk_hash.update(chunk)
 manifest = {
     "schemaVersion": 1, "channel": "validation", "packageName": package[1],
     "versionCode": int(package[2]), "versionName": package[3],
     "minSdk": int(sdk[1]), "abi": "arm64-v8a", "commitSha": os.environ["GITHUB_SHA"],
-    "apkAssetName": apk.name, "apkSize": apk.stat().st_size, "apkSha256": digest,
+    "apkAssetName": apk.name, "apkSize": apk.stat().st_size, "apkSha256": apk_hash.hexdigest(),
     "signerSha256": signer,
 }
 (directory / "update-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
