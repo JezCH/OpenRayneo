@@ -269,7 +269,18 @@ internal class BridgeService : Service() {
         (route as? OfflineNativeRoute)?.acceptedSettingsCurrent() != false
     private fun liveNativeCanStart(route: NativeLiveNavigation.Route) =
         nativeSessionCanStart && nativeHostRegisteredForStart() && liveNativeSourceMatches(route) &&
-            nativeRouteSettingsCurrent(route)
+            nativeRouteSettingsCurrent(route) &&
+            (configuredNativeProvider() || oneOffNativeRouteReadyForStart(route))
+
+    // Preserve the previous one-off START prerequisites at the execution boundary,
+    // not in the reciprocal registry. A temporary missing fix or PNG is not a
+    // change to the implemented host feature.
+    private fun oneOffNativeRouteReadyForStart(route: NativeLiveNavigation.Route): Boolean {
+        val observation = route.observation() ?: return false
+        return NativeNavigationStartup.oneOffStartReady(
+            observation.guidance.freshAt(SystemClock.elapsedRealtime()),
+            observation.guidance.arrival, observation.miniPng != null, observation.overviewPng != null)
+    }
 
     /** Explain the existing admission gates without weakening them. */
     private fun nativeRouteStartWaitReason(route: NativeLiveNavigation.Route?): String = when {
@@ -290,6 +301,7 @@ internal class BridgeService : Service() {
         state.ownership != DisplayOwnership.APP || state.session != null || state.intent != DisplayIntent.Idle || navigation.enabled -> "기존 안경 화면/내비 소유권 정리 대기"
         !nativeSessionCanStart -> "다른 기기 작업 종료 대기"
         route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) != true -> "정확한 경로상 GPS/최신 안내 대기"
+        !configuredNativeProvider() && !oneOffNativeRouteReadyForStart(route) -> "실제 경로의 지도·안내 준비 대기"
         else -> "순정 시작 조건 확인 중"
     }
     private fun liveNativeSourceMatches(route: NativeLiveNavigation.Route, requireLocation: Boolean = true): Boolean {
@@ -2418,15 +2430,17 @@ internal class BridgeService : Service() {
         // A configured routing handler is a versioned host capability.
         // GPS/foreground-location is checked at START and throughout guidance.
         if (configuredNativeProvider()) return true
-        if (verifiedNativeNavCapabilities?.raster == null) return false
-        nativeStartProbe?.takeIf { !it.closing }?.live?.let {
-            return liveNativeSourceMatches(it.route, requireLocation = false) && nativeRouteSettingsCurrent(it.route)
-        }
-        val route = preparedNativeRoute ?: return false
-        if (!liveNativeSourceMatches(route)) return false
-        val observation = route.observation() ?: return false
-        return observation.guidance.freshAt(SystemClock.elapsedRealtime()) &&
-            !observation.guidance.arrival && observation.miniPng != null && observation.overviewPng != null
+        // A previously reported raster profile belongs to this link; a new
+        // query temporarily closes the START gate, not the phone registry.
+        // Actual START still requires verifiedNativeNavCapabilities.
+        val route = nativeStartProbe?.takeIf { !it.closing }?.live?.route
+            ?: preparedNativeRoute ?: return false
+        return NativeNavigationStartup.oneOffHostSupported(
+            nativeNavCapabilities?.raster != null,
+            liveNativeSourceMatches(route, requireLocation = false),
+            nativeRouteSettingsCurrent(route),
+            route.failureReason != null,
+            route.observation()?.guidance?.arrival == true)
     }
     private fun syncNativeHostCapability() {
         if (destroyed || state.disconnecting || state.link.phase != LinkPhase.FULL ||

@@ -16,6 +16,18 @@ internal object NativeNavigationStartup {
     fun hostRegistered(source: Boolean, written: Boolean, pending: Boolean, dirty: Boolean) =
         source && written && !pending && !dirty
 
+    /** Existing authorized one-off route only: registration is independent of
+     * GPS freshness, map rendering and a pending peer re-query. Losing the
+     * route, actual peer profile, source consent or terminal state still
+     * withdraws this limited support. */
+    fun oneOffHostSupported(peerRasterReported: Boolean, sourceMatches: Boolean,
+                            settingsCurrent: Boolean, failed: Boolean, arrived: Boolean) =
+        peerRasterReported && sourceMatches && settingsCurrent && !failed && !arrived
+
+    /** The prior one-off START gate, kept independent of host registration. */
+    fun oneOffStartReady(fresh: Boolean, arrived: Boolean, miniMap: Boolean, overviewMap: Boolean) =
+        fresh && !arrived && miniMap && overviewMap
+
     internal class WriteDeadline {
         companion object {
             const val WRITE_MS = 15_000L

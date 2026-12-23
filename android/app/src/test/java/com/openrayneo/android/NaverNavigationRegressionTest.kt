@@ -276,6 +276,27 @@ class NaverNavigationRegressionTest {
         assertFalse(startup.hostRegistered(true, true, false, true))
     }
 
+    @Test fun oneOffRegistrationSurvivesTransientReadinessWithoutOpeningStart() {
+        val startup = NativeNavigationStartup
+        val supported = startup.oneOffHostSupported(true, true, true, false, false)
+        assertTrue(supported)
+        // No current fix or rendered maps: keep the truthful registration, but
+        // never allow the one-off START until its real observations are ready.
+        assertFalse(startup.oneOffStartReady(false, false, false, false))
+        assertFalse(startup.oneOffStartReady(true, false, true, false))
+        assertFalse(startup.oneOffStartReady(true, true, true, true))
+        assertTrue(startup.oneOffStartReady(true, false, true, true))
+        assertFalse(startup.oneOffHostSupported(false, true, true, false, false))
+        assertFalse(startup.oneOffHostSupported(true, false, true, false, false))
+        assertFalse(startup.oneOffHostSupported(true, true, false, false, false))
+        assertFalse(startup.oneOffHostSupported(true, true, true, true, false))
+        assertFalse(startup.oneOffHostSupported(true, true, true, false, true))
+        val frame = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.navigationHostCapabilities(1, true, supported)).single()
+        val items = org.json.JSONObject(frame.payload.toString(Charsets.UTF_8)).getJSONArray("capabilities")
+        assertEquals("1.0.0.0", items.getJSONObject(0).getString("app.navigation.main"))
+    }
+
     @Test fun nativeStartupMismatchNamesNeverExposePeerValues() {
         val p = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
             2, "ko-KR", "KR", 1, 1, "overseas", "test")
