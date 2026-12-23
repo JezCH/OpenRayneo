@@ -26,7 +26,22 @@ class NavigationRecoveryPolicyTest {
         assertEquals(RecoveryDecision.PREPARE, decide())
     }
 
-    @Test fun confirmedDeviationArrivalOrUserStopCancelsPendingRecovery() {
+    @Test fun detachedConfirmedDeviationWaitsForVoiceDrainThenReusesExistingBudget() {
+        assertTrue(NavigationVoicePolicy.canRerouteDetached(true, false, 1, true, true))
+        assertEquals(RecoveryDecision.WAIT, decide(blocked = true))
+        assertEquals(RecoveryDecision.PREPARE, decide())
+        assertFalse(NavigationVoicePolicy.canRerouteDetached(true, false, 0, true, true))
+    }
+
+    @Test fun detachedRerouteNeverUsesUnknownLocationArrivalOrChangedDestination() {
+        assertFalse(NavigationVoicePolicy.canRerouteDetached(false, false, 1, true, true))
+        assertFalse(NavigationVoicePolicy.canRerouteDetached(true, true, 1, true, true))
+        assertFalse(NavigationVoicePolicy.canRerouteDetached(true, false, 1, false, true))
+        assertFalse(NavigationVoicePolicy.canRerouteDetached(true, false, 1, true, false))
+        assertEquals(RecoveryDecision.CANCEL, decide(expired = true, blocked = true))
+    }
+
+    @Test fun confirmedDeviationWithoutRerouteConsentArrivalOrUserStopCancelsPendingRecovery() {
         assertEquals(RecoveryDecision.CANCEL, decide(valid = false, blocked = true))
         assertEquals(RecoveryDecision.CANCEL, decide(valid = false, retry = true))
         assertEquals(RecoveryDecision.CANCEL, decide(valid = false, active = true))
