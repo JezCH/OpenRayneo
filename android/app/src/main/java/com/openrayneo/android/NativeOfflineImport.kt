@@ -332,6 +332,12 @@ internal class NativeOfflineImport(
                 val frames = decode(job.coverage, ::running) { pcm -> audio.appendChannels(pcm) }
                 check(running())
                 check(audio.finish() == frames)
+                // Successful write/count alone is not proof of readable audio.
+                // Verify the new encrypted file before committing its archive record.
+                main.post {
+                    if (active === job && running()) changed(true, "저장된 음원 무결성 확인 중")
+                }
+                audio.verifyCompleted(audioId, frames, 2, ::running)
                 val now = System.currentTimeMillis()
                 // Stock list does not prove the capture time or microphone roles.
                 // Use import time and expose that in the title; do not invent speech.

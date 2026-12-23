@@ -82,6 +82,37 @@ internal class MeetingAudioStore(context: Context) {
             clearWriter()
         }
     }
+    /** Read-only integrity check before an offline import commits its record.
+     * Verify the authenticated blocks, exact frame count and terminal EOF.
+     * No recovery/truncation or new key creation is allowed here. */
+    fun verifyCompleted(id: String, expectedFrames: Long, expectedChannels: Int, running: () -> Boolean) {
+        check(id != recordingId)
+        require(expectedFrames > 0 && expectedChannels in 1..2)
+        DataInputStream(file(id).inputStream().buffered()).use { input ->
+            check(header(input) == expectedChannels) { "저장 음원 채널 불일치" }
+            val frameBytes = 2 * expectedChannels
+            var remaining = expectedFrames
+            while (true) {
+                check(running()) { "음원 검증 중지" }
+                val length = input.readInt()
+                if (length == 0) {
+                    check(remaining == 0L && input.read() == -1) { "저장 음원 길이 또는 종료 표식 불일치" }
+                    break
+                }
+                check(length in 28..128000) { "저장 음원 블록 길이 오류" }
+                val encrypted = ByteArray(length)
+                input.readFully(encrypted)
+                val decoded = decrypt(encrypted)
+                try {
+                    check(decoded.isNotEmpty() && decoded.size % frameBytes == 0) { "저장 음원 프레임 형식 오류" }
+                    val frames = decoded.size / frameBytes
+                    check(frames.toLong() <= remaining) { "저장 음원 길이 초과" }
+                    remaining -= frames
+                } finally { decoded.fill(0) }
+            }
+        }
+    }
+
     /** A failed write may have persisted only a prefix. Never retry that
      * block or append a normal terminator. Leave the file for recovery. */
     fun abandonWrite() {
