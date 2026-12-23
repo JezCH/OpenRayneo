@@ -467,9 +467,9 @@ def check_caption_workspace(root, size, scale, out, case):
     # requesting Android permission or using the microphone. The Functions
     # list owns its own pictograms and route mapping, not the Home tiles.
     modes = (
-        ("영상 자막", "휴대폰 재생음 · 영상·게임·음악", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
-        ("한영 통역", "주변 대화 · 안경 마이크", "한영 양방향 번역", "한영 양방향 통역 시작"),
-        ("주변 대화 자막", "주변 대화 · 안경 마이크", "한국어 자막 · 자동 번역", "주변 대화 한국어 자막 시작"),
+        ("영상 자막", "수동 예비 경로 · 재생음 전용", "한국어 자막 · 자동 번역", "재생음 한국어 자막 시작"),
+        ("한영 통역", "자동 입력", "한영 양방향 번역", "한영 양방향 통역 시작"),
+        ("주변 대화 자막", "자동 입력", "한국어 자막 · 자동 번역", "한국어 자막 시작"),
     )
     checked = {"home": [], "functions": []}
     try:
@@ -500,7 +500,20 @@ def check_caption_workspace(root, size, scale, out, case):
                     save_check(out, case + "-caption-functions-entry-" + str(index), tree()[0])
                 tap_node(node)
                 _, root = tree()
-                for expected in (expected_input, expected_output):
+                # Automatic input is the native default. Its radio controls are
+                # intentionally inside the existing collapsed fallback settings.
+                # Exercise the disclosure rather than weakening selection checks.
+                automatic = expected_input == "자동 입력"
+                if automatic:
+                    _, root = seek_label(root, "안경 마이크 기본 · 승인된 재생음 자동 전환", size, steps=24)
+                    node, root = seek_exact_action(root, "예비 입력 설정", size, steps=24)
+                    tap_node(node)
+                    _, root = tree()
+                _, root = seek_label(root, "예비 입력 설정 접기", size, steps=24)
+                expected_selections = (expected_input, expected_output)
+                if not automatic:
+                    expected_selections += ("화면 공유 없음 · Shizuku (실험)",)
+                for expected in expected_selections:
                     _, root = seek_label(root, expected, size, steps=24)
                     parents = {child: parent for parent in root.iter() for child in parent}
                     selected = False
@@ -532,6 +545,7 @@ def check_caption_workspace(root, size, scale, out, case):
                 _, root = tree()
         assert all(len(titles) == len(modes) for titles in checked.values()), "caption entry coverage incomplete"
         return {"three_direct_modes": True, "selected_input_output": True,
+                "automatic_input_disclosure": True, "manual_shizuku_default": True,
                 "disconnected_start_disabled": True, "entry_surfaces": checked}
     finally:
         # Return to tools for later checks. Never start or grant permission.
