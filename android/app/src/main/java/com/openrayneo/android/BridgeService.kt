@@ -74,6 +74,10 @@ internal class BridgeService : Service() {
     lateinit var deviceSettings: GlassesDeviceSettings; private set
     private lateinit var nativeOfflineImport: NativeOfflineImport
     private lateinit var nativeLiveRecorder: NativeLiveRecorder
+    // One already-completed, consented UUID, waiting only for an in-flight
+    // settings read. Not a capture owner or a persistent retry queue.
+    private data class PendingAutomaticRecording(val device: String, val uuid: String, val permission: () -> Boolean)
+    private var pendingAutomaticRecording: PendingAutomaticRecording? = null
     lateinit var teleprompter: TeleprompterLibrary; private set
     lateinit var agentServer: LocalAgentServer; private set
     lateinit var recordSync: RecordSyncServer; private set
@@ -2734,6 +2738,7 @@ internal class BridgeService : Service() {
             !translator.active && !mediaCaptionState.busy && !prompterReserved && nativeStartProbe == null) {
             "현재 음성·기록 기능을 먼저 종료하세요"
         }
+        pendingAutomaticRecording = null
         deviceSettings.refreshOfflineRecordings()
     }
 
@@ -2747,10 +2752,14 @@ internal class BridgeService : Service() {
             state.intent == DisplayIntent.Idle && state.session == null &&
             !navigation.enabled) { "현재 안경·음성·기록 기능을 먼저 종료하세요" }
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        pendingAutomaticRecording = null
         nativeOfflineImport.start(item, device.lowercase(), deviceSettings.offlineImportPermission(item))
     }
 
-    fun cancelNativeOfflineImport() { nativeOfflineImport.cancel() }
+    fun cancelNativeOfflineImport() {
+        pendingAutomaticRecording = null
+        nativeOfflineImport.cancel()
+    }
 
     private fun nativeLiveControlAllowed(): Boolean =
         !nativeOfflineImport.busy && nativeRecorderCaptureFree()
@@ -2810,6 +2819,7 @@ internal class BridgeService : Service() {
         nativeRecorderConsent.editStored { it.remove(device) }
         nativeRecorderConsentRevisions = nativeRecorderConsentRevisions +
             (device to ((nativeRecorderConsentRevisions[device] ?: 0L) + 1L))
+        if (pendingAutomaticRecording?.device == device) pendingAutomaticRecording = null
         nativeLiveRecorder.revokeAutomatic(device)
         nativeOfflineImport.revokeAutomatic(device)
         notifyUI()
@@ -2826,11 +2836,34 @@ internal class BridgeService : Service() {
             nativeRecorderConsentTarget() == target }
     }
 
+    private fun pollAutomaticRecordingCompletion() {
+        val pending = pendingAutomaticRecording ?: return
+        // A competing capture/import or a changed consent/link is not a
+        // temporary settings-read delay. Never preempt it or retry later.
+        if (!pending.permission() || !nativeLiveControlAllowed() || nativeLiveRecorder.busy) {
+            pendingAutomaticRecording = null
+            onLog("자동 녹음 목록 조회 취소 · 원본 및 복구 정보 유지")
+            return
+        }
+        if (deviceSettings.state.busy) return
+        pendingAutomaticRecording = null
+        completeAutomaticNativeRecording(pending.device, pending.uuid, pending.permission)
+    }
+
     private fun completeAutomaticNativeRecording(device: String, uuid: String, permission: () -> Boolean) {
         val allowed = { permission() && nativeRecorderCaptureFree() && !nativeLiveRecorder.busy }
         val ready = { allowed() && !nativeOfflineImport.busy }
-        if (!ready() || deviceSettings.state.busy) {
+        if (!ready()) {
             onLog("자동 녹음 목록 조회 대기 불가 · 원본 및 복구 정보 유지")
+            return
+        }
+        if (deviceSettings.state.busy) {
+            // The live writer already checkpointed. Resume the same UUID
+            // through the existing service tick once the settings read ends.
+            // Do not start another recording, fetch an unrelated item or
+            // extend the current link/consent permission.
+            pendingAutomaticRecording = PendingAutomaticRecording(device, uuid, permission)
+            onLog("기기 조회 종료 후 자동 녹음 목록 확인 · 원본 보존됨")
             return
         }
         // Only the just-completed, explicitly consented session may select
@@ -2863,6 +2896,7 @@ internal class BridgeService : Service() {
     fun recoverNativeLiveRecording() {
         check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
+        pendingAutomaticRecording = null
         nativeLiveRecorder.recover(device.lowercase(), ::nativeLiveControlAllowed)
     }
 
@@ -3051,6 +3085,7 @@ internal class BridgeService : Service() {
                     migration.state.busy || navigation.enabled)) nativeOfflineImport.cancel()
             nativeOfflineImport.poll()
             nativeLiveRecorder.poll()
+            pollAutomaticRecordingCompletion()
             pollNavigationVoiceHandoff()
             pollNativeWakeOwnership()
             pollEndedNavigation()
@@ -3655,6 +3690,7 @@ internal class BridgeService : Service() {
                     conversations.stop(); voiceTransport.disconnected(); voiceAudio.stop(reportDiscarded = true)
                     wakeOwnership.linkChanged()
                     nativeOfflineImport.linkLost()
+                    pendingAutomaticRecording = null
                     nativeLiveRecorder.linkLost()
                     requests.disconnected(connection.authenticatedBleGeneration.takeIf {
                         state.link.phase == LinkPhase.CONNECTING && !state.disconnecting
@@ -9334,6 +9370,7 @@ internal class BridgeService : Service() {
         PhoneNotificationForwarding.reset()
         resetAmbientWake(); cancelNativeChat(clearHistory = true)
         wakeGeneration++; wakeRequest?.let(agent.harness::cancelRequest); wakeRequest = null
+        pendingAutomaticRecording = null
         nativeLiveRecorder.close(); nativeOfflineImport.close(); migration.close(); speechOutput.close(); translator.close(); agent.close(); codex.close(); voiceAudio.close(reportDiscarded = true); conversations.close(); agentServer.close(); recordSync.close(); teleprompter.close(); requests.close(); deviceSettings.close(); content.close(); display.reset(); audio.close(); supervisor.close()
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()
