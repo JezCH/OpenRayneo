@@ -25,7 +25,9 @@ internal class NativeLiveRecorder(
         // A transport claim is not a successful business response. Only an
         // explicitly armed peer start may hold bounded in-flight frames.
         val peerStartReceipt = if (peerStart) NativePeerRecorderControl.StartReceipt<ProtocolCodec.Frame>() else null
-        val peerStartPending get() = peerStartReceipt?.claimed == false
+        // A matching stop can withdraw admission until successful write
+        // settlement, even when a physical write has already been claimed.
+        val peerStartPending get() = peerStartReceipt?.acknowledged == false
         val peerStartAcknowledged get() = peerStartReceipt?.acknowledged != false
         lateinit var coverage: NativeRecordingCoverage
         @Volatile var accepting = false
@@ -486,10 +488,11 @@ internal class NativeLiveRecorder(
                 armed = null
                 prepare(Session(a.device, uuid, request.sid.orEmpty(), mode, peerStart = true), true, a.allowed, request)
             } else if (!active.closing && request.withdrawsPendingStart(active.uuid, active.peerStartPending)) {
-                // A real, explicitly matching stop may arrive while the writer is
-                // preparing or its start response is queued. Close admission;
-                // the existing teardown drains accepted work and retains receipts.
-                // Do not manufacture a stop ACK or claim remote IDLE.
+                // The claim/write callback window is also cancellable locally.
+                // A claimed physical write may still succeed; finish fences its
+                // late callback and discards only unapproved buffered ingress.
+                // Preserve the durable receipt; never assert remote IDLE or
+                // invent a stop ACK when the start outcome is still unknown.
                 finish(active, false, "안경 시작 중 중지 요청 · 수신 정리됨 · 실제 녹음 상태 복구 확인 필요")
             } else if (active.accepting && !active.foreign &&
                 request.owns(active.uuid, active.confirmed.occupied) &&

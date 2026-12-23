@@ -64,6 +64,9 @@ internal class BridgeService : Service() {
     val activeLinkTrial: String? get() = if (::diagnosticTrace.isInitialized) diagnosticTrace.activeLinkTrial else null
     fun clearDiagnosticTrace() { if (::diagnosticTrace.isInitialized) diagnosticTrace.clear(); diagnosticErrors.clear(); notifyUI() }
     lateinit var settings: AppSettings; private set
+    // Privacy consent is local to this installation and authenticated peer.
+    // Do not export it as ordinary settings or inherit it from another device.
+    private lateinit var nativeRecorderConsent: AppSettings
     lateinit var conversations: ConversationController; private set
     lateinit var voiceTransport: GlassesVoiceTransport; private set
     lateinit var requests: GlassesRequests; private set
@@ -2773,6 +2776,37 @@ internal class BridgeService : Service() {
 
     fun cancelNativeLiveArm() { nativeLiveRecorder.cancelArm() }
 
+    // A confirmation dialog is valid only for the FULL link it was opened on.
+    // Stored consent is not a wire authorization: the stock 609 start contract
+    // must be verified before a new automatic admission path is enabled.
+    fun nativeRecorderConsentTarget(): Pair<String, Long>? {
+        if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) return null
+        val device = connection.resolvedClassicAddress?.lowercase(java.util.Locale.ROOT) ?: return null
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(device.uppercase(java.util.Locale.ROOT))) return null
+        return device to linkEpoch
+    }
+
+    fun nativeRecorderConsentDevices(): Set<String> {
+        val stored = nativeRecorderConsent.readStored()
+        return stored.keys().asSequence().filter {
+            android.bluetooth.BluetoothAdapter.checkBluetoothAddress(it.uppercase(java.util.Locale.ROOT)) &&
+                stored.opt(it) == true
+        }.toSet()
+    }
+
+    fun grantNativeRecorderConsent(target: Pair<String, Long>) {
+        check(nativeRecorderConsentTarget() == target) { "안경 연결이 변경되었습니다. 다시 동의하세요." }
+        nativeRecorderConsent.editStored { it.put(target.first, true) }
+        notifyUI()
+    }
+
+    fun revokeNativeRecorderConsent(device: String) {
+        // Also works while disconnected. Never affect another device or the
+        // separately approved one-shot/manual recording or recovery path.
+        nativeRecorderConsent.editStored { it.remove(device) }
+        notifyUI()
+    }
+
     fun recoverNativeLiveRecording() {
         check(nativeLiveControlAllowed()) { "다른 안경·음성 작업을 종료하세요" }
         val device = checkNotNull(connection.resolvedClassicAddress) { "안경 식별 정보 미확인" }
@@ -2983,6 +3017,7 @@ internal class BridgeService : Service() {
         diagnosticTrace.onServiceStarted()
         diagnosticEvent("service", "start version=" + BuildConfig.VERSION_CODE + " commit=" + BuildConfig.GIT_COMMIT)
         settings = AppSettings(this)
+        nativeRecorderConsent = AppSettings(this, "native-recorder-consent")
         nativePresetHandoffEnabled = runCatching { NativeNavigationPresets.handoffEnabled(this) }.getOrDefault(false)
         runCatching { ChatGptSubscription.initialize(this) }
         // Load the durable free budget before any inference request can be admitted (G1-A2).

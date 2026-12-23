@@ -124,6 +124,22 @@ class NativePeerRecorderControlTest {
         assertFalse(beforeClaim.acknowledged)
     }
 
+    @Test fun matchingStopAfterClaimBeforeWriteSuccessWithdrawsAdmission() {
+        val receipt = NativePeerRecorderControl.StartReceipt<String>()
+        val stop = parse(4, code = 1)!!
+        receipt.claim()
+        assertTrue(receipt.offer("early", 10))
+        assertTrue(stop.withdrawsPendingStart("u-1", !receipt.acknowledged))
+        assertFalse(parse(4, uuid = "other", code = 1)!!.withdrawsPendingStart("u-1", !receipt.acknowledged))
+        assertTrue(receipt.settle(false).isEmpty())
+        assertTrue(receipt.settle(true).isEmpty())
+        assertFalse(receipt.acknowledged)
+        val completed = NativePeerRecorderControl.StartReceipt<String>()
+        completed.claim()
+        completed.settle(true)
+        assertFalse(stop.withdrawsPendingStart("u-1", !completed.acknowledged))
+    }
+
     @Test fun peerStartBufferIsBoundedByBytesAndFrameCount() {
         val bytes = NativePeerRecorderControl.StartReceipt<String>()
         bytes.claim()

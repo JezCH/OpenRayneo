@@ -41,7 +41,7 @@ internal object NativePeerRecorderControl {
             uuid == activeUuid || (uuid == null && type == 4 && knownOccupied)
 
         // Anonymous stop is only an occupied-session legacy path, not proof
-        // of a request to withdraw a new unsubmitted start.
+        // of a request to withdraw a new start before ACK write settlement.
         fun withdrawsPendingStart(activeUuid: String, pending: Boolean): Boolean =
             pending && type == 4 && uuid == activeUuid && code in setOf(1, 2)
 

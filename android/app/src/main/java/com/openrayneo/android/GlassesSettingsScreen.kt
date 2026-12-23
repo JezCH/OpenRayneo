@@ -63,7 +63,15 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 }, modifier = Modifier.fillMaxWidth()) { Text("최근 음성 전사 허용 철회") }
             }
         }
-        if (connected || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank() ||
+        // Device-specific consent stays accessible even when glasses are
+        // disconnected. It is not a promise of automatic reception yet.
+        var consentRevision by remember { mutableStateOf(0) }
+        val consentTarget = if (connected) model.service().nativeRecorderConsentTarget() else null
+        val consentDevices = remember(model.state.available, consentTarget, consentRevision) {
+            if (model.state.available) runCatching { model.service().nativeRecorderConsentDevices() }.getOrDefault(emptySet())
+            else emptySet()
+        }
+        if (connected || consentDevices.isNotEmpty() || snapshot.offlineImportBusy || snapshot.offlineImportNotice.isNotBlank() ||
             snapshot.nativeLive.attached || snapshot.nativeLive.notice.isNotBlank()) {
             SettingsSection("안경 자체 녹음") {
                 OpticalStateLine(snapshot.initialization.recorder.label,
@@ -72,6 +80,31 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 val liveEnabled = connected && !live.busy && !live.armed && !snapshot.offlineImportBusy && !snapshot.busy
                 var startMode by remember { mutableStateOf<Int?>(null) }
                 var confirmArm by remember { mutableStateOf(false) }
+                var confirmAutoConsent by remember { mutableStateOf<Pair<String, Long>?>(null) }
+                Text("안경 직접 녹음 자동 수신 동의", style = MaterialTheme.typography.titleMedium)
+                Note("기기별 기본 미동의 · 동의는 이 휴대폰에만 저장됩니다. 순정 시작 요청 검증이 완료되기 전에는 자동 수신이 작동하지 않습니다.")
+                consentTarget?.let { target ->
+                    if (target.first !in consentDevices) {
+                        ToolOutlinedButton(onClick = { confirmAutoConsent = target },
+                            modifier = Modifier.fillMaxWidth()) { Text("현재 안경 자동 수신 동의") }
+                    } else Note("현재 안경 동의 저장됨 · 자동 수신 검증 대기")
+                }
+                consentDevices.sorted().forEach { device ->
+                    val label = if (device == consentTarget?.first) "현재 안경" else "안경 …" + device.takeLast(5)
+                    ToolOutlinedButton(onClick = { model.attempt {
+                        model.service().revokeNativeRecorderConsent(device)
+                        consentRevision++
+                    } }, modifier = Modifier.fillMaxWidth()) { Text("$label 동의 철회") }
+                }
+                confirmAutoConsent?.let { target ->
+                    AlertDialog(onDismissRequest = { confirmAutoConsent = null },
+                        title = { Text("현재 안경의 자동 녹음 수신에 동의") },
+                        text = { Text("순정 시작 요청 검증 후, 안경에서 직접 시작한 녹음을 화면이 꺼져 있어도 휴대폰에 암호화해 저장하도록 허용합니다. 자동 녹음을 시작하거나 AI로 전송하지 않습니다. 주변 사람의 녹음 동의를 확인하고 언제든 철회할 수 있습니다. 현재 버전에서는 동의만 저장됩니다.") },
+                        confirmButton = { TextButton(onClick = { confirmAutoConsent = null
+                            model.attempt { model.service().grantNativeRecorderConsent(target); consentRevision++ }
+                        }) { Text("동의") } },
+                        dismissButton = { TextButton(onClick = { confirmAutoConsent = null }) { Text("취소") } })
+                }
                 if (live.armed) {
                     ToolOutlinedButton(onClick = { model.attempt { model.service().cancelNativeLiveArm() } },
                         modifier = Modifier.fillMaxWidth()) { Text("안경 녹음 수신 대기 취소") }
