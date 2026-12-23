@@ -67,7 +67,7 @@ internal class BridgeService : Service() {
     // Privacy consent is local to this installation and authenticated peer.
     // Do not export it as ordinary settings or inherit it from another device.
     private lateinit var nativeRecorderConsent: AppSettings
-    @Volatile private var nativeRecorderConsentRevision = 0L
+    @Volatile private var nativeRecorderConsentRevisions = emptyMap<String, Long>()
     lateinit var conversations: ConversationController; private set
     lateinit var voiceTransport: GlassesVoiceTransport; private set
     lateinit var requests: GlassesRequests; private set
@@ -2808,7 +2808,8 @@ internal class BridgeService : Service() {
         // Also works while disconnected. Never affect another device or the
         // separately approved one-shot/manual recording or recovery path.
         nativeRecorderConsent.editStored { it.remove(device) }
-        nativeRecorderConsentRevision++
+        nativeRecorderConsentRevisions = nativeRecorderConsentRevisions +
+            (device to ((nativeRecorderConsentRevisions[device] ?: 0L) + 1L))
         nativeLiveRecorder.revokeAutomatic(device)
         nativeOfflineImport.revokeAutomatic(device)
         notifyUI()
@@ -2819,9 +2820,9 @@ internal class BridgeService : Service() {
             deviceSettings.state.initialization.recorder != NativeRecorderState.IDLE) return null
         val target = nativeRecorderConsentTarget() ?: return null
         if (!runCatching { target.first in nativeRecorderConsentDevices() }.getOrDefault(false)) return null
-        val revision = nativeRecorderConsentRevision
+        val revision = nativeRecorderConsentRevisions[target.first] ?: 0L
         val inherited = requests.permission()
-        return target.first to { inherited() && revision == nativeRecorderConsentRevision &&
+        return target.first to { inherited() && revision == (nativeRecorderConsentRevisions[target.first] ?: 0L) &&
             nativeRecorderConsentTarget() == target }
     }
 
@@ -2850,7 +2851,7 @@ internal class BridgeService : Service() {
                                 // Retire only via existing archived UUID + fresh
                                 // IDLE receipt recovery. Failed import retains it.
                                 if (ready()) runCatching {
-                                    nativeLiveRecorder.recover(device, ready)
+                                    nativeLiveRecorder.recover(device) { permission() && nativeLiveControlAllowed() }
                                 }
                             })
                     }.onFailure { onLog("자동 녹음 가져오기 실패 · 원본 및 복구 정보 유지") }

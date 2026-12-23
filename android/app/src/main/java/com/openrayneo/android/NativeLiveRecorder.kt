@@ -584,7 +584,8 @@ internal class NativeLiveRecorder(
                 finish(active, false, "안경 시작 중 중지 요청 · 수신 정리됨 · 실제 녹음 상태 복구 확인 필요")
             } else if (active.accepting && !active.foreign &&
                 request.owns(active.uuid, active.confirmed.occupied) &&
-                (request.type != 1 || (request.sid.orEmpty() == active.sid && request.mode == active.mode))) {
+                (request.type != 1 || (request.sid.orEmpty() == active.sid && request.mode == active.mode &&
+                    (active.automaticPermission == null || request.normalAutomaticStart)))) {
                 peerReply(active, request, if (request.type in setOf(4, 8)) allowed else resumeAllowed)
             }
             return
