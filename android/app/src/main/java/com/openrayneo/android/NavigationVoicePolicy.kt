@@ -30,6 +30,11 @@ internal object NavigationVoicePolicy {
         confirmedDeviation && !arrived && remainingBudget > 0 &&
             originalDestinationKnown && settingsCurrent
 
+    // Provider calculation ownership belongs to the accepted recovery ticket,
+    // not the transient link epoch. Null or a different journey never owns it.
+    fun ownsRecoveryCalculation(calculationOwner: Any?, currentOwner: Any?): Boolean =
+        calculationOwner != null && calculationOwner === currentOwner
+
     fun freshRecoveryDisplay(now: Long, observed: Long, matchingSuccessfulWrite: Boolean,
                              currentMeasuredGuidance: Boolean): Boolean =
         matchingSuccessfulWrite && currentMeasuredGuidance && observed >= 0 &&
