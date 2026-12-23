@@ -97,7 +97,27 @@ internal class NativeLiveRecorder(
     fun recover(device: String, allowed: () -> Boolean) {
         check(!closed && !busy && allowed())
         val s = checkNotNull(stored(device)) { "복구할 EDITH 시작 녹음이 없습니다" }
-        prepare(s, false, allowed)
+        // An offline import can complete after link loss, while the live receipt
+        // survives. Never recreate an accepting writer for an archived UUID.
+        val id = NativeOfflineImport.recordingId(s.device, s.uuid)
+        if (archiveContains(id)) {
+            session = s
+            publish(s, "저장된 녹음의 이전 수신 상태 확인 중")
+            val inherited = requests.permission()
+            val permitted = { inherited() && !closed && session === s && !s.closing && allowed() }
+            requests.withPermission(permitted) { requests.perform({ query() }) { result ->
+                if (session === s && !s.closing && !closed) {
+                    val report = result.getOrNull()
+                    // Keep the receipt on uncertainty or an occupied recorder.
+                    // Only a fresh idle report and the existing archive authorize
+                    // retiring it; no archive/staging/eye-glasses data is deleted.
+                    val retire = permitted() && report?.state == NativeRecorderState.IDLE &&
+                        observed == report && archiveContains(id)
+                    finish(s, retire, if (retire) "저장 완료 녹음 · 이전 수신 상태 정리됨"
+                        else "저장된 녹음 · 안경 대기 상태 미확인 또는 다른 녹음 진행 중 · 복구 정보 유지")
+                }
+            } }
+        } else prepare(s, false, allowed)
     }
     /** Explicit one-shot permission to accept the next glasses-originated
      * recording. Does not send a microphone start command. */
