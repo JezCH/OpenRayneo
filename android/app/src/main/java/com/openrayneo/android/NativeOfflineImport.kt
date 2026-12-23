@@ -20,9 +20,9 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import java.util.concurrent.Executors
 
-/** One explicitly requested offline recording. No source deletion or automatic replay.
- * Authenticated staging checkpoints survive service/process interruption.
- * Re-entry requires a fresh explicit selection and device inventory; no auto replay.
+/** One explicitly requested or consented completed-session offline recording.
+ * No source deletion or automatic replay. Authenticated staging survives interruption.
+ * Re-entry requires fresh selection and inventory; no auto replay.
  * Only authenticated, selected UUID ranges may contribute to the completed record. */
 internal class NativeOfflineImport(
     context: Context, private val main: Handler, private val requests: GlassesRequests,
@@ -62,7 +62,8 @@ internal class NativeOfflineImport(
     private val audioDirectory = context.filesDir
     private val audio = MeetingAudioStore(context.applicationContext)
     private val worker = Executors.newSingleThreadExecutor()
-    private class Transfer(val item: NativeOfflineRecording, val id: String, val allowed: () -> Boolean) {
+    private class Transfer(val item: NativeOfflineRecording, val id: String, val allowed: () -> Boolean,
+                           val automaticDevice: String?, val completedCallback: (() -> Unit)?) {
         lateinit var coverage: NativeRecordingCoverage
         fun closeCoverage(checkpoint: Boolean = false, committed: Boolean = false) {
             if (::coverage.isInitialized) {
@@ -72,6 +73,7 @@ internal class NativeOfflineImport(
                 } finally { coverage.close() }
             }
         }
+        fun retainedBytes(): Int = if (::coverage.isInitialized) coverage.count else 0
         val attemptCoverage = BitSet()
         val size = checkNotNull(item.reportedBytes).toInt()
         var completed = false
@@ -87,6 +89,9 @@ internal class NativeOfflineImport(
         var writeConfirmed = false
         @Volatile var decoding = false
         @Volatile var cancelled = false
+        // A lost link closes ingress immediately, but accepted ranges still
+        // belong to this explicitly selected transfer and can be checkpointed.
+        @Volatile var drainAcceptedOnLinkLoss = false
         @Volatile var committing = false
         var lastProgress = SystemClock.elapsedRealtime()
         var coveredBytes = 0
@@ -97,11 +102,13 @@ internal class NativeOfflineImport(
     @Volatile private var active: Transfer? = null
     @Volatile private var closed = false
     val busy get() = active != null
-    fun start(item: NativeOfflineRecording, device: String, allowed: () -> Boolean) {
+    fun start(item: NativeOfflineRecording, device: String, allowed: () -> Boolean,
+              automaticDevice: String? = null, completed: (() -> Unit)? = null) {
         check(!closed && !busy && allowed() && supports(item)) { "새 녹음 목록과 연결 상태를 확인하세요" }
         val id = recordingId(device, item.uuid)
         check(!repository.hasRecord(id)) { "이미 저장된 안경 녹음입니다" }
-        val job = Transfer(item, id, allowed)
+        check(automaticDevice == null || automaticDevice == device)
+        val job = Transfer(item, id, allowed, automaticDevice, completed)
         // Raw staging plus 16 kHz stereo PCM and bounded overhead.
         val reserve = 16L * 1024 * 1024
         val pcmBytes = job.size.toLong() / 240 * 1280
@@ -208,7 +215,7 @@ internal class NativeOfflineImport(
         job.pendingBytes += bytes
         worker.execute {
             val result = runCatching {
-                if (job.cancelled || closed || job.writerFailed) false
+                if (closed || job.writerFailed || (job.cancelled && !job.drainAcceptedOnLinkLoss)) false
                 else if (data != null) {
                     val from = checkNotNull(offset)
                     val added = job.coverage.add(from, data)
@@ -262,15 +269,32 @@ internal class NativeOfflineImport(
         else if (SystemClock.elapsedRealtime() - job.lastProgress >= 120_000L)
             fail(job, "120초간 새 녹음 데이터 없음 · 원본 유지, 다시 조회 후 시도")
     }
-    fun cancel() { active?.let { fail(it, "가져오기 중지 · 안경 원본 유지") } }
+    fun cancel() { active?.let {
+        // Explicit cancellation also revokes a pending disconnect drain.
+        it.drainAcceptedOnLinkLoss = false
+        fail(it, "가져오기 중지 · 안경 원본 유지")
+    } }
+    fun revokeAutomatic(device: String) {
+        if (active?.automaticDevice == device) cancel()
+    }
     /** Once all bytes and the peer completion have been received, decoding is
      * local work. A Bluetooth disconnect alone must not discard that input. */
-    fun linkLost() { active?.takeUnless { it.decoding }?.let { fail(it, "안경 연결 끊김 · 원본 유지") } }
-    private fun fail(job: Transfer, notice: String) {
+    fun linkLost() {
+        active?.takeUnless { it.decoding }?.let {
+            fail(it, "안경 연결 끊김 · 원본 유지", drainAcceptedOnLinkLoss = true)
+        }
+    }
+    private fun fail(job: Transfer, notice: String, drainAcceptedOnLinkLoss: Boolean = false) {
         if (active !== job) return
         val accepted = synchronized(job) {
             if (job.cancelled || job.committing) false
-            else { job.cancelled = true; true }
+            else {
+                // Publish the drain decision before closing ingress. The FIFO
+                // worker will checkpoint only ranges already admitted by receive().
+                job.drainAcceptedOnLinkLoss = drainAcceptedOnLinkLoss
+                job.cancelled = true
+                true
+            }
         }
         if (!accepted) {
             if (job.committing && !closed) changed(true, "기억 보관함 저장 확정 중")
@@ -283,12 +307,15 @@ internal class NativeOfflineImport(
         if (job.cleanupQueued) return
         job.cleanupQueued = true
         worker.execute {
+            // FIFO cleanup runs after all accepted input tasks. Count actual
+            // persisted coverage, not a stale UI count frozen at disconnect.
             val cleaned = runCatching { job.closeCoverage(checkpoint = true) }.isSuccess
+            val retained = if (cleaned) job.retainedBytes() else 0
             main.post {
                 if (active === job) {
                     active = null
                     if (!closed) changed(false, if (cleaned) {
-                        if (job.coveredBytes > 0) "$notice · 받은 데이터 보존, 같은 항목 재선택" else notice
+                        if (retained > 0) "$notice · 받은 데이터 보존, 같은 항목 재선택" else notice
                     } else "녹음 복구 저장 실패 · 기존 파일과 안경 원본 유지")
                 }
             }
@@ -311,6 +338,12 @@ internal class NativeOfflineImport(
                 val frames = decode(job.coverage, ::running) { pcm -> audio.appendChannels(pcm) }
                 check(running())
                 check(audio.finish() == frames)
+                // Successful write/count alone is not proof of readable audio.
+                // Verify the new encrypted file before committing its archive record.
+                main.post {
+                    if (active === job && running()) changed(true, "저장된 음원 무결성 확인 중")
+                }
+                audio.verifyCompleted(audioId, frames, 2, ::running)
                 val now = System.currentTimeMillis()
                 // Stock list does not prove the capture time or microphone roles.
                 // Use import time and expose that in the title; do not invent speech.
@@ -349,7 +382,14 @@ internal class NativeOfflineImport(
                     notice += " · 수신 데이터 저장소 처리 실패"
                 else if (!committed) notice += " · 받은 데이터 보존, 같은 항목 재선택"
                 main.post {
-                    if (active === job) { active = null; if (!closed) { changed(false, notice); refresh() } }
+                    if (active === job) {
+                        active = null
+                        if (!closed) {
+                            changed(false, notice)
+                            refresh()
+                            if (committed) job.completedCallback?.invoke()
+                        }
+                    }
                 }
             }
         }

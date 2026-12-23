@@ -233,6 +233,7 @@ internal class ConversationController(private val context: Context, private val 
     private var dispatching = false
     private var replayFailed = false
     private var replayReadComplete = false
+    private var replayStartedFromBeginning = false
     private var tail: MeetingAudioStore.GrowingReader? = null
     private var tailSamples = 0L
     private var drainTimeout: Runnable? = null
@@ -920,8 +921,10 @@ internal class ConversationController(private val context: Context, private val 
         cancelASR(); pendingSentences.clear()
         lanes().forEach { laneStarts[it] = old.completedFrames(it).coerceAtMost(old.audioSamples.takeIf { !old.audioPending } ?: samples); inputThrough[it] = laneStarts.getValue(it) }
         tailSamples = recoveryStart(); roundBaseMS = tailSamples / 16
+        if (!live) replayStartedFromBeginning = lanes().all { old.completedFrames(it) == 0L }
         prepareChannels(old.audioChannels, recovering = true)
         tail?.close(); tail = recordings.growing(old.audioId ?: old.id, tailSamples)
+        if (!live) check(tail?.channelCount == old.audioChannels) { "저장 음원 채널과 기록 정보 불일치" }
         liveBackfill = live; deferredProcessing = false
         val token = generation; val epoch = asrEpoch
         val pump = object : Runnable {
@@ -931,10 +934,18 @@ internal class ConversationController(private val context: Context, private val 
                     if (activeASR.values.any { !it.canAcceptReplayAudio() }) { worker.postDelayed(this, 100); return }
                     val pcm = tail?.nextBlock()
                     if (pcm != null) {
+                        if (!live) check(pcm.frames.toLong() <= old.audioSamples - tailSamples) { "저장 음원 길이가 기록 범위를 초과합니다" }
                         val begin = tailSamples; tailSamples += pcm.frames; if (!live) samples = tailSamples; process(pcm, begin)
                         if (token != generation || epoch != asrEpoch || closing || !state.running) return
                     }
-                    else if (!live && tail?.finished == true) { replayReadComplete = true; stop(); return }
+                    else if (!live && tail?.finished == true) {
+                        check(tailSamples == old.audioSamples) { "저장 음원이 기록된 전체 길이에 미달합니다" }
+                        replayReadComplete = true; stop(); return
+                    } else if (!live) {
+                        // Historical replay never has an active writer. A partial
+                        // block or missing terminator cannot become ready by polling.
+                        error("저장 음원이 완전하지 않습니다 · 원본 보존")
+                    }
                     if (live) {
                         val pending = samples - tailSamples > 16000
                         if (record?.processingPending != pending) { record = record?.copy(processingPending = pending); saveRecord() }
@@ -1028,9 +1039,24 @@ internal class ConversationController(private val context: Context, private val 
         if (!closing || !stopWriterReady) return
         drainTimeout?.let(worker::removeCallbacks); drainTimeout = null
         tail?.close(); tail = null; engines.values.forEach { it.flush() }; drainSentences()
-        if (replaying && replayReadComplete && !replayFailed && !deferredProcessing) {
+        if (replaying && replayReadComplete && !replayFailed && !deferredProcessing &&
+            !rawWriteFailed && !metadataFailed && pendingSentences.isEmpty() &&
+            record?.let { row -> (1..row.audioChannels).all { channel ->
+                // Completion must cover every lane, including trailing silence.
+                // Do not infer completion from the last spoken sentence alone.
+                (row.processingCursors[channel.toString()] ?: 0L) >= row.audioSamples
+            } } == true) {
             record?.id?.let { watchdogHeldRecords.remove(it) }
-            record = record?.copy(processingPending = false)
+            record = record?.let { row ->
+                // A full replay of intact audio can resolve an earlier incomplete
+                // transcript. A resumed suffix cannot establish historical gaps.
+                val resolved = replayStartedFromBeginning && !row.audioIncomplete &&
+                    !row.audioPending && !transcriptInterrupted && !captureIncomplete &&
+                    !nativeReinvokeAudioIncomplete && !nativeReinvokeTranscriptIncomplete
+                row.copy(processingPending = false,
+                    transcriptIncomplete = row.transcriptIncomplete && !resolved,
+                    summaryStale = row.summaryStale || (row.transcriptIncomplete && resolved))
+            }
         }
         else if (replaying) { record = record?.copy(processingPending = true); nextBackfillAt = System.currentTimeMillis() + 60_000 }
         if (transcriptOnly) {
@@ -1490,7 +1516,7 @@ internal class ConversationController(private val context: Context, private val 
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
             watchdogRetryUsed = false; watchdogHold = false
             selfGate = selfGateFor(old.source, old.mode, cfg)
-            config = cfg; samples = old.audioSamples; roundId = null; replaying = true; replayFailed = false; replayReadComplete = false; deferredProcessing = false; savingAudio = false
+            config = cfg; samples = old.audioSamples; roundId = null; replaying = true; replayFailed = false; replayReadComplete = false; replayStartedFromBeginning = false; deferredProcessing = false; savingAudio = false
             pendingSentences.clear(); pendingAgent.clear(); manualSpeakers.clear(); inputThrough.clear(); record = old.copy(processingPending = true)
             val persisted = persistActiveRecord()
             initializedGeneration = token
