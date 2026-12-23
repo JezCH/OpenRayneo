@@ -20,6 +20,9 @@ import androidx.activity.viewModels
 import org.json.JSONObject
 
 internal class MainActivity : ComponentActivity() {
+    private companion object {
+        const val PENDING_EXPORT_RECORD = "openrayneo.pendingWavExportRecord"
+    }
     private val model: AppModel by viewModels()
     private var statusOpenRequest by mutableIntStateOf(0)
     private fun acceptStatusIntent(incoming: Intent) {
@@ -54,7 +57,17 @@ internal class MainActivity : ComponentActivity() {
     private var exportRecord: String? = null
     private val exportAudio = registerForActivityResult(ActivityResultContracts.CreateDocument("audio/wav")) { uri ->
         val id = exportRecord; exportRecord = null
-        if (uri != null && id != null) model.exportRecording(id, uri)
+        if (uri != null && id != null) model.attempt { model.exportRecording(id, uri) }
+    }
+    private fun requestRecordingExport(id: String) = model.attempt {
+        check(exportRecord == null) { "현재 오디오 저장 위치 선택을 먼저 마쳐 주세요." }
+        exportRecord = id
+        try {
+            exportAudio.launch("OpenRayneo-meeting-$id.wav")
+        } catch (error: Exception) {
+            exportRecord = null
+            throw error
+        }
     }
     private var dictation by mutableStateOf<PhoneDictation?>(null)
     private var pendingVoice: AnswerSource? = null
@@ -224,6 +237,7 @@ internal class MainActivity : ComponentActivity() {
     }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        exportRecord = savedInstanceState?.getString(PENDING_EXPORT_RECORD)
         acceptStatusIntent(intent)
         if (savedInstanceState == null) receiveExternalHudText(intent)
         enableEdgeToEdge()
@@ -235,7 +249,7 @@ internal class MainActivity : ComponentActivity() {
                         bluetoothPermission = {
                             permissions.launch(arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT))
                         },
-                        exportRecording = { id -> exportRecord = id; exportAudio.launch("OpenRayneo-meeting-$id.wav") },
+                        exportRecording = ::requestRecordingExport,
                         contact = { contact.launch(null) },
                         locationPermission = { locationPermission.launch(arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)) },
                         scan = {
@@ -314,6 +328,11 @@ internal class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(PENDING_EXPORT_RECORD, exportRecord)
     }
 
     override fun onStart() {
