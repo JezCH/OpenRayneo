@@ -85,6 +85,23 @@ class NavigationRecoveryPolicyTest {
         assertTrue(runCatching { plan.afterReroute(replacement) { true } }.isFailure)
     }
 
+    @Test fun inFlightRecoveryCalculationBelongsToExactJourneyNotLinkEpoch() {
+        val accepted = Any()
+        val replacement = Any()
+        assertTrue(NavigationVoicePolicy.ownsRecoveryCalculation(accepted, accepted))
+        // Automatic link reset and voice drain keep the same owner, but do
+        // not permit a second calculation or a premature HUD START.
+        repeat(2) {
+            assertTrue(NavigationVoicePolicy.ownsRecoveryCalculation(accepted, accepted))
+            assertEquals(RecoveryDecision.WAIT, decide(blocked = true))
+        }
+        // User stop or explicit replacement fences a delayed provider result.
+        assertFalse(NavigationVoicePolicy.ownsRecoveryCalculation(accepted, null))
+        assertFalse(NavigationVoicePolicy.ownsRecoveryCalculation(accepted, replacement))
+        assertFalse(NavigationVoicePolicy.ownsRecoveryCalculation(null, null))
+        assertEquals(RecoveryDecision.CANCEL, decide(expired = true, blocked = true))
+    }
+
     @Test fun freshDisplayNeedsExactSuccessfulWriteAndMeasuredObservation() {
         val observed = 1000L
         val expires = observed + NativePhoneGuidance.VALID_FOR_MS
