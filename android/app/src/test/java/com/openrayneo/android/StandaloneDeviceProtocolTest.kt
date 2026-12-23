@@ -124,18 +124,14 @@ class StandaloneDeviceProtocolTest {
 
     @Test fun nativeAnswerRejectsLateMicAndWaitsForPeerCompletion() {
         val p = NativeAnswerTurnPolicy
-        assertTrue(p.acceptAudio(true, "wake1", null, null, null))
-        assertFalse(p.acceptAudio(true, "wake1", "wake1", null, null))
-        assertFalse(p.acceptAudio(true, "wake1", "wake1", "answer1", null))
-        assertFalse(p.acceptAudio(true, "wake1", null, "answer1", null))
-        assertFalse(p.advance(true, "answer1", null, "old-answer"))
-        assertTrue(p.advance(true, "answer1", null, "answer1"))
-        assertTrue(p.advance(true, "answer1", null, ""))
-        assertFalse(p.advance(true, "answer1", "answer1", "answer1"))
-        assertFalse(p.advance(false, "answer1", null, ""))
-        assertTrue(p.acceptAudio(true, "wake2", null, "answer1", "answer1"))
-        assertFalse(p.acceptAudio(false, "wake2", null, "answer1", "answer1"))
-        assertFalse(p.acceptAudio(true, null, null, null, null))
+        assertTrue(p.acceptAudio(true, "wake1", null, false))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", false))
+        assertFalse(p.acceptAudio(true, "wake1", "wake1", true))
+        assertFalse(p.acceptAudio(true, "wake1", null, true))
+        // Reply correlation/one-shot completion is tested on NativeReplyCompletion.
+        assertTrue(p.acceptAudio(true, "wake2", null, false))
+        assertFalse(p.acceptAudio(false, "wake2", null, false))
+        assertFalse(p.acceptAudio(true, null, null, false))
     }
     @Test fun nativeReplyCompletionNeedsAllWritesAndOnePeerSignal() {
         val reply = NativeReplyCompletion("wake-1")
@@ -428,7 +424,14 @@ class StandaloneDeviceProtocolTest {
         peer(3, audio = byteArrayOf(1))
         assertEquals(1, packets)
         transport.stop()
-        assertEquals(2 to 2, writes.last()) // actual current owner can still stop
+        assertEquals(listOf(2 to 2, 7 to 1), writes.takeLast(2))
+        assertFalse(transport.nativeActive)
+        assertTrue(transport.peerVoiceOpen) // local stop is not a physical exit
+        val stopped = writes.toList()
+        transport.stop()
+        assertEquals(stopped, writes)
+        peer(8)
+        assertFalse(transport.peerVoiceOpen)
     }
     @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
@@ -453,6 +456,7 @@ class StandaloneDeviceProtocolTest {
         take(2).done(Result.success(Unit))
         take(9).done(Result.success(Unit))
         assertTrue(transport.reply("answer", "question", wake))
+        assertFalse(transport.reply("duplicate", "question", wake))
         assertEquals(1, writes.size)
         take(2).done(Result.success(Unit))
         assertEquals(1, writes.size)

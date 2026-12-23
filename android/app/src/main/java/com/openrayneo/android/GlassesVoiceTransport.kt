@@ -106,7 +106,7 @@ internal class GlassesVoiceTransport(
 ) {
     var source: ConversationSource? = null; private set
     var wakeId: String? = null; private set
-    var nativeActive = false; private set
+    val nativeActive: Boolean get() = peerVoiceOpen && wakeId != null
     // Peer page evidence is distinct from local capture admission. A refused
     // wake can clear nativeActive without an observed peer type-8 exit.
     // This fact is scoped to this link and never proves physical HUD pixels.
@@ -173,11 +173,8 @@ internal class GlassesVoiceTransport(
     // Physical capture belongs to the wake that started it, not a later
     // peer type-1 that arrived while the previous recording is being saved.
     private var captureWakeId: String? = null
-    private var nativeCode = 0
     private var sequence = 0x7100
     private var lifeTask: String? = null
-    private var lastReply: String? = null
-    private var advancedReply: String? = null
     private var replyCompletion: NativeReplyCompletion? = null
     /** Wake whose final transcript was already sent; later partials would arrive out of order. */
     private var finalSent: String? = null
@@ -200,7 +197,7 @@ internal class GlassesVoiceTransport(
     // Successful local writes are not physical HUD or playback proof. A
     // phone-originated transition must not claim a merely queued/failed reply.
     fun hasSubmittedReply(id: String): Boolean = nativeActive && peerVoiceOpen &&
-        wakeId == id && finalSent == id && lastReply == id.replace("-", "").lowercase() &&
+        wakeId == id && finalSent == id && ownsCurrentNativeCapture() &&
         replyCompletion?.let { it.wake == id && it.allWritten } == true
 
     fun armNavigationExit(id: String, allowed: () -> Boolean): Boolean {
@@ -232,30 +229,9 @@ internal class GlassesVoiceTransport(
         }
     }
     private val client = UUID.randomUUID().toString().replace("-", "")
-    // Navigation and reply deadlines run on the same main owner as received
-    // Assistant frames. Every timer checks the exact reply identity.
+    // Navigation's existing exit scheduler is independent of ordinary replies.
+    // Ordinary writes use RayneoConnection's SPP deadline and real callbacks.
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
-
-    private fun armOrdinaryReplyDeadline(completion: NativeReplyCompletion, waitingForPeer: Boolean) {
-        // App recovery bounds, not inferred firmware timeouts. Allow reading
-        // and a manual next-round action after the local reply writes finish.
-        val delayMs = if (waitingForPeer) 60_000L else 15_000L
-        main.postDelayed({
-            if (replyCompletion !== completion || completion.failed ||
-                !nativeActive || !peerVoiceOpen || wakeId != completion.wake ||
-                !ownsCurrentNativeCapture() || navigationExit.owns(completion.wake) ||
-                completion.allWritten != waitingForPeer) return@postDelayed
-            // No invented ACK and no retry of an ambiguously submitted answer.
-            // The existing record failure/stop path drains the owner and sends
-            // one fenced normal exit. Keep physical page evidence separate.
-            replyCompletion = null
-            nativeWrites.invalidateSession()
-            val reason = if (waitingForPeer) "후속 질문 신호(type11) 대기 시간 초과"
-                else "안경 AI 응답 전송 완료 시간 초과"
-            diagnostic("native reply: ${if (waitingForPeer) "peer completion" else "local writes"} timeout; retiring current capture")
-            failure(reason)
-        }, delayMs)
-    }
     // Restore upstream's actual peer-driven turn boundary. Raw mic level
     // cannot distinguish wearer speech from the glasses' own answer playback.
     // Do not reopen capture until a real wake or correlated completion.
@@ -264,7 +240,7 @@ internal class GlassesVoiceTransport(
 
     fun start(next: ConversationSource) {
         check(source == null || source == next) { "먼저 기존 오디오 기능을 종료하세요" }
-        if (next == ConversationSource.NATIVE) check(nativeActive && nativeCode in 1..6) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
+        if (next == ConversationSource.NATIVE) check(nativeActive) { "먼저 깨우기 명령어(Hey RayNeo 등)로 안경을 깨우고 자동 응답을 켜세요" }
         if (source != next) lifeWrites.captureChanged()
         // A new audio owner supersedes an unclaimed recovery request.
         if (next != ConversationSource.NATIVE || recoveryExitRequested) invalidateUnclaimedPeerExit()
@@ -287,6 +263,7 @@ internal class GlassesVoiceTransport(
             val capturedWake = captureWakeId
             captureWakeId = null
             if (NativeAnswerTurnPolicy.sameWake(capturedWake, wakeId)) {
+                val replyAlreadyStoppedInput = replyCompletion?.allWritten == true
                 replyCompletion = null
                 nativeWrites.invalidateSession()
                 // A real type8 already ended the peer page. Navigation has its
@@ -298,11 +275,11 @@ internal class GlassesVoiceTransport(
                     // a question. Stock tm0/d.v sends phone_exit rc1. Keep the
                     // recorder stop for compatibility, but only on the same
                     // observed ordinary peer page (never after a shared wake).
-                    if (peerVoiceOpen && recoveryPeerWake == capturedWake)
+                    if (!replyAlreadyStoppedInput && peerVoiceOpen && recoveryPeerWake == capturedWake)
                         send(0x0d, 2, JSONObject().put("rc", 2))
                     // Release the local claim so a fresh wake can be admitted.
                     // Do not synthesize type8 or clear peerVoiceOpen.
-                    nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
+                    wakeId = null; finalSent = null
                     queuePeerNormalExit(capturedWake, "owned capture stopped")
                 }
             } else diagnostic("native capture stop: retired wake; newer wake preserved")
@@ -327,10 +304,10 @@ internal class GlassesVoiceTransport(
         if (expectedWake == null || wakeId != expectedWake || ownsCurrentNativeCapture()) return false
         nativeWrites.invalidateSession()
         resetNavigationExit()
-        nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null; replyCompletion = null
+        wakeId = null; finalSent = null; replyCompletion = null
         return true
     }
-    fun disconnected() { invalidateUnclaimedPeerExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; nativeActive = false; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; lastReply = null; advancedReply = null; replyCompletion = null }
+    fun disconnected() { invalidateUnclaimedPeerExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; replyCompletion = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -349,7 +326,7 @@ internal class GlassesVoiceTransport(
         // Keep the exact existing local capture/wake/final/route gates.
         if (StockAssistantWake.isAudio(message)) {
             if (ownsCurrentNativeCapture() && !navigationExit.owns(wakeId) &&
-                NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply))
+                NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, replyCompletion != null))
                 message.audio?.takeIf { it.isNotEmpty() }?.let(audio)
             return
         }
@@ -396,9 +373,9 @@ internal class GlassesVoiceTransport(
                 resetNavigationExit()
                 nativeWakeObserved = true
                 peerVoiceOpen = true
-                nativeActive = true; nativeCode = code; wakeId = UUID.randomUUID().toString()
+                wakeId = UUID.randomUUID().toString()
                 recoveryPeerWake = wakeId
-                lastReply = null; advancedReply = null; finalSent = null; replyCompletion = null
+                finalSent = null; replyCompletion = null
                 wake()
             }
             8 -> {
@@ -406,7 +383,7 @@ internal class GlassesVoiceTransport(
                 val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null
-                nativeWrites.invalidateSession(); resetNavigationExit(); nativeActive = false
+                nativeWrites.invalidateSession(); resetNavigationExit()
                 peerVoiceOpen = false
                 if (hadPeerPage) {
                     if (source == ConversationSource.NATIVE) endRound(true)
@@ -463,11 +440,10 @@ internal class GlassesVoiceTransport(
             return
         }
         if (navigationExit.owns(wakeId)) resetNavigationExit()
-        if (!NativeAnswerTurnPolicy.advance(nativeActive, lastReply, advancedReply, completion.sid)) return
+        // NativeReplyCompletion already consumed the real peer event exactly
+        // once. No second last/advanced SID ledger or synthetic peer-open state.
         replyCompletion = null
         nativeWrites.invalidateSession()
-        advancedReply = lastReply
-        peerVoiceOpen = true
         val ordinaryPeer = recoveryPeerWake == wakeId
         wakeId = UUID.randomUUID().toString()
         recoveryPeerWake = wakeId.takeIf { ordinaryPeer }
@@ -478,7 +454,7 @@ internal class GlassesVoiceTransport(
 
     fun asr(text: String, expectedWake: String) {
         if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) || finalSent == expectedWake) return
-        if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply)) return
+        if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, replyCompletion != null)) return
         nativeWrites.invalidateContent()
         finalSent = expectedWake
         send(0x0d, 4, JSONObject().put("rc", 1))
@@ -488,14 +464,15 @@ internal class GlassesVoiceTransport(
     /** Live, still-changing transcript on the native assistant page, as the official app streams it. */
     fun partial(text: String, expectedWake: String) {
         if (text.isBlank() || !nativeActive || wakeId != expectedWake || navigationExit.owns(expectedWake) || finalSent == expectedWake) return
-        if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, lastReply, advancedReply)) return
+        if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, replyCompletion != null)) return
         send(0x0d, 5, JSONObject().put("text", text).put("final", false))
     }
     fun reply(text: String, query: String, expectedWake: String,
               navigationHandoff: (() -> Boolean)? = null): Boolean {
         if (!nativeActive || wakeId != expectedWake || navigationExit.sent(expectedWake) ||
-            (navigationExit.owns(expectedWake) && navigationHandoff == null) ||
-            lastReply == expectedWake.replace("-", "").lowercase()) return false
+            (navigationExit.owns(expectedWake) &&
+                (navigationHandoff == null || !ownsCurrentNativeCapture())) ||
+            replyCompletion != null) return false
         if (navigationHandoff != null && !armNavigationExit(expectedWake, navigationHandoff)) return false
         // Preserve the normal reading window after answer writes; the independent
         // route fallback covers optional answer delivery that never completes.
@@ -503,7 +480,6 @@ internal class GlassesVoiceTransport(
         val answerWrites = if (exitAttempt != null) NativeNavigationAnswerWrites() else null
         val completion = NativeReplyCompletion(expectedWake)
         replyCompletion = completion
-        lastReply = completion.sid
         val body = JSONObject().put("sub", "workflow").put("vendor", "OpenRayneo").put("uuid", client)
             .put("sid", expectedWake.replace("-", "").lowercase()).put("round", -1).put("timestamp", System.currentTimeMillis() / 1000)
             .put("query", query).put("domain", "chat").put("intent", "chat").put("offline", false)
@@ -541,14 +517,11 @@ internal class GlassesVoiceTransport(
                     main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
                 if (advance) completeReply(completion)
-                else if (completion.allWritten) {
-                    if (exitAttempt == null) armOrdinaryReplyDeadline(completion, waitingForPeer = true)
-                } else sendReply(index + 1)
+                else if (!completion.allWritten) sendReply(index + 1)
             }
         }
         // A queued live hypothesis must not follow the final answer.
         nativeWrites.invalidateContent()
-        if (exitAttempt == null) armOrdinaryReplyDeadline(completion, waitingForPeer = false)
         sendReply(0)
         return !completion.failed
     }
@@ -604,11 +577,8 @@ internal object NativeAnswerTurnPolicy {
     fun sameWake(captureWake: String?, currentWake: String?) =
         captureWake != null && captureWake == currentWake
 
-    fun acceptAudio(active: Boolean, wake: String?, final: String?, answer: String?, advanced: String?) =
-        active && wake != null && final != wake && (answer == null || advanced == answer)
-
-    fun advance(active: Boolean, answer: String?, advanced: String?, receivedSid: String) =
-        active && answer != null && advanced != answer && (receivedSid.isBlank() || receivedSid == answer)
+    fun acceptAudio(active: Boolean, wake: String?, final: String?, replyPending: Boolean) =
+        active && wake != null && final != wake && !replyPending
 }
 
 /** Single-use barrier for one correlated reply. A successful local write is
