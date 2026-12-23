@@ -205,6 +205,14 @@ internal class ConversationController(private val context: Context, private val 
     private var nativeBatchChange = 0L
     private var nativeBatchSize = 0
     private var nativeBatchTimer: Runnable? = null
+    // One fixed writer boundary for the existing endpoint candidate, not
+    // another turn/session owner. All fields are controller-worker owned.
+    private class NativeDrain {
+        var throughFrame: Long? = null
+        var confirmationQueued = false
+        var confirmed = false
+    }
+    private var nativeDrain: NativeDrain? = null
     private var nativePartialPending = false
     private var nativePartialAt = 0L
     private var nativeFinalHoldUntil = 0L
@@ -217,6 +225,7 @@ internal class ConversationController(private val context: Context, private val 
     private fun resetNativeBatch() {
         nativeBatchTimer?.let(worker::removeCallbacks); nativeBatchTimer = null
         nativeBatchWake = null; nativeBatchStart = 0L; nativeBatchChange = 0L; nativeBatchSize = 0
+        nativeDrain = null
     }
     @Volatile private var agentContextGeneration = 0
     private var previous = emptyList<String>()
@@ -523,6 +532,7 @@ internal class ConversationController(private val context: Context, private val 
             if (registered() && state.running) {
                 val base = baseFrame * 1000 / 16000
                 if (state.source == ConversationSource.NATIVE && wake != null && wake == roundId) {
+                    nativeDrain = null
                     nativePartialPending = false
                     // Streaming recognizers also finalize at a maximum length
                     // (15s zipformer/nemotron, 12s SenseVoice). A forced cut
@@ -566,6 +576,7 @@ internal class ConversationController(private val context: Context, private val 
             // current input owner can extend its interim or endpoint state.
             if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
                 if (text.isNotBlank()) {
+                    nativeDrain = null
                     nativePartialPending = true
                     nativePartialAt = android.os.SystemClock.elapsedRealtime()
                     if (nativeBatchWake == wake) nativeBatchChange = nativePartialAt
@@ -577,6 +588,7 @@ internal class ConversationController(private val context: Context, private val 
             if (registered() && state.running && wake == roundId && activeASR[channel] === round) {
                 val changed = if (speaking) nativeSpeechChannels.add(channel) else nativeSpeechChannels.remove(channel)
                 if (changed) {
+                    nativeDrain = null
                     nativeSpeechChangedAt = android.os.SystemClock.elapsedRealtime()
                     if (nativeBatchWake == wake) nativeBatchChange = nativeSpeechChangedAt
                     drainAgent()
@@ -741,16 +753,51 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(segments = record!!.segments, records = repository.records, people = repository.people, activeRecord = record))
         return true
     }
-    // Controller worker only. The ASR queue excludes the chunk currently
-    // executing; compare the existing input cursor against processed samples
-    // instead of treating an empty executor queue as a finished question.
-    private fun nativeInputPending(): Boolean = queuedSamples.get() > 0 ||
-        activeASR.any { (channel, round) ->
-            val info = rounds[round] ?: return@any false
-            val timing = round.timing() ?: return@any false
-            !timing.initialized || timing.processedSamples <
-                ((inputThrough[channel] ?: info.baseFrame) - info.baseFrame).coerceAtLeast(0L)
+    // Controller worker only. Wait for the fixed endpoint boundary, not
+    // an empty moving queue: continuous silent PCM may always leave a chunk
+    // outstanding. Local timing includes the currently executing chunk.
+    private fun nativeInputPending(throughFrame: Long): Boolean = lanes().any { channel ->
+        if ((inputThrough[channel] ?: roundBaseMS * 16) < throughFrame) return@any true
+        val round = activeASR[channel] ?: return@any false
+        val info = rounds[round] ?: return@any false
+        val timing = round.timing() ?: return@any false
+        !timing.initialized || timing.processedSamples < (throughFrame - info.baseFrame).coerceAtLeast(0L)
+    }
+
+    private fun nativeDrainReady(wake: String): Boolean {
+        val token = generation; val contextToken = agentContextGeneration
+        val drain = nativeDrain ?: NativeDrain().also { candidate ->
+            nativeDrain = candidate
+            // Order behind PCM already accepted by the writer. Later PCM
+            // remains live but cannot move this candidate's drain target.
+            writer.post {
+                val through = samples
+                worker.post {
+                    if (token == generation && contextToken == agentContextGeneration &&
+                        roundId == wake && nativeDrain === candidate) {
+                        candidate.throughFrame = through
+                        drainAgent()
+                    }
+                }
+            }
         }
+        val through = drain.throughFrame ?: return false
+        if (nativeInputPending(through)) return false
+        if (!drain.confirmationQueued) {
+            drain.confirmationQueued = true
+            // The ASR executor publishes callbacks before advancing its
+            // processed-sample meter. Let already-posted speech/final
+            // callbacks run before committing the candidate.
+            worker.post {
+                if (token == generation && contextToken == agentContextGeneration &&
+                    roundId == wake && nativeDrain === drain) {
+                    drain.confirmed = true
+                    drainAgent()
+                }
+            }
+        }
+        return drain.confirmed
+    }
 
     private fun drainAgent() {
         if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed || captureIncomplete) return
@@ -767,7 +814,10 @@ internal class ConversationController(private val context: Context, private val 
             if (nativeBatchWake != wake) {
                 resetNativeBatch(); nativeBatchWake = wake; nativeBatchStart = now; nativeBatchChange = now
             }
-            if (nativeBatchSize != pendingAgent.size) { nativeBatchSize = pendingAgent.size; nativeBatchChange = now }
+            if (nativeBatchSize != pendingAgent.size) {
+                nativeDrain = null
+                nativeBatchSize = pendingAgent.size; nativeBatchChange = now
+            }
             // Never execute an earlier sentence while a subsequent interim
             // result is unresolved. Fail closed instead of dispatching a
             // truncated command if recognition stalls or exceeds the limit.
@@ -785,7 +835,8 @@ internal class ConversationController(private val context: Context, private val 
             // produce another final or a speech-active callback. Only check
             // at an otherwise eligible endpoint; reuse the existing batch
             // timer and its original 60s unresolved-turn ceiling.
-            val inputPending = decision.readyAt <= now && nativeInputPending()
+            if (decision.readyAt > now) nativeDrain = null
+            val inputPending = decision.readyAt <= now && !nativeDrainReady(wake)
             if (inputPending && now >= nativeBatchStart + 60_000L) {
                 pauseLive("음성 질문의 마지막 입력 처리가 완료되지 않았습니다. 다시 질문해 주세요")
                 return
