@@ -129,11 +129,18 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
     val localReadKind = if (mobile) NativeStatusQuestion.parseExplicit(draft) else null
     val localSelfStatus = localReadKind == NativeStatusQuestion.Kind.SELF_STATUS
     val localReport = localReadKind == NativeStatusQuestion.Kind.DEVELOPMENT_REPORT
+    val localPhoneStatus = localReadKind == NativeStatusQuestion.Kind.PHONE_STATUS
+    // These explicit reads are already handled locally by BridgeService before
+    // provider dispatch. A disconnected AI model must not hide existing work.
+    val localWorkStatus = localReadKind == NativeStatusQuestion.Kind.WORK ||
+        localReadKind == NativeStatusQuestion.Kind.WORK_RESULT ||
+        localReadKind == NativeStatusQuestion.Kind.PC_WORK
     val localBriefing = mobile && LocalScheduleRead.briefing(draft)
     val localDecision = mobile && NativeStatusQuestion.decisionBrief(draft)
-    val localWorkRead = localBriefing || localDecision
+    val localWorkRead = localBriefing || localDecision || localWorkStatus
     val localPhoneRead = localReadKind == NativeStatusQuestion.Kind.PHONE_BATTERY ||
-        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER || localSelfStatus || localReport || localWorkRead
+        localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER || localSelfStatus || localReport ||
+        localPhoneStatus || localWorkRead
     val localReplay = localReadKind == NativeStatusQuestion.Kind.SHARED_ANSWER
     val providerInputReady = s.available && configured && (if (mobile) model.aiReady else s.computerConnected) && !running && !interactiveBlocked && !toolCaptureBlocked
     // Local reads don't require a configured model, but preserve the existing service and
@@ -581,7 +588,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                         ) {
                             Icon(
                                 Icons.AutoMirrored.Outlined.Send,
-                                if (localReplay) "최근 공유 답변 불러오기" else if (localReport) "개발 리포트 미리보기" else if (localSelfStatus) "EDITH 시스템 상태 직접 조회" else if (localBriefing) "오늘 브리핑 직접 조회" else if (localDecision) "승인 대기 직접 조회" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
+                                if (localReplay) "최근 공유 답변 불러오기" else if (localReport) "개발 리포트 미리보기" else if (localSelfStatus) "EDITH 시스템 상태 직접 조회" else if (localBriefing) "오늘 브리핑 직접 조회" else if (localDecision) "승인 대기 직접 조회" else if (localWorkStatus) "작업 상태 직접 조회" else if (localPhoneStatus) "휴대폰 상태 직접 조회" else if (localPhoneRead) "휴대폰 배터리 직접 조회" else "$destinationLabel(으)로 보내기",
                             )
                         }
                 }
@@ -608,7 +615,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                     }
                     if (mobile && !executeTask) {
                         IconButton(onClick = { autoMemory = suggestMemory && draft.isNotBlank(); memoryQuestion = true },
-                            enabled = !localSelfStatus && !localReport && !localWorkRead && !assistantBusy && !s.migration.busy && draft.length <= 2000,
+                            enabled = !localSelfStatus && !localReport && !localPhoneStatus && !localWorkRead && !assistantBusy && !s.migration.busy && draft.length <= 2000,
                             modifier = Modifier.size(OpticalMetrics.touchTarget)) {
                             Icon(Icons.Outlined.AttachFile, if (suggestionCount > 0) "관련 기억 ${suggestionCount}개 첨부" else "기억 첨부")
                         }
