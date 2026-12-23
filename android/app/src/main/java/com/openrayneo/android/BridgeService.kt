@@ -996,6 +996,7 @@ internal class BridgeService : Service() {
             initialRasterLimits = verifiedNativeNavCapabilities?.raster) { pumpNativeNavigation() }
         route.remainingAutomaticReroutes = rerouteBudget
         try { setPreparedNativeRoute(route, preserveRecovery = recovering) } catch (error: Exception) { route.close(); throw error }
+        if (recovering) checkNotNull(nativeReconnectRoute).trackedRoute = route
         queuedNativeDestination = params.destination
         queuedNativePeerSid = peerSid
         // Initial preparation remains bounded. During link recovery, reuse
@@ -1043,7 +1044,11 @@ internal class BridgeService : Service() {
         if (!preserveRecovery) {
             val retained = nativeReconnectRoute?.trackedRoute
             nativeReconnectRoute = null
-            retained?.close()
+            if (retained != null) {
+                // Fence the display writer before releasing its shared source.
+                nativeStartProbe?.live?.takeIf { it.route === retained }?.close(closeRoute = false)
+                retained.close()
+            }
         }
         if (!preserveVoiceHandoff) {
             nativeRouteRecordDrain = null
@@ -1085,7 +1090,7 @@ internal class BridgeService : Service() {
             notifyUI()
             return nativeStartTestStatus
         }
-        if (recovery != null && (recovery.retryRequired || !recovery.endConfirmed))
+        if (recovery != null && (recovery.retryRequired || (recovery.voiceHandoff && !recovery.endConfirmed)))
             return "순정 내비 복구 보류 · 이전 세션 종료 또는 명시적 재시도 확인 필요"
         if (recovery != null && (route as? OfflineNativeRoute)?.recoveryArrivalPending == true)
             return "순정 내비 복구 대기 · 목적지 도착 여부 확인 중"
@@ -1166,7 +1171,7 @@ internal class BridgeService : Service() {
             plan.settingsCurrent() && tracked?.arrivalConfirmed != true && tracked?.failureReason == null
         val decision = NavigationVoicePolicy.recoveryDecision(routeValid, now >= ticket.deadline,
             activeGuidance, ticket.retryRequired, active != null || !foreground || !viableLink || competing ||
-                !ticket.endConfirmed || state.nativeNavigationClosePending || voiceTransport.peerVoiceOpen ||
+                (ticket.voiceHandoff && !ticket.endConfirmed) || state.nativeNavigationClosePending || voiceTransport.peerVoiceOpen ||
                 voiceTransport.source != null || conversations.state.stopping || speechOutput.speaking ||
                 agent.running || codex.running || wakePending || !configuredNativeProvider(plan.course.provider) ||
                 !offlineLocationAvailable() || state.link.phase != LinkPhase.FULL || preparedNativeRoute != null ||
@@ -1368,7 +1373,7 @@ internal class BridgeService : Service() {
                     route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) == true) {
                     val recovery = nativeReconnectRoute
                     if (liveNativeCanStart(route) &&
-                        (recovery == null || (!recovery.retryRequired && recovery.endConfirmed &&
+                        (recovery == null || (!recovery.retryRequired && (!recovery.voiceHandoff || recovery.endConfirmed) &&
                             (route as? OfflineNativeRoute)?.recoveryArrivalPending != true))) {
                         navigationSwitchStatus = startPreparedNativeRoute(destination, queuedNativePeerSid)
                         notifyUI()
@@ -3523,9 +3528,10 @@ internal class BridgeService : Service() {
                 // invalidates only the newly prepared route, not the accepted course.
                 // Keep the original deadline and old SID; never replay queued writes.
                 if (recoveringLinkEvent && reconnect != null && nativeStartProbe == null) {
-                    if (!reconnect.endConfirmed) reconnect.retryRequired = true
+                    if (reconnect.voiceHandoff && !reconnect.endConfirmed) reconnect.retryRequired = true
+                    // A different link uses authenticated reconnect admission.
+                    // It cannot manufacture an END confirmation for the old SID.
                     reconnect.voiceHandoff = false
-                    reconnect.endConfirmed = true
                 }
                 if (recoveringLinkEvent && preparedNativeRoute != null) {
                     clearPreparedNativeRoute(preserveRecovery = true)
@@ -3577,12 +3583,9 @@ internal class BridgeService : Service() {
                         if (existingRecovery != null) {
                             // Link recovery uses its existing authenticated reinitialization
                             // gates, not a synthetic END from the old connection.
-                            if (!existingRecovery.endConfirmed || !recoveringLinkEvent)
+                            if ((existingRecovery.voiceHandoff && !existingRecovery.endConfirmed) || !recoveringLinkEvent)
                                 existingRecovery.retryRequired = true
-                            if (recoveringLinkEvent) {
-                                existingRecovery.voiceHandoff = false
-                                existingRecovery.endConfirmed = true
-                            }
+                            if (recoveringLinkEvent) existingRecovery.voiceHandoff = false
                             probe?.let(::retireNativeDisplay)
                             clearPreparedNativeRoute(preserveRecovery = true)
                         } else {
@@ -4213,7 +4216,7 @@ internal class BridgeService : Service() {
                 if (nativePendingMatchesRequest(request)) {
                     val ticket = nativeReconnectRoute
                     if (ticket?.retryRequired == true && !state.nativeNavigationClosePending &&
-                        state.ownership == DisplayOwnership.APP && ticket.endConfirmed) {
+                        state.ownership == DisplayOwnership.APP && (!ticket.voiceHandoff || ticket.endConfirmed)) {
                         ticket.retryRequired = false
                         pollNativeReconnectRoute()
                     }
