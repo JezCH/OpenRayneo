@@ -232,8 +232,8 @@ internal class BridgeService : Service() {
     private var nativeCloseTicket: NativeCloseTicket? = null
     // This is an in-memory continuation of an explicitly accepted live route,
     // not a permission to replay a previous device session.
-    private class NativeReconnectRoute(val plan: OfflineNativeRoute.RecoveryPlan,
-        var oldSession: NativeNavigationStartup.Session, val deadline: Long,
+    private class NativeReconnectRoute(var plan: OfflineNativeRoute.RecoveryPlan,
+        var oldSession: NativeNavigationStartup.Session, var deadline: Long,
         var voiceHandoff: Boolean = false) {
         // A local END write is not permission to start a replacement SID.
         var endConfirmed = !voiceHandoff
@@ -796,7 +796,11 @@ internal class BridgeService : Service() {
                                           reroute: OfflineReroute? = null,
                                           selectedKakao: KakaoWalkingRoute.Candidate? = null,
                                           choiceSettingsCurrent: (() -> Boolean)? = null,
-                                          requireCorrectedChoice: Boolean = false): String? {
+                                          requireCorrectedChoice: Boolean = false,
+                                          continuation: NativeReconnectRoute? = null): String? {
+        // Only the existing detached-deviation path may transfer its recovery
+        // ownership through the provider calculation. Other requests are unchanged.
+        check(continuation == null || (reroute != null && peerSid == null))
         if (peerSid != null || phoneNavigationContext?.request?.destination != destination)
             revokePhoneNavigationRetry()
         val selection = nativeProviderSelection()
@@ -838,7 +842,8 @@ internal class BridgeService : Service() {
         // Bind asynchronous calculation to the settings and actual destination
         // accepted for this request. A later preset edit cannot silently redirect it.
         val pending = OfflinePreparation(destination, peerSid, nativePresetConsentEpoch,
-            NativeRoutePreparationTiming.deadline(SystemClock.elapsedRealtime()), provider) {
+            minOf(NativeRoutePreparationTiming.deadline(SystemClock.elapsedRealtime()),
+                continuation?.deadline ?: Long.MAX_VALUE), provider) {
             runCatching {
                 selectedNativeProvider() == provider &&
                     when (provider) {
@@ -912,11 +917,29 @@ internal class BridgeService : Service() {
                 }
                 result.fold({ course ->
                     diagnosticEvent("route-provider", "success=$provider points=${course.course.points.size} steps=${course.turns.size}")
-                    runCatching { prepareCalculatedRoute(course, destination, wire, pending.peerSid, requiresProviderSelection = true,
-                        rerouteBudget = if (reroute == null && provider != "tmap") 1 else 0,
-                        displayDestination = reroute?.displayDestination ?: selectedKakao?.name ?: destination,
-                        recoverySettingsCurrent = pending.settingsCurrent) }
-                        .onFailure {
+                    runCatching {
+                        // The existing preparation identity/deadline check above
+                        // excludes cancelled/stale results. Adopt the new course
+                        // before START; never resurrect the terminal old course.
+                        if (continuation != null) {
+                            check(nativeReconnectRoute == null)
+                            continuation.plan = OfflineNativeRoute.RecoveryPlan(course, wire,
+                                destination, checkNotNull(reroute).displayDestination, 0, pending.settingsCurrent)
+                            continuation.deadline = minOf(continuation.deadline,
+                                course.expiresAtElapsedMs ?: Long.MAX_VALUE)
+                            continuation.trackedRoute = null
+                            continuation.retryRequired = false
+                            nativeReconnectRoute = continuation
+                        }
+                        prepareCalculatedRoute(course, destination, wire, pending.peerSid, requiresProviderSelection = true,
+                            rerouteBudget = if (reroute == null && provider != "tmap") 1 else 0,
+                            displayDestination = reroute?.displayDestination ?: selectedKakao?.name ?: destination,
+                            recoverySettingsCurrent = pending.settingsCurrent, recovering = continuation != null)
+                    }.onFailure {
+                            if (continuation != null && nativeReconnectRoute === continuation) {
+                                clearPreparedNativeRoute(preserveRecovery = true)
+                                continuation.retryRequired = true
+                            }
                             diagnosticFailure("navigation-prepare", it)
                             nativeStartTestStatus = "순정 경로 준비 실패 · GPS/연결 상태 확인"
                             if (pending.peerSid == null && reroute == null) queueNativeRouteFailureNotice(nativeStartTestStatus)
@@ -1225,9 +1248,13 @@ internal class BridgeService : Service() {
             // gets a fresh GPS origin and constructs a zero-budget replacement.
             source.remainingAutomaticReroutes--
             clearPreparedNativeRoute()
+            // OfflinePreparation temporarily owns the accepted destination.
+            // Its identity fence prevents a cancelled calculation from
+            // reinstalling this ticket. Only a successful new course is retained.
+            ticket.trackedRoute = null
             diagnosticEvent("route-provider", "detached confirmed deviation; same-provider reroute after voice drain")
             nativeStartTestStatus = requestOfflineNativeRoute(replacement.destination,
-                NaverVoiceCommand.Mode.WALK, reroute = replacement)
+                NaverVoiceCommand.Mode.WALK, reroute = replacement, continuation = ticket)
                 ?: "재탐색 취소 · 선택한 공급자 해제"
             notifyUI()
             return
