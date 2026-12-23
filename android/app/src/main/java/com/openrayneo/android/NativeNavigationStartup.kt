@@ -164,6 +164,10 @@ internal object NativeNavigationStartup {
         private var nextGuidanceSequence = 1L
         private var lastMeasuredGuidanceAt = -1L
         private var lastWeakGuidanceAt = -1L
+        // Bounded same-SID correspondence; the live owner checks actual write completion.
+        private val recentMeasuredGuidance = linkedMapOf<Long, Long>()
+        var hudFirstMeasuredAt: Long? = null
+            private set
         private var rasterLimits: NativeNavigationCapabilities.RasterLimits? = null
         private var raster: NativeRasterTransfer? = null
 
@@ -204,6 +208,7 @@ internal object NativeNavigationStartup {
             if (guidance !in 1L until nextGuidanceSequence) return
             val elapsed = uint(body, "hud_first_frame_ms") ?: return
             if (hudFirstFrameMs == null) hudFirstFrameMs = elapsed
+            recentMeasuredGuidance[guidance]?.let { hudFirstMeasuredAt = it }
         }
 
         /** Use only limits from this authenticated connection's actual 0x31 reply. */
@@ -425,6 +430,11 @@ internal object NativeNavigationStartup {
             route = identity
             if (parameters.profile == Profile.RASTER_FRAME && raster == null) {
                 raster = NativeRasterTransfer(identity, checkNotNull(rasterLimits))
+            }
+            if (!snapshot.gpsSignalWeak && !snapshot.arrival) {
+                recentMeasuredGuidance[nextGuidanceSequence] = snapshot.observedAtMs
+                if (recentMeasuredGuidance.size > 16)
+                    recentMeasuredGuidance.remove(recentMeasuredGuidance.keys.first())
             }
             nextGuidanceSequence++
             if (snapshot.gpsSignalWeak) lastWeakGuidanceAt = snapshot.observedAtMs
