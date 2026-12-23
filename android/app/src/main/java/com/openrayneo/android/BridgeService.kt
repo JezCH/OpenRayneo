@@ -2112,6 +2112,204 @@ internal class BridgeService : Service() {
     private var mediaCaptureTimeout: Runnable? = null
     /** Start of the open capture attempt; reported once in its `caption-session` row. */
     private var mediaCaptureEpoch = 0L
+    // The accepted native subtitle SID owns automatic capture, independently
+    // of the phone-originated legacy media page and its capture attempt ID.
+    private var automaticSubtitleSid: String? = null
+    @Volatile private var automaticCaptureId: String? = null
+    private val automaticRecovery = AutomaticPlaybackRecovery()
+    private var automaticNormalStop = false
+    private var automaticSuppressed = false
+    private var automaticStatus = ""
+    private var automaticNotice: String? = null
+    private var automaticNoticeSent: String? = null
+    private var automaticCallbackRegistered = false
+    private var automaticObservationAt = 0L
+    private var automaticObservedPlaying: Boolean? = null
+    val unifiedCaptionActive get() = automaticSubtitleSid != null && translator.active
+    val unifiedCaptionDetail get() = automaticStatus
+    val unifiedPlaybackAttempt get() = automaticCaptureId != null
+
+    private fun automaticSubtitleCurrent(): Boolean =
+        automaticSubtitleSid != null && !destroyed && foreground &&
+            state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            state.ownership == DisplayOwnership.APP && state.intent == DisplayIntent.Translation &&
+            state.session?.nativeSubtitle?.sid == automaticSubtitleSid &&
+            state.session?.phase != PagePhase.CLOSING && state.error == null && state.audio.phase != AudioPhase.FAILED && translator.active
+
+    private fun automaticStatus(detail: String, notice: String? = null) {
+        if (automaticStatus == detail && automaticNotice == notice) return
+        automaticStatus = detail
+        if (automaticNotice != notice) automaticNoticeSent = null
+        automaticNotice = notice
+        diagnosticEvent("caption-input", detail, snapshot = true)
+        notifyUI()
+    }
+
+    private fun stopAutomaticPlayback(reason: String, expected: Boolean = true) {
+        if (automaticCaptureId == null || mediaCaptionState.phase == MediaCapturePhase.STOPPING) return
+        automaticNormalStop = expected
+        stopMediaCaption(reason)
+    }
+
+    private val automaticAudioManager by lazy { getSystemService(android.media.AudioManager::class.java) }
+    private val automaticPlaybackCallback = object : android.media.AudioManager.AudioPlaybackCallback() {
+        override fun onPlaybackConfigChanged(configs: MutableList<android.media.AudioPlaybackConfiguration>?) {
+            if (automaticSubtitleSid != null) {
+                main.removeCallbacks(automaticPlaybackTick)
+                main.post(automaticPlaybackTick)
+            }
+        }
+    }
+
+    /** Public routing predicts USAGE_MEDIA output, not another player's actual
+     * routing. Never infer routing merely from connected Bluetooth devices. */
+    private fun automaticOutputHint(): CaptionOutputHint = runCatching {
+        val attributes = android.media.AudioAttributes.Builder()
+            .setUsage(android.media.AudioAttributes.USAGE_MEDIA).build()
+        val routes = automaticAudioManager.getAudioDevicesForAttributes(attributes).map { device ->
+            when (device.type) {
+                android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER,
+                android.media.AudioDeviceInfo.TYPE_BLE_SPEAKER -> CaptionOutputHint.AUDIBLE
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
+                android.media.AudioDeviceInfo.TYPE_WIRED_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_BLE_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_USB_HEADSET,
+                android.media.AudioDeviceInfo.TYPE_HEARING_AID -> CaptionOutputHint.PRIVATE
+                // A2DP by itself could be a speaker. Only inspect the routed
+                // device's class when the existing Bluetooth grant allows it.
+                android.media.AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> automaticA2dpHint(device.address)
+                else -> CaptionOutputHint.UNKNOWN
+            }
+        }
+        when {
+            routes.any { it == CaptionOutputHint.AUDIBLE } -> CaptionOutputHint.AUDIBLE
+            routes.isNotEmpty() && routes.all { it == CaptionOutputHint.PRIVATE } -> CaptionOutputHint.PRIVATE
+            else -> CaptionOutputHint.UNKNOWN
+        }
+    }.getOrDefault(CaptionOutputHint.UNKNOWN)
+
+    private fun automaticA2dpHint(address: String): CaptionOutputHint = runCatching {
+        if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address) ||
+            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED)
+            return@runCatching CaptionOutputHint.UNKNOWN
+        val adapter = getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        val deviceClass = adapter?.getRemoteDevice(address)?.bluetoothClass?.deviceClass
+        when (deviceClass) {
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_HEADPHONES,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_WEARABLE_HEADSET -> CaptionOutputHint.PRIVATE
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_LOUDSPEAKER,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_HIFI_AUDIO,
+            android.bluetooth.BluetoothClass.Device.AUDIO_VIDEO_CAR_AUDIO -> CaptionOutputHint.AUDIBLE
+            else -> CaptionOutputHint.UNKNOWN
+        }
+    }.getOrDefault(CaptionOutputHint.UNKNOWN)
+
+    private val automaticPlaybackTick = object : Runnable {
+        override fun run() {
+            if (!automaticSubtitleCurrent()) { endAutomaticSubtitle("안경 자막 종료"); return }
+            if (state.session?.nativePaused == true) {
+                stopAutomaticPlayback("안경 자막 일시정지")
+            } else if (!automaticSuppressed) {
+                val now = SystemClock.elapsedRealtime()
+                val playing = runCatching {
+                    automaticAudioManager.isMusicActive || automaticAudioManager.activePlaybackConfigurations.any {
+                        it.audioAttributes.usage in setOf(android.media.AudioAttributes.USAGE_MEDIA,
+                            android.media.AudioAttributes.USAGE_GAME, android.media.AudioAttributes.USAGE_UNKNOWN)
+                    }
+                }.getOrNull()
+                automaticObservedPlaying = playing
+                automaticObservationAt = now
+                val route = if (playing == true || automaticCaptureId != null) automaticOutputHint() else CaptionOutputHint.UNKNOWN
+                translator.automaticPlaybackHint(playing == true, route)
+                val status = ShizukuPlayback.status()
+                val audioGranted = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                val ready = status == ShizukuPlayback.Status.READY && audioGranted
+                automaticRecovery.observe(now, playing, ready)
+                val blocked = translator.automaticPlaybackBlock()
+                when {
+                    !ready -> {
+                        stopAutomaticPlayback("재생음 권한 또는 연결 종료", expected = false)
+                        val notice = if (!audioGranted) "재생음 오디오 권한 필요" else when (status) {
+                            ShizukuPlayback.Status.OFFLINE -> "Shizuku 실행 필요"
+                            ShizukuPlayback.Status.PERMISSION -> "Shizuku 승인 필요"
+                            else -> "Shizuku 미지원"
+                        }
+                        automaticStatus("주변 자막 유지 · " + if (!audioGranted) notice else status.detail, notice)
+                    }
+                    blocked != null -> {
+                        stopAutomaticPlayback("자동 재생음 설정 미지원")
+                        automaticStatus("주변 자막 유지 · " + blocked, blocked)
+                    }
+                    automaticRecovery.idleExpired(now) -> {
+                        stopAutomaticPlayback("미디어 재생 대기")
+                        automaticStatus("주변 자막 · 재생 대기")
+                    }
+                    !mediaCaptionState.busy && automaticRecovery.shouldStart(now, playing) -> startAutomaticPlayback()
+                    !mediaCaptionState.busy && automaticRecovery.exhausted && playing == true ->
+                        automaticStatus("주변 자막 유지 · 재생음 복구 한도 도달", "재생음 연결 확인 필요")
+                    !mediaCaptionState.busy && playing != true ->
+                        automaticStatus("주변 자막 · 재생 대기")
+                }
+            }
+            val notice = automaticNotice
+            if (notice != null && notice != automaticNoticeSent && state.session?.phase == PagePhase.READY &&
+                state.session?.nativePaused != true && translator.showAutomaticInputNotice(notice)) automaticNoticeSent = notice
+            if (automaticSubtitleCurrent()) main.postDelayed(this, 750)
+        }
+    }
+
+    private fun beginAutomaticSubtitle(sid: String) {
+        automaticSubtitleSid = sid
+        automaticRecovery.reset()
+        automaticNormalStop = false
+        automaticSuppressed = false
+        automaticStatus = "주변 자막 · 재생음 준비 확인 중"
+        automaticNotice = null; automaticNoticeSent = null
+        automaticObservedPlaying = null; automaticObservationAt = 0L
+        diagnosticEvent("caption-input", translator.automaticPlaybackConfiguration(), snapshot = true)
+        if (!automaticCallbackRegistered) automaticCallbackRegistered = runCatching {
+            automaticAudioManager.registerAudioPlaybackCallback(automaticPlaybackCallback, main)
+        }.isSuccess
+        main.removeCallbacks(automaticPlaybackTick)
+        main.post(automaticPlaybackTick)
+    }
+
+    private fun endAutomaticSubtitle(reason: String?) {
+        automaticSubtitleSid = null
+        automaticSuppressed = false
+        automaticStatus = ""
+        automaticNotice = null; automaticNoticeSent = null
+        main.removeCallbacks(automaticPlaybackTick)
+        if (automaticCallbackRegistered) {
+            automaticCallbackRegistered = false
+            runCatching { automaticAudioManager.unregisterAudioPlaybackCallback(automaticPlaybackCallback) }
+        }
+        stopAutomaticPlayback(reason ?: "안경 자막 종료")
+    }
+
+    /** No permission dialog or automatic MediaProjection fallback. The
+     * existing authorized shell service remains the only automatic provider. */
+    private fun startAutomaticPlayback() {
+        if (!automaticSubtitleCurrent() || mediaCaptionState.busy || automaticSuppressed) return
+        val id = java.util.UUID.randomUUID().toString()
+        if (!translator.attachAutomaticPlayback(id)) return
+        automaticCaptureId = id
+        automaticNormalStop = false
+        val options = MediaCaptionOptions(backend = MediaCaptionBackend.SHIZUKU)
+        mediaCaptureEpoch = System.currentTimeMillis()
+        mediaCaptionState = MediaCaptionState(MediaCapturePhase.STARTING, id, options, "통합 자막 · 재생음 연결 중")
+        automaticStatus("주변 자막 유지 · 재생음 연결 중")
+        try {
+            checkNotNull(startForegroundService(MediaPlaybackCaptureService.startIntent(this, id, options, null, null)))
+            mediaCaptureTimeout = Runnable {
+                if (mediaCaptionState.id == id && mediaCaptionState.phase == MediaCapturePhase.STARTING)
+                    stopMediaCaption("재생음 PCM 대기 시간 초과 · 주변 자막 유지")
+            }.also { main.postDelayed(it, 15_000) }
+            notifyUI()
+        } catch (error: Exception) {
+            stopMediaCaption(error.message ?: "재생음 연결 실패 · 주변 자막 유지")
+        }
+    }
     lateinit var speechOutput: KoreanSpeechOutput; private set
     var state = GlassesState(); private set
     val status get() = state.link.detail
@@ -2685,11 +2883,11 @@ internal class BridgeService : Service() {
         if (c.running && !c.stopping) return CaptureStop(
             "record-${conversations.activityGeneration}", if(c.reprocessing) "재전사 중지" else "기록 중지", "record")
         val media = mediaCaptionState
-        if (media.busy && media.phase != MediaCapturePhase.STOPPING && media.id != null)
+        if (automaticCaptureId == null && media.busy && media.phase != MediaCapturePhase.STOPPING && media.id != null)
             return CaptureStop("media-${media.id}", "영상 자막 종료", "media")
         if (wakePending && wakeRequest != null)
             return CaptureStop("wake-$wakeGeneration", "호출 중지", "wake")
-        if (translator.active && !media.busy) return CaptureStop(
+        if (translator.active && (!media.busy || automaticCaptureId != null)) return CaptureStop(
             "translation-${translator.activityGeneration}", if(translator.wakeActive) "호출 중지" else "통역·자막 종료",
             if(translator.wakeActive) "wake" else "translation")
         return null
@@ -3000,7 +3198,10 @@ internal class BridgeService : Service() {
                 }
             })
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
-            if (mediaCaptionState.busy) stopMediaCaption(translator.status)
+            if (automaticSubtitleSid != null) {
+                endAutomaticSubtitle(translator.status)
+                if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
+            } else if (mediaCaptionState.busy) stopMediaCaption(translator.status)
             else if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
         }
         audio = PromptAudio { left, right ->
@@ -3083,6 +3284,12 @@ internal class BridgeService : Service() {
             disconnect()
         } else if (intent?.action == "STOP_STATUS_CAPTURE") {
             if (foreground) handleNotificationCaptureStop(intent) else stopSelf(startId)
+        } else if (intent?.action == "STOP_MEDIA_CAPTURE") {
+            // The immutable notification is scoped to one attempt, even before
+            // the media service has bound back to this already-running owner.
+            if (foreground && !destroyed) {
+                intent.getStringExtra("id")?.let(::stopMediaCaptureByUser)
+            } else stopSelf(startId)
         } else if (intent?.action == "CANCEL_LOCAL_TIMER") {
             if (foreground) {
                 executeLocalClockCommand(LocalClockPolicy.Command(LocalClockPolicy.Kind.TIMER_CANCEL))
@@ -3374,7 +3581,8 @@ internal class BridgeService : Service() {
                 }
                 // The translator runs only while the glasses show its window; any other page, link loss or yield stops it.
                 // On link loss the intent would otherwise survive and reopen an orphan window after reconnecting.
-                if (mediaCaptionState.busy) {
+                if (automaticSubtitleSid != null && !automaticSubtitleCurrent()) endAutomaticSubtitle("안경 자막 또는 연결 종료")
+                if (mediaCaptionState.busy && automaticCaptureId == null) {
                     if (mediaCaptionState.phase != MediaCapturePhase.STOPPING && (!state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || state.ownership != DisplayOwnership.APP || state.error != null)) {
                         val matchingPeerEnd = currentEvent is GlassesEvent.SessionSignal &&
                             previous.session?.id == currentEvent.id && previous.mediaCaptionMode &&
@@ -3402,8 +3610,11 @@ internal class BridgeService : Service() {
                 if (beforeSubtitle != null && afterSubtitle != null &&
                     beforeSubtitle.id == afterSubtitle.id && afterSubtitle.nativeSubtitle != null &&
                     afterSubtitle.receivesGlassesAudio &&
-                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused)
+                    beforeSubtitle.nativePaused != afterSubtitle.nativePaused) {
                     translator.setNativeAudioPaused(afterSubtitle.nativePaused)
+                    if (automaticSubtitleSid != null && afterSubtitle.nativePaused && automaticCaptureId != null)
+                        stopAutomaticPlayback("안경 자막 일시정지")
+                }
                 updateAnswerClearTimer()
                 if (state.displayDescription != previous.displayDescription) onLog(state.displayDescription)
                 transition.effects.forEach { effect ->
@@ -6109,6 +6320,7 @@ internal class BridgeService : Service() {
             nativeSubtitleRequests.add(request.sid)
             if (nativeSubtitleRequests.size > 64) nativeSubtitleRequests.remove(nativeSubtitleRequests.first())
             noteNativeMenu(0x13, "세션 시작 · ${request.mode}→${negotiated.mode} · 적용 ${negotiated.source}/${negotiated.target} · 안경 표시 확인 필요")
+            beginAutomaticSubtitle(request.sid)
         }.onFailure { error ->
             diagnosticFailure("native-caption-start", error)
             diagnosticEvent("native-gate", "protocol=0x13 blockedAt=$stage phase=${state.link.phase.name} foreground=$foreground mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")}")
@@ -6272,7 +6484,9 @@ internal class BridgeService : Service() {
 
     fun attachMediaCapture(id: String, stop: (String?) -> Unit): Boolean {
         if (destroyed || mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.STARTING ||
-            !state.mediaCaptionMode || state.link.phase != LinkPhase.FULL || state.disconnecting || mediaCaptureStop != null) return false
+            !(state.mediaCaptionMode || (automaticCaptureId == id && automaticSubtitleCurrent() &&
+                state.session?.nativePaused != true)) || state.link.phase != LinkPhase.FULL || state.disconnecting ||
+            mediaCaptureStop != null) return false
         mediaCaptureStop = stop
         return true
     }
@@ -6281,11 +6495,32 @@ internal class BridgeService : Service() {
         if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.STARTING) return
         mediaCaptureTimeout?.let(main::removeCallbacks); mediaCaptureTimeout = null
         mediaCaptionState = mediaCaptionState.copy(phase = MediaCapturePhase.CAPTURING, detail = if (mediaCaptionState.options.backend == MediaCaptionBackend.SHIZUKU) "화면 공유 없는 재생음 수집 중" else "휴대폰 내부 재생음 수집 중")
+        if (automaticCaptureId == id) automaticStatus("통합 자막 · 재생음 PCM 수신 · 음성 확인 중")
         notifyUI()
     }
 
     /** Audio worker; LiveTranslator's synchronized lease prevents old PCM entering a newer session. */
-    fun acceptMediaPcm(id: String, pcm: ShortArray, count: Int, nonzero: Boolean = false): Boolean = translator.acceptMedia(id, pcm, count, nonzero)
+    fun acceptMediaPcm(id: String, pcm: ShortArray, count: Int, nonzero: Boolean = false): Boolean =
+        if (automaticCaptureId == id) translator.acceptAutomaticPlayback(id, pcm, count)
+        else translator.acceptMedia(id, pcm, count, nonzero)
+
+    /** Capture timeout must not stop a different attempt or the native HUD. */
+    fun stopMediaCaptureAttempt(id: String, reason: String) {
+        if (mediaCaptionState.id == id) stopMediaCaption(reason)
+    }
+
+    fun stopMediaCaptureByUser(id: String) {
+        if (mediaCaptionState.id != id) return
+        // Latch explicit stop even if an earlier failure/idle stop is already
+        // tearing down the same attempt. A late terminal callback cannot retry.
+        if (automaticCaptureId == id) {
+            automaticSuppressed = true
+            automaticNormalStop = false
+            translator.detachAutomaticPlayback(id)
+            automaticStatus("주변 자막 유지 · 재생음 수동 중지")
+        }
+        stopMediaCaption()
+    }
 
     fun mediaCaptureStats(id: String, samples: Long, dropped: Long, rms: Double, firstPcmMs: Long?, heard: Boolean) {
         if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.CAPTURING) return
@@ -6297,6 +6532,12 @@ internal class BridgeService : Service() {
                 heard && samples == dropped -> "재생음 감지 · 음성 인식 입력 대기"
                 else -> "휴대폰 내부 재생음 수집 중"
             })
+        if (automaticCaptureId == id && automaticObservedPlaying == true &&
+            SystemClock.elapsedRealtime() - automaticObservationAt < 2_000) {
+            if (!heard && samples >= 48_000)
+                automaticStatus("주변 자막 유지 · 재생음 무음 또는 캡처 제한", "재생음 무음·캡처 제한 확인")
+            else if (heard) automaticStatus("통합 자막 · 재생음 신호 수신")
+        }
         notifyUI()
     }
 
@@ -6305,8 +6546,13 @@ internal class BridgeService : Service() {
         if (mediaCaptionState.phase == MediaCapturePhase.STOPPING) return
         mediaCaptureTimeout?.let(main::removeCallbacks); mediaCaptureTimeout = null
         mediaCaptionState = mediaCaptionState.copy(phase = MediaCapturePhase.STOPPING, detail = reason ?: "미디어 캡처 종료 중")
-        if (translator.mediaSessionId == id) translator.stop(reason)
-        if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
+        if (automaticCaptureId == id) {
+            translator.detachAutomaticPlayback(id)
+            if (reason == null) automaticSuppressed = true
+        } else {
+            if (translator.mediaSessionId == id) translator.stop(reason)
+            if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
+        }
         val stop = mediaCaptureStop
         if (stop == null) {
             stopService(Intent(this, MediaPlaybackCaptureService::class.java))
@@ -6329,12 +6575,30 @@ internal class BridgeService : Service() {
         // One row per attempt, with its own counters, then a cleared state: the next
         // attempt (and every later snapshot) starts from zero instead of this attempt's
         // totals. The ASR final count belongs to this attempt until the state is cleared.
-        val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, translator.mediaFinalCount, reason)
-        mediaCaptionState = cleared
+        val automatic = automaticCaptureId == id
+        val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, if (automatic) 0 else translator.mediaFinalCount, reason)
+        mediaCaptionState = if (automatic) MediaCaptionState() else cleared
         mediaCaptureEpoch = 0L
-        if (translator.mediaSessionId == id) translator.stop(reason)
+        if (automatic) {
+            translator.detachAutomaticPlayback(id)
+            automaticCaptureId = null
+            val expected = automaticNormalStop
+            automaticNormalStop = false
+            if (reason == null && !expected) automaticSuppressed = true
+            if (automaticSubtitleCurrent()) {
+                if (automaticSuppressed) automaticStatus("주변 자막 유지 · 재생음 수동 중지")
+                else if (expected) automaticStatus("주변 자막 · 재생 대기")
+                else {
+                    automaticRecovery.failed(SystemClock.elapsedRealtime())
+                    automaticStatus("주변 자막 유지 · 재생음 연결 실패",
+                        if (automaticRecovery.exhausted) "재생음 연결 확인 필요" else "재생음 연결 복구 중")
+                }
+            }
+        } else {
+            if (translator.mediaSessionId == id) translator.stop(reason)
+            if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
+        }
         diagnosticEvent("caption-session", summary + NexusTimeline.mediaRunTag(id))
-        if (state.mediaCaptionMode) dispatch(GlassesEvent.PauseDisplay)
         notifyUI()
     }
 
@@ -6365,6 +6629,7 @@ internal class BridgeService : Service() {
             if (state.session?.nativeSubtitle?.phoneOriginated != true) {
                 translator.stop(); error("실시간 자막 화면을 시작하지 못했습니다")
             }
+            state.session?.nativeSubtitle?.sid?.let(::beginAutomaticSubtitle)
         }
         if (wake && translator.wakeActive) dispatch(GlassesEvent.TranslationText(TranslationView("한국어 호출 대기", KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds")).phrases.first() + ", 질문하세요")))
     }
@@ -6845,6 +7110,7 @@ internal class BridgeService : Service() {
             translator.start(settings.read(), local = local, bundled = bundled)
             dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone("ko-KR", "en-US")))
             check(translator.active && state.intent == DisplayIntent.Translation && state.session?.nativeSubtitle?.phoneOriginated == true) { "번역 화면을 시작하지 못했습니다" }
+            state.session?.nativeSubtitle?.sid?.let(::beginAutomaticSubtitle)
         } catch (error: Exception) {
             translator.stop(error.message ?: "번역 시작 실패")
             if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
@@ -6864,7 +7130,8 @@ internal class BridgeService : Service() {
             headphonesOnly = config.optString("ttsOutput") != "media")
     }
     fun stopTranslation() {
-        if (mediaCaptionState.busy) { stopMediaCaption(); return }
+        if (automaticSubtitleSid != null) endAutomaticSubtitle("사용자가 안경 자막 종료")
+        else if (mediaCaptionState.busy && automaticCaptureId == null) { stopMediaCaption(); return }
         translator.stop(); if (state.intent == DisplayIntent.Translation) dispatch(GlassesEvent.PauseDisplay)
     }
     fun openStandby() {
@@ -8772,13 +9039,14 @@ internal class BridgeService : Service() {
             alwaysOnResumePending, audioLevels.coordinatorState().phase.name, c.mode == ConversationMode.ENROLL)
         val activities = buildList {
             if(c.running || c.stopping || alwaysOnResumePending) add(capture.label)
-            if(mediaCaptionState.busy) add("미디어 자막 " + when(mediaCaptionState.phase) {
+            if(unifiedCaptionActive) add("실시간 자막")
+            else if(mediaCaptionState.busy && !unifiedPlaybackAttempt) add("미디어 자막 " + when(mediaCaptionState.phase) {
                 MediaCapturePhase.CAPTURING -> "실행 중"
                 MediaCapturePhase.STOPPING -> "종료 중"
                 else -> "준비 중"
             })
             if(translator.wakeActive || wakePending) add("호출 대기")
-            else if(translator.active && !mediaCaptionState.busy) add(if(translator.captionOnly) "주변 자막" else "통역")
+            else if(translator.active && !mediaCaptionState.busy && !unifiedCaptionActive) add(if(translator.captionOnly) "주변 자막" else "통역")
             if(speechOutput.speaking) add("음성 출력 중")
             if(c.summarizing) add("기록 요약 중")
             if(agent.running || voiceAiPending) add("AI 응답 대기")
@@ -8834,7 +9102,12 @@ internal class BridgeService : Service() {
         hostVisibilityRevision++
         diagnosticEvent("service", "stop")
         try {
+            val hadMediaCapture = mediaCaptionState.busy
+            endAutomaticSubtitle("안경 연결 서비스 종료")
             if (mediaCaptionState.busy) stopMediaCaption("안경 연결 서비스 종료")
+            // The BridgeService handler is about to be cleared: its delayed
+            // stop watchdog cannot be relied on during host destruction.
+            if (hadMediaCapture) stopService(Intent(this, MediaPlaybackCaptureService::class.java))
             agentProbeToken = null; agentProbeRequest = null; agentProbe.reset()
             nativeStartProbe?.live?.close()
             clearPreparedNativeRoute()
