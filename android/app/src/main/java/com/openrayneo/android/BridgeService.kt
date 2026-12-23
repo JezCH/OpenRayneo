@@ -3550,6 +3550,7 @@ internal class BridgeService : Service() {
                     hostVisibilityRevision++
                     hostVisibilityStatus = "연결 끊김 · 이전 전송 무효"
                     recordingVisibilityStatus = "연결 끊김 · 이전 전송 무효"
+                    initialization.reset()
                     resetHostCapabilityState()
                     capabilityStatus = "연결 끊김 · 이전 응답 무효"
                     peerCapabilityStatus = "연결 끊김 · 이전 조회 무효"
