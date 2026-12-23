@@ -120,14 +120,15 @@ internal class ConversationController(private val context: Context, private val 
         record?.id?.let { watchdogHeldRecords.add(it) }
         while (watchdogHeldRecords.size > 128) watchdogHeldRecords.remove(watchdogHeldRecords.first())
     }
-    private fun localAsrFault(reason: String) {
+    private fun localAsrFault(reason: String, holdForManualRecovery: Boolean = true) {
         // Retire live command context before cancelling the ASR callbacks.
         agentContextGeneration++; pendingAgent.clear(); dispatching = false
         if (state.source == ConversationSource.NATIVE) {
             rejectedNativeWake = roundId; resetNativeRecognition()
         }
         if (replaying || state.source == ConversationSource.NATIVE) {
-            holdWatchdogRecord(); replayFailed = replaying
+            if (holdForManualRecovery) holdWatchdogRecord()
+            replayFailed = replaying
             cancelASR(); deferredProcessing = true
             if (transcriptOnly) transcriptInterrupted = true
             fail(reason, generation)
@@ -347,7 +348,11 @@ internal class ConversationController(private val context: Context, private val 
             initializedGeneration = token
             if (!persisted) return@post
             main.post { if (!disposed && token == generation && state.running && !closing) {
-                if (only && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" } ?: "기기 내장 전사를 시작할 수 없습니다", token)
+                // A native live question cannot be answered by historical backfill.
+                // Refuse the capture before sending type2 if live recognition is unavailable,
+                // regardless of whether the user permits raw audio retention.
+                if ((only || native) && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" }
+                    ?: "실시간 음성 인식을 시작할 수 없습니다", token)
                 else try {
                     if (source == ConversationSource.NATIVE) {
                         val latestWake = nativeOpeningWake
@@ -418,10 +423,13 @@ internal class ConversationController(private val context: Context, private val 
                 val live = if (gating) gate.apply(pcm) else pcm
                 samples += pcm.frames
                 val queued = queuedSamples.addAndGet(pcm.frames)
-                if (queued > 240_000 && transcriptOnly) {
+                if (queued > 240_000 && (transcriptOnly || state.source == ConversationSource.NATIVE)) {
                     queuedSamples.addAndGet(-pcm.frames)
                     deferredProcessing = true
-                    fail("전사 대기 오디오가 15초를 초과했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다", token)
+                    // The existing backlog limit is a live-question failure,
+                    // not authorization to execute an incomplete transcript later.
+                    fail(if (transcriptOnly) "전사 대기 오디오가 15초를 초과했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다"
+                        else "음성 질문 처리 지연으로 중단했습니다. 원본은 보존되며 다시 질문할 수 있습니다", token)
                     return@post
                 }
                 if (queued > 240_000 && savingAudio) deferredProcessing = true
@@ -699,6 +707,9 @@ internal class ConversationController(private val context: Context, private val 
     private fun drainAgent() {
         if (disposed || dispatching || pendingAgent.isEmpty() || !state.running || rawWriteFailed || metadataFailed || captureIncomplete) return
         if (state.source == ConversationSource.NATIVE) {
+            // Native execution requires live recognition. A deferred or
+            // closing recording may still be saved, but may not execute.
+            if (closing || deferredProcessing || liveBackfill || replaying) return
             // Never combine old wake segments with a new command or include backfill.
             pendingAgent.removeAll { it.roundId != roundId || it.processingMode == "backfill" }
             val wake = roundId
@@ -719,8 +730,6 @@ internal class ConversationController(private val context: Context, private val 
                 continuationCue = NativeSpeechEndpoint.hasContinuationCue(
                     NativeSpeechEndpoint.questionText(pendingAgent.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), record?.id)))
             if (decision.expired) {
-                rejectedNativeWake = wake
-                pendingAgent.clear(); resetNativeRecognition()
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
             }
@@ -757,7 +766,10 @@ internal class ConversationController(private val context: Context, private val 
             replyCoachContextEligible = ReplyCoachPolicy.contextEligible(dualMic, coachSegments))
         dispatching = true; val ids = input.map { it.id }.toSet(); pendingAgent.removeAll { it.id in ids }
         main.post {
-            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration && !captureIncomplete) request(voice) else null
+            val liveNative = source != ConversationSource.NATIVE ||
+                (state.running && !closing && !deferredProcessing && !state.reprocessing)
+            val accepted = if (!disposed && token == generation && contextGeneration == agentContextGeneration &&
+                !captureIncomplete && liveNative) request(voice) else null
             worker.post {
                 if (token != generation || contextGeneration != agentContextGeneration) return@post
                 dispatching = false
@@ -770,6 +782,14 @@ internal class ConversationController(private val context: Context, private val 
         }
     }
     private fun pauseLive(message: String) {
+        // Background records may recover later. A native Assistant question
+        // instead has a live wake owner and cannot be reconstructed into a command.
+        // Reuse the existing ASR fault/stop path without treating every failure
+        // as a hung model or holding the saved record for manual recovery.
+        if (state.source == ConversationSource.NATIVE && !replaying && !closing) {
+            localAsrFault(message, holdForManualRecovery = false)
+            return
+        }
         if (transcriptOnly) {
             transcriptInterrupted = true; deferredProcessing = true; cancelASR()
             fail("$message. 원본 음성이 없어 누락 구간을 복구할 수 없습니다", generation)
