@@ -1085,6 +1085,8 @@ internal class BridgeService : Service() {
             notifyUI()
             return nativeStartTestStatus
         }
+        if (recovery != null && (recovery.retryRequired || !recovery.endConfirmed))
+            return "순정 내비 복구 보류 · 이전 세션 종료 또는 명시적 재시도 확인 필요"
         if (recovery != null && (route as? OfflineNativeRoute)?.recoveryArrivalPending == true)
             return "순정 내비 복구 대기 · 목적지 도착 여부 확인 중"
         val ready = guidance?.freshAt(now) == true
@@ -1092,7 +1094,7 @@ internal class BridgeService : Service() {
             if (peerSid == null) {
                 if (queuedNativeDestination != destination) {
                     queuedNativeDestination = destination
-                    queuedNativeDeadline = now + 10_000L
+                    queuedNativeDeadline = recovery?.deadline ?: (now + 10_000L)
                 }
                 return if (!ready) "순정 내비 최신 경로 정보 대기"
                     else if (!nativeHostRegisteredForStart()) "순정 내비 요청 대기 · 휴대폰 내비 기능 등록"
@@ -1364,8 +1366,10 @@ internal class BridgeService : Service() {
                 val route = preparedNativeRoute
                 if (route != null && route.parameters.destination == destination &&
                     route.observation()?.guidance?.freshAt(SystemClock.elapsedRealtime()) == true) {
+                    val recovery = nativeReconnectRoute
                     if (liveNativeCanStart(route) &&
-                        (nativeReconnectRoute == null || (route as? OfflineNativeRoute)?.recoveryArrivalPending != true)) {
+                        (recovery == null || (!recovery.retryRequired && recovery.endConfirmed &&
+                            (route as? OfflineNativeRoute)?.recoveryArrivalPending != true))) {
                         navigationSwitchStatus = startPreparedNativeRoute(destination, queuedNativePeerSid)
                         notifyUI()
                     }
