@@ -379,6 +379,22 @@ internal class ConversationController(private val context: Context, private val 
         val old = record!!
         val policy = if (recovering) old.channelPolicy else SpeakerChannelPolicy.policy(state.source, channels)
         record = old.copy(audioChannels = channels, channelPolicy = policy)
+        // The first authorized PCM already established the actual channel count.
+        // Start the same local ASR rounds now, before speaker setup and the
+        // channel metadata commit, so model preparation can overlap that work.
+        // The initial durable record and raw writer gates remain unchanged;
+        // process() still appends PCM only after prepareChannels returns.
+        if (!recovering && state.source == ConversationSource.NATIVE &&
+            state.mode != ConversationMode.ENROLL && !closing && !deferredProcessing &&
+            roundId != null && SpeechRounds.model(config) != null) {
+            try {
+                for (channel in 1..channels) {
+                    if (activeASR[channel] == null) startASR(channel, laneStarts[channel] ?: roundBaseMS * 16)
+                }
+            } catch (error: Exception) {
+                localAsrFault("기기 ASR 초기화 실패: ${error.message ?: error.javaClass.simpleName}")
+            }
+        }
         if (policy == SpeakerChannelPolicy.DUAL_SELF && state.mode != ConversationMode.ENROLL) repository.ensureSelf()
         val needed = if (state.mode == ConversationMode.ENROLL) listOf(enrollmentChannel) else (1..channels).filterNot(::fixedSelf)
         engines.keys.filter { it !in needed }.toList().forEach { engines.remove(it)?.close() }
