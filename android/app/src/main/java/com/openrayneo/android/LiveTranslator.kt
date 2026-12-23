@@ -469,7 +469,9 @@ internal class LiveTranslator(
 
     fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
         startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials, translateToKorean = true)
-            .put("ambientKoreanPreview", true), true, false, autoKorean = true)
+            .put("ambientKoreanPreview", true)
+            .put("mediaAdaptiveInterim", true)
+            .put("mediaTranslationDrafts", true), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
@@ -820,7 +822,7 @@ internal class LiveTranslator(
                                     autoKoreanPartial = true
                                     heard()
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
-                                } else if (mediaSessionId != null) {
+                                } else {
                                     if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang)
                                     else resetAutoDraft()
                                 }
@@ -1040,7 +1042,7 @@ internal class LiveTranslator(
             }
             fun showOriginalFallback(label: String) {
                 // Never overwrite a newer displayed partial/final with a late translation error.
-                if (mediaSessionId == null || sequence <= mediaRenderedSequence ||
+                if (sequence <= mediaRenderedSequence ||
                     autoKoreanPartial || autoDraftShownFor > sequence) return
                 mediaRenderedSequence = sequence
                 emit(label, clip(text, TARGET_LIMIT), true)
