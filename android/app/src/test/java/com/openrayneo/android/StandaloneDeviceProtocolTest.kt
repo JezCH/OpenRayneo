@@ -25,6 +25,7 @@ class StandaloneDeviceProtocolTest {
             val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
             assertEquals(expected, checkNotNull(ProtocolCodec.decodeCapabilities(decoded)).capabilities)
             // Existing BLE single-chunk fallback must account for the entire frame.
+            assertEquals(if (reply) 198 else 187, bytes.size)
             assertTrue(bytes.size > 160 - 3)
             assertTrue(bytes.size <= 512 - 3)
         }

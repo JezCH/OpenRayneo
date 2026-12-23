@@ -547,6 +547,13 @@ internal class RayneoConnection(private val context: Context, private val listen
      * drain and retain the existing SPP fallback when BLE cannot enqueue.
      * The owner determines support independently of transport readiness;
      * never advertise a feature merely because BLE authentication succeeded. */
+    /** Called by the owner once its FULL state is published, before it
+     * enqueues optional SPP startup traffic. A queued request is consumed
+     * only by the existing BLE reply/fallback path. */
+    fun drainInitialCapabilityRequest() {
+        if (ready && !bleOnly && pendingCapability != null) guarded { replyBleCapability() }
+    }
+
     private fun replyBleCapability() {
         if (!authenticationHandled || bleOnly || gatt == null || pendingCapability == null) return
         if (!listener.capabilityReplyAllowed()) {
@@ -937,8 +944,9 @@ internal class RayneoConnection(private val context: Context, private val listen
                     sppRecovery.connected()
                     evidence("link-spp", "event=connect-success")
                     startReader(pending, session)
+                    // The owner drains any held capability query after FULL
+                    // is actually installed, before its startup writes.
                     state("연결됨: BLE 인증과 RFCOMM 모두 정상", ready = true)
-                    if (session == generation && socket === pending && ready) guarded { replyBleCapability() }
                 }
             } catch (error: Exception) {
                 main.post {

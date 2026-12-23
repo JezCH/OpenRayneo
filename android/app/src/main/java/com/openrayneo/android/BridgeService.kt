@@ -3671,9 +3671,13 @@ internal class BridgeService : Service() {
                     requests.prepareAuthenticatedLink(connection.authenticatedBleGeneration, connection.handoffInitialLauncherProbe())
                     nativeWakeStatus = "현재 연결에서 아직 안경 깨우기 이벤트 없음"
                     capabilityStatus = "현재 연결의 SPP 협상 요청 미수신"
-                    // A configured real phone navigation capability must be
-                    // registered on the authenticated link before optional queries.
-                    // Do not wait for the 1s tick or a completed route.
+                    // A held BLE type-1 query may need the newly opened SPP
+                    // socket (MTU/queue limit). Answer that actual query before
+                    // unsolicited type-3 or optional startup traffic. The
+                    // existing snapshot sender marks its SPP write pending,
+                    // so syncHostCapabilities does not enqueue a competing update.
+                    connection.drainInitialCapabilityRequest()
+                    // Register the configured host services before optional reads.
                     syncHostCapabilities()
                     syncHostVisibility()
                     queryPeerCapabilities()
