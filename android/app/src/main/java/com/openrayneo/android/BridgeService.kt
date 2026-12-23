@@ -923,10 +923,8 @@ internal class BridgeService : Service() {
                         // before START; never resurrect the terminal old course.
                         if (continuation != null) {
                             check(nativeReconnectRoute == null)
-                            continuation.plan = OfflineNativeRoute.RecoveryPlan(course, wire,
-                                destination, checkNotNull(reroute).displayDestination, 0, pending.settingsCurrent)
-                            continuation.deadline = minOf(continuation.deadline,
-                                course.expiresAtElapsedMs ?: Long.MAX_VALUE)
+                            continuation.plan = continuation.plan.afterReroute(course, pending.settingsCurrent)
+                            continuation.deadline = continuation.plan.boundedDeadline(continuation.deadline)
                             continuation.trackedRoute = null
                             continuation.retryRequired = false
                             nativeReconnectRoute = continuation
@@ -1376,7 +1374,9 @@ internal class BridgeService : Service() {
             return "$reason · 기존 경로 유지 · 방향/거리 갱신 대기"
         }
         val mapStatus = if (live.mapRecoveryPending) " · 지도 갱신 보류, 방향 안내 유지" else ""
-        return "순정 내비 · " + live.session.displayEvidence + mapStatus
+        val recoveryPending = nativeReconnectRoute?.trackedRoute === live.route
+        return (if (recoveryPending) "순정 내비 복귀 · 최신 안내 표시 회신 확인 중 · " else "순정 내비 · ") +
+            live.session.displayEvidence + mapStatus
     }
 
     private fun pumpNativeNavigation() {
