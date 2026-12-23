@@ -2770,7 +2770,7 @@ internal class BridgeService : Service() {
                 }
                 if (frame.protocol == 0x20) {
                     if (!frame.acknowledgement && frame.decodedMessage.type == 1)
-                        voiceTransport.invalidateUnclaimedPeerExit()
+                        voiceTransport.invalidatePeerPageExit()
                     receiveNativeNavigation(frame, source)
                     return@runCatching
                 }
@@ -3097,7 +3097,7 @@ internal class BridgeService : Service() {
                     currentEvent == GlassesEvent.Disconnect ||
                     (currentEvent is GlassesEvent.LinkChanged && currentEvent.state.phase != LinkPhase.FULL)) {
                     nativeCloseTicket = null
-                    if (::voiceTransport.isInitialized) voiceTransport.invalidateUnclaimedPeerExit()
+                    if (::voiceTransport.isInitialized) voiceTransport.invalidatePeerPageExit()
                 }
                 if ((phoneNavigationHandoff != null || phoneCapabilityWait != null) && (currentEvent == GlassesEvent.StopNavigation ||
                     currentEvent == GlassesEvent.Disconnect || currentEvent == GlassesEvent.BeginConnection ||

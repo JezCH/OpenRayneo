@@ -145,6 +145,13 @@ internal class GlassesVoiceTransport(
         ownedNormalExitRequested = false
     }
 
+    /** Explicit peer-page replacement or link teardown retires both an
+     * unclaimed recovery write and any un-drained owned normal exit. */
+    fun invalidatePeerPageExit() {
+        invalidateUnclaimedPeerExit()
+        invalidateOwnedNormalExit()
+    }
+
     /** Explicit user recovery only. Stock 1.1.0 classes6.dex z1.n
      * sends phone_exit type7; tm0/d.v uses rc1 for normal stop.
      * The write does not prove peer exit. Do not retry an uncertain write. */

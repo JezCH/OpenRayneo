@@ -463,6 +463,13 @@ class StandaloneDeviceProtocolTest {
         val pendingExit = writes.last { it.type == 7 }
         peer(1, """{"rc":1}""")
         assertFalse(pendingExit.claim())
+        // Explicit peer-page replacement (e.g. native navigation type1 or link teardown) also revokes owned exit.
+        transport.start(ConversationSource.NATIVE)
+        writes.clear()
+        transport.stop()
+        val replacedExit = writes.last { it.type == 7 }
+        transport.invalidatePeerPageExit()
+        assertFalse(replacedExit.claim())
     }
     @Test fun nativeTransportReplayEarlyLegacyCompletionBeforeWriteCallback() {
         data class Pending(val type: Int, val claim: () -> Boolean, val done: (Result<Unit>) -> Unit)
