@@ -109,7 +109,7 @@ internal class ConversationController(private val context: Context, private val 
     private var resamplers = List(2) { ConversationAudio() }
     private val engines = mutableMapOf<Int, SpeakerEngine>()
     private val activeASR = mutableMapOf<Int, SpeechRound>()
-    private data class Round(val channel: Int, val baseFrame: Long, var endFrame: Long? = null,
+    private data class Round(val channel: Int, val baseFrame: Long, val wake: String?, var endFrame: Long? = null,
                              val watchdog: LocalAsrProgressWatchdog? = null)
     // Controller worker only. An automatic recovery never rotates engines or
     // repeatedly queues new work behind a possibly hung native model owner.
@@ -142,6 +142,21 @@ internal class ConversationController(private val context: Context, private val 
         }
         if (closing && stopWriterReady) completeStop()
     }
+    // A superseded native ASR round is still an archive owner, not a
+    // live-question owner. Its failure must not cancel the newer wake.
+    // Preserve the existing incompleteness marker even when raw audio was
+    // retained; do not falsely claim that the missing transcript recovered.
+    private fun retireOldNativeAsr(round: SpeechRound, info: Round): Boolean {
+        if (state.source != ConversationSource.NATIVE || replaying ||
+            info.wake == null || info.wake == roundId || activeASR[info.channel] === round) return false
+        if (rounds[round] !== info) return false
+        rounds.remove(round)
+        nativeReinvokeTranscriptIncomplete = true
+        round.cancel()
+        if (closing && stopWriterReady && rounds.isEmpty()) completeStop()
+        return true
+    }
+
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
@@ -152,16 +167,16 @@ internal class ConversationController(private val context: Context, private val 
                 val stalled = rounds.entries.firstNotNullOfOrNull { (round, info) ->
                     val watchdog = info.watchdog ?: return@firstNotNullOfOrNull null
                     val meter = round.timing() ?: return@firstNotNullOfOrNull null
-                    watchdog.check(now, meter)?.let { info.channel to it }
+                    watchdog.check(now, meter)?.let { Triple(round, info, it) }
                 }
                 if (stalled != null) {
-                    val (channel, fault) = stalled
-                    val reason = "채널 $channel: " + when (fault) {
+                    val (round, info, fault) = stalled
+                    val reason = "채널 ${info.channel}: " + when (fault) {
                         LocalAsrProgressWatchdog.Fault.INITIALIZATION -> "기기 ASR 초기화 완료 미확인"
                         LocalAsrProgressWatchdog.Fault.PROCESSING -> "기기 ASR 입력 처리 진행 없음"
                         LocalAsrProgressWatchdog.Fault.FINALIZATION -> "기기 ASR 마지막 전사 완료 미확인"
                     }
-                    localAsrFault(reason)
+                    if (!retireOldNativeAsr(round, info)) localAsrFault(reason)
                 }
             }
             if (!disposed) worker.postDelayed(this, 2_000L)
@@ -497,7 +512,7 @@ internal class ConversationController(private val context: Context, private val 
     }
     private fun startASR(channel: Int, baseFrame: Long) {
         val token = generation; val epoch = asrEpoch; val wake = roundId
-        val info = Round(channel, baseFrame, watchdog = if (SpeechRounds.model(config) != null)
+        val info = Round(channel, baseFrame, wake, watchdog = if (SpeechRounds.model(config) != null)
             LocalAsrProgressWatchdog(android.os.SystemClock.elapsedRealtime()) else null)
         lateinit var round: SpeechRound
         // A finishing round may still contribute its final transcript. Once
@@ -529,6 +544,7 @@ internal class ConversationController(private val context: Context, private val 
             }
         } }, { message -> worker.post {
             if (!registered()) return@post
+            if (retireOldNativeAsr(round, info)) return@post
             rounds.remove(round)
             if (activeASR[channel] === round) activeASR.remove(channel)
             if (info.watchdog != null) localAsrFault("채널 $channel: $message")
@@ -969,7 +985,12 @@ internal class ConversationController(private val context: Context, private val 
         if (transcriptOnly) {
             val incomplete = transcriptInterrupted || deferredProcessing || nativeReinvokeTranscriptIncomplete || pendingSentences.isNotEmpty()
             record = record?.copy(audioSamples = 0L, audioPending = false, processingPending = false, transcriptIncomplete = incomplete)
-        } else if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
+        } else {
+            if (pendingSentences.isNotEmpty()) record = record?.copy(processingPending = true)
+            // A retired round may fail after the terminal writer snapshot.
+            // Its historical transcript gap must still survive the final save.
+            if (nativeReinvokeTranscriptIncomplete) record = record?.copy(transcriptIncomplete = true)
+        }
         if ((captureIncomplete || nativeReinvokeAudioIncomplete) && !transcriptOnly) record = record?.copy(audioIncomplete = true)
         val persisted = saveRecord(finalAttempt = true); val finished = record
         val finalMessage = if (!persisted) "기록 정보 저장 실패 · 기존 저장본을 확인하세요"
@@ -979,7 +1000,8 @@ internal class ConversationController(private val context: Context, private val 
         else if (transcriptOnly) {
             if (finished?.transcriptIncomplete == true) "완료된 전사만 저장했습니다. 누락 구간은 원본 음성이 없어 복구할 수 없습니다"
             else "완료된 전사를 저장했습니다. 원본 음성은 보존하지 않았습니다"
-        } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다" else message
+        } else if (finished?.processingPending == true) "원본 오디오 저장 · 미완료 채널은 나중에 보충합니다"
+        else if (nativeReinvokeTranscriptIncomplete) "원본 오디오 저장 · 이전 질문 전사 일부 미완료" else message
         // Native questions require live wake authorization through drainAgent,
         // never the record-stop fallback (which bypasses the endpoint gate).
         if (!disposed && persisted && !rawWriteFailed && !metadataFailed && !captureIncomplete &&
