@@ -24,8 +24,25 @@ SOURCE_BYTES = 22653302
 SOURCE_NAME = "mozilla-native-8eada038-r2.sources.tar.gz"
 
 def sha256(path):
+    hashed = hashlib.sha256()
     with path.open("rb") as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+        while chunk := stream.read(1024 * 1024):
+            hashed.update(chunk)
+    return hashed.hexdigest()
+
+
+def filter_source_member(member, destination):
+    try:
+        return tarfile.data_filter(member, destination)
+    except tarfile.LinkOutsideDestinationError:
+        # This unused SentencePiece test fixture in the verified source archive
+        # resolves outside the extraction root. Reject all other unsafe members.
+        if (member.issym()
+                and member.name == "source/inference/marian-fork/src/3rd_party/sentencepiece/python/test/botchan.txt"
+                and member.linkname == "../../data/botchan.txt"):
+            print(f"Skipping out-of-tree Mozilla test fixture: {member.name}", flush=True)
+            return None
+        raise
 
 def source_archive(cache):
     target = cache / SOURCE_NAME
@@ -114,7 +131,7 @@ def prepare(cache, output, abis):
                 shutil.rmtree(extracted)
             extracted.mkdir()
             with tarfile.open(archive) as packed:
-                packed.extractall(extracted, filter="data")
+                packed.extractall(extracted, filter=filter_source_member)
             (extracted / ".complete").write_text(SOURCE_SHA256)
         buildroot = extracted / "build"
         source = extracted / "source"
@@ -122,6 +139,9 @@ def prepare(cache, output, abis):
         spec = importlib.util.spec_from_file_location("pinned_mozilla_prepare", buildroot / "tools/android/prepare-mozilla-native.py")
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
+        # Keep the pinned helper's file checks usable on Python 3.10 without
+        # changing the process-wide hashlib module or any expected digest.
+        helper.sha256 = sha256
         manifest_path = buildroot / "tools/android/mozilla-native-tools.json"
         manifest = json.loads(manifest_path.read_text())
         if manifest["mozilla_commit"] != "8eada038fd45bbf6fa58a412b22f80c79887fabc":

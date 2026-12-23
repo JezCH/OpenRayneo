@@ -29,9 +29,14 @@ MODELS = [
      "Apache-2.0", None),
 ]
 ROOT = Path(__file__).resolve().parent.parent
+def digest_stream(stream):
+    hashed = hashlib.sha256()
+    while chunk := stream.read(1024 * 1024):
+        hashed.update(chunk)
+    return hashed.hexdigest()
 def digest(path):
     with path.open("rb") as file:
-        return hashlib.file_digest(file, "sha256").hexdigest()
+        return digest_stream(file)
 def fetch(url, target, size=None, sha=None):
     target.parent.mkdir(parents=True, exist_ok=True)
     if size and sha and target.is_file() and target.stat().st_size == size and digest(target) == sha:
@@ -86,7 +91,7 @@ def verify(apk):
                 info = package.getinfo(prefix + name)
                 assert info.file_size == entry["size"], name
                 with package.open(info) as file:
-                    assert hashlib.file_digest(file, "sha256").hexdigest() == entry["sha256"], name
+                    assert digest_stream(file) == entry["sha256"], name
         print("Verified all 4 speech models in APK:", apk, flush=True)
 if __name__ == "__main__":
     assert len(sys.argv) == 3 and sys.argv[1] in ("prepare", "verify")
