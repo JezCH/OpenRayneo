@@ -238,15 +238,22 @@ internal fun HomeScreen(model: AppModel, navigate: (Int) -> Unit, open: (String)
                     val availableWidth = maxWidth
                     val wide = availableWidth >= OpticalMetrics.pairedLayoutWidth &&
                         LocalDensity.current.fontScale <= OpticalMetrics.expandedFontScale
-                    val ai = if (idleCommand) selectedAiStatus(model) else null
-                    val blocked = !idleCommand &&
-                        (!s.available || s.aiApprovalCount > 0 || c.stopping || c.reprocessing)
-                    val requesting = !idleCommand && !blocked && (s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning)
+                    // A tool can outlive its originating question. Use the existing live
+                    // work projection before connection readiness, even with an idle composer.
+                    val ai = if (idleCommand) s.aiLiveStatuses.firstOrNull() ?: selectedAiStatus(model) else null
+                    val blocked = !s.available || s.aiApprovalCount > 0 ||
+                        (!idleCommand && (c.stopping || c.reprocessing))
+                    val requesting = !blocked && if (idleCommand) {
+                        s.aiActiveToolCount > 0
+                    } else {
+                        s.aiQuestionStatus.phase == SystemStatusPolicy.Phase.BUSY || s.computerRunning
+                    }
                     val playing = !idleCommand && !blocked && s.speechPlaying && s.speechEngineStarted
                     val source = model.takeIf { !idleCommand && !blocked && s.audioLevels.active && coreVisible }
-                    val tone = if (ai != null) statusTone(ai.phase) else when {
-                        s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
+                    val tone = when {
                         !s.available -> OpticalStatusTone.ERROR
+                        s.aiApprovalCount > 0 -> OpticalStatusTone.ACTION
+                        ai != null -> statusTone(ai.phase)
                         requesting -> OpticalStatusTone.WAITING
                         else -> OpticalStatusTone.NEUTRAL
                     }
