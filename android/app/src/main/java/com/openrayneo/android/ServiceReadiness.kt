@@ -118,8 +118,47 @@ internal data class ServiceReadiness(
  * bookkeeping in the service; synchronized so a fact reported from a worker-posted callback can
  * never interleave with a link reset.
  */
+internal data class PeerCapabilityObservation(val result: String, val count: Int, val source: String)
+
+/** Local writes and peer registry observations are independent evidence.
+ * Neither is a receipt that the glasses applied this phone's registry. */
+internal data class LinkCapabilityEvidence(
+    val bleHostSupport: Boolean? = null,
+    val sppHostSupport: Boolean? = null,
+    val peerReply: PeerCapabilityObservation? = null,
+    val peerChange: PeerCapabilityObservation? = null,
+) {
+    fun summary(): String {
+        fun support(value: Boolean?) = when (value) {
+            null -> "미전송"
+            true -> "내비 지원 전송"
+            false -> "빈 목록 전송"
+        }
+        fun peer(value: PeerCapabilityObservation?) =
+            value?.let { "${it.source} ${it.result} ${it.count}개" } ?: "미수신"
+        return "BLE=${support(bleHostSupport)} · SPP=${support(sppHostSupport)}" +
+            " · 기기 회신=${peer(peerReply)} · 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
+    }
+}
+
 internal class InitializationLedger {
     private val outcomes = LinkedHashMap<InitializationFact, FactOutcome>()
+    private var capability = LinkCapabilityEvidence()
+
+    @Synchronized fun capabilityEvidence(): LinkCapabilityEvidence = capability
+
+    @Synchronized fun hostCapabilityWritten(ble: Boolean, supported: Boolean) {
+        capability = if (ble) capability.copy(bleHostSupport = supported)
+            else capability.copy(sppHostSupport = supported)
+    }
+
+    /** Returns true for a type-2 reply only; a type-3 notification cannot settle a query. */
+    @Synchronized fun observePeerCapability(kind: Int, observation: PeerCapabilityObservation): Boolean =
+        when (kind) {
+            2 -> { capability = capability.copy(peerReply = observation); true }
+            3 -> { capability = capability.copy(peerChange = observation); false }
+            else -> false
+        }
 
     @Synchronized fun outcome(fact: InitializationFact): FactOutcome = outcomes[fact] ?: FactOutcome.UNREQUESTED
 
@@ -150,7 +189,10 @@ internal class InitializationLedger {
     }
 
     /** A new authenticated link owns its own facts; nothing carries over. */
-    @Synchronized fun reset() = outcomes.clear()
+    @Synchronized fun reset() {
+        outcomes.clear()
+        capability = LinkCapabilityEvidence()
+    }
 
     @Synchronized fun readiness(surface: ServiceSurface): ServiceReadiness {
         val required = ServiceSurface.required(surface)

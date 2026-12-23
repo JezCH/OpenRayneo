@@ -15,6 +15,42 @@ class ServiceReadinessTest {
         reported.forEach { settle(it, FactOutcome.REPORTED) }
     }
 
+    @Test fun capabilityWritesDistinguishEmptyListFromUnsentAndDoNotOpenServices() {
+        val ledger = InitializationLedger()
+        assertNull(ledger.capabilityEvidence().bleHostSupport)
+        assertNull(ledger.capabilityEvidence().sppHostSupport)
+        ledger.hostCapabilityWritten(ble = true, supported = false)
+        assertEquals(false, ledger.capabilityEvidence().bleHostSupport)
+        assertNull(ledger.capabilityEvidence().sppHostSupport)
+        ledger.hostCapabilityWritten(ble = false, supported = true)
+        assertEquals(true, ledger.capabilityEvidence().sppHostSupport)
+        assertFalse(ledger.readiness(ServiceSurface.NATIVE_NAVIGATION).ready)
+        assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)
+    }
+
+    @Test fun notificationCannotStandInForReplyAndEarlyEvidenceSurvivesReadStart() {
+        val ledger = InitializationLedger()
+        val change = PeerCapabilityObservation("OK", 2, "BLE")
+        assertFalse(ledger.observePeerCapability(3, change))
+        assertNull(ledger.capabilityEvidence().peerReply)
+        ledger.beginAll()
+        assertEquals(change, ledger.capabilityEvidence().peerChange)
+        val reply = PeerCapabilityObservation("OK", 1, "SPP")
+        assertTrue(ledger.observePeerCapability(2, reply))
+        assertEquals(reply, ledger.capabilityEvidence().peerReply)
+        assertEquals(change, ledger.capabilityEvidence().peerChange)
+    }
+
+    @Test fun capabilityEvidenceCannotCarryIntoNewLink() {
+        val ledger = InitializationLedger()
+        ledger.hostCapabilityWritten(ble = true, supported = false)
+        ledger.hostCapabilityWritten(ble = false, supported = true)
+        ledger.observePeerCapability(2, PeerCapabilityObservation("OK", 1, "BLE"))
+        ledger.observePeerCapability(3, PeerCapabilityObservation("OK", 2, "SPP"))
+        ledger.reset()
+        assertEquals(LinkCapabilityEvidence(), ledger.capabilityEvidence())
+    }
+
     @Test fun nothingIsReadyBeforeAReadSettles() {
         val ledger = InitializationLedger()
         assertFalse(ledger.readiness(ServiceSurface.EARLY_MENU_START).ready)

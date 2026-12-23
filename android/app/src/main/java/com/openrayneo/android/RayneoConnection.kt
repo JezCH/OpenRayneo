@@ -33,7 +33,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         fun onFrame(frame: ProtocolCodec.Frame, source: String) {}
         // The owner supplies the same truthful feature registry as SPP.
         fun navigationHostSupported(): Boolean = false
-        fun onBleHostCapabilityWritten() {}
+        fun onBleHostCapabilityWritten(supported: Boolean) {}
         fun onLinkEvidence(category: String, detail: String) {}
     }
 
@@ -578,7 +578,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     if (supported) "BLE 순정 내비 지원 응답 전송 · 기기 적용 미확인"
                     else "BLE 빈 지원 응답 전송 · 기기 적용 미확인"
                 } else "BLE 응답 전송 실패"
-                if (result.isSuccess) listener.onBleHostCapabilityWritten()
+                if (result.isSuccess) listener.onBleHostCapabilityWritten(supported)
                 log("BLE 기능 협상: $earlyCapabilityStatus")
             }
         }

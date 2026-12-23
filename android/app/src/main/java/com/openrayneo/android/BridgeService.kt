@@ -2334,7 +2334,7 @@ internal class BridgeService : Service() {
     private var capabilitySequence = 0x6900
     private var capabilityRevision = 0L
     // Current-link last successful host capability write, not a peer ACK.
-    private var nativeHostCapabilitySent = false
+    private val nativeHostCapabilitySent get() = initialization.capabilityEvidence().sppHostSupport == true
     private var nativeHostCapabilityPending = false
     private var nativeHostCapabilityDirty = false
     private var nativeHostCapabilityRetryAt = 0L
@@ -2361,29 +2361,45 @@ internal class BridgeService : Service() {
         }, 5_000)
         notifyUI()
     }
-    private fun handleCapability(frame: ProtocolCodec.Frame) {
+    private fun handleCapability(frame: ProtocolCodec.Frame, source: String) {
         if (frame.protocol != 0x06 || frame.payload.size !in 1..8192 ||
-            state.link.phase != LinkPhase.FULL || state.disconnecting || destroyed) return
+            state.disconnecting || destroyed) return
+        val full = state.link.phase == LinkPhase.FULL
+        // The current authenticated BLE link can report the registry before RFCOMM.
+        val early = state.link.phase == LinkPhase.CONNECTING && source == "BLE" &&
+            connection.authenticatedBleGeneration != null
+        if (!full && !early) return
         val body = runCatching { JSONObject(frame.payload.toString(Charsets.UTF_8)) }.getOrNull() ?: return
         val kind = body.deviceInt("type")
         if (kind == 2 || kind == 3) {
-            val items = body.optJSONArray("capabilities")
-            // No request ID exists in the known contract. A response/notification
-            // is peer evidence only, never proof that the preceding query or any
-            // device service was accepted.
-            if (items != null) {
-                val result = when (body.optString("ret")) {
-                    "OK" -> "OK"
-                    "" -> "결과 코드 없음"
-                    else -> "OK 이외 결과"
-                }
-                peerCapabilityStatus = "기기 기능 ${if (kind == 2) "회신" else "통지"} · $result · ${items.length()}개 · 서비스 적용 미확인"
-                notifyUI()
+            val items = body.optJSONArray("capabilities") ?: return
+            // Preserve the previously accepted array as an observation, not proof of
+            // validity, correlation, or that the phone registration was applied.
+            val result = when (body.optString("ret")) {
+                "OK" -> "OK"
+                "" -> "결과 코드 없음"
+                else -> "OK 이외 결과"
             }
+            val reply = initialization.observePeerCapability(kind,
+                PeerCapabilityObservation(result, items.length(), source))
+            if (reply && full && peerCapabilityStatus == "기기 지원 기능 조회 중") {
+                peerCapabilityStatus = "조회 중 기기 기능 회신 관측 · $result · ${items.length()}개 · 상관/적용 미확인"
+            }
+            notifyUI()
             return
         }
-        if (kind != 1) return
+        // Pre-FULL type-1 handling belongs to the existing BLE queue.
+        if (kind != 1 || !full) return
         sendNativeHostCapability(reply = true, supported = hasLiveNativeHostSource())
+    }
+    private fun resetHostCapabilityState() {
+        capabilityRevision++
+        nativeHostCapabilityPending = false
+        nativeHostCapabilityDirty = false
+        nativeHostCapabilityRetryAt = 0L
+        peerCapabilityRevision++
+        capabilityStatus = "현재 연결의 협상 요청 미수신"
+        peerCapabilityStatus = "현재 연결의 기능 조회 대기"
     }
     /** Reciprocal host feature availability, not the current route's readiness.
      * A selected and accessible provider must be discoverable BEFORE the peer
@@ -2423,7 +2439,7 @@ internal class BridgeService : Service() {
                 revision != capabilityRevision) return
             nativeHostCapabilityPending = false
             if (success) {
-                nativeHostCapabilitySent = supported
+                initialization.hostCapabilityWritten(ble = false, supported = supported)
                 nativeHostCapabilityRetryAt = 0L
                 // The configured provider may have changed while this write
                 // was queued. Keep reconciliation pending until the current
@@ -3002,7 +3018,7 @@ internal class BridgeService : Service() {
             { frame, source -> runCatching {
                 runCatching { traceIncomingFeature(frame, source) }
                 if (frame.protocol == 0x06) {
-                    handleCapability(frame)
+                    handleCapability(frame, source)
                     return@runCatching
                 }
                 if (frame.protocol == 0x20) {
@@ -3077,7 +3093,14 @@ internal class BridgeService : Service() {
                 }
             }.onFailure { onLog("안경 메시지 파싱 실패: $source") } }, ::onLog,
             nativeHostSupport = { !destroyed && !state.disconnecting && hasLiveNativeHostSource() },
-            bleHostCapabilityWritten = { if (!destroyed) nativeHostCapabilityDirty = true },
+            bleHostCapabilityWritten = { supported ->
+                if (!destroyed && !state.disconnecting &&
+                    state.link.phase in setOf(LinkPhase.CONNECTING, LinkPhase.FULL)) {
+                    initialization.hostCapabilityWritten(ble = true, supported = supported)
+                    // Preserve the existing FULL/SPP reconciliation, not peer acceptance.
+                    nativeHostCapabilityDirty = true
+                }
+            },
             linkEvidenceEvent = { category, detail -> diagnosticEvent(category, detail) },
             resumeInitialRestore = {
                 if (hostVisible && !stopAfterDisconnect) restoreLastConnection()
@@ -3499,6 +3522,7 @@ internal class BridgeService : Service() {
                     nativeHintRequests.clear()
                     nativeMenuEvidence.clear()
                     resetNativeNavigationProbe()
+                    resetHostCapabilityState()
                     // Authenticated BLE can report settings before FULL. Never
                     // reuse a microphone flag from an aborted pre-FULL link or
                     // an earlier BLE-only diagnostic when opening a new link.
@@ -3510,6 +3534,8 @@ internal class BridgeService : Service() {
                     // A failed attempt must not retain its partial readback or wake.
                     initialAssistantWake = null
                     clearEarlyNativeMenu("connection failed")
+                    initialization.reset()
+                    resetHostCapabilityState()
                     requests.disconnected()
                     deviceSettings.disconnected()
                 }
@@ -3524,12 +3550,7 @@ internal class BridgeService : Service() {
                     hostVisibilityRevision++
                     hostVisibilityStatus = "연결 끊김 · 이전 전송 무효"
                     recordingVisibilityStatus = "연결 끊김 · 이전 전송 무효"
-                    capabilityRevision++
-                    nativeHostCapabilitySent = false
-                    nativeHostCapabilityPending = false
-                    nativeHostCapabilityDirty = false
-                    nativeHostCapabilityRetryAt = 0L
-                    peerCapabilityRevision++
+                    resetHostCapabilityState()
                     capabilityStatus = "연결 끊김 · 이전 응답 무효"
                     peerCapabilityStatus = "연결 끊김 · 이전 조회 무효"
                     cancelKoreanWake()
@@ -9002,7 +9023,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("firmware", deviceSettings.state.initialization.firmwareVersion?.takeIf { it.matches(Regex("[0-9A-Za-z._-]{1,64}")) } ?: "current-link version unconfirmed", true)
             diagnosticEvent("connection", "link=${state.link.phase} disconnecting=${state.disconnecting} foreground=$foreground readback=${deviceSettings.state.readback} mic=${deviceSettings.state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch")} ", true)
             diagnosticEvent("link-negotiation", connection.linkEvidence, true)
-            diagnosticEvent("host-capability", capabilityStatus, true)
+            diagnosticEvent("host-capability", capabilityStatus + " · " + initialization.capabilityEvidence().summary(), true)
             diagnosticEvent("display", "intent=${state.intent.javaClass.simpleName} owner=${state.ownership} mode=${page?.mode} phase=${page?.phase} written=${page != null && page.writtenContent == page.content} error=${state.error != null}", true)
             diagnosticEvent("audio", "phase=${a.coordinatorState().phase} channels=${a.channels} firstPacket=${a.firstPacketAt > 0} firstPCM=${a.firstPcmAt > 0} dropped=${a.dropped > 0} dropCount=${a.dropped} error=${a.error != null}", true)
             if (a.active) diagnosticEvent("audio-timing", a.diagnosticTiming(), true)
@@ -9060,7 +9081,8 @@ internal class BridgeService : Service() {
                 appendLine("[Optional current error/status and recent raw app logs: review before sharing]")
                 appendLine(connectionHealth)
                 appendLine(connection.linkEvidence)
-                appendLine(capabilityStatus); appendLine(peerCapabilityStatus); appendLine(nativeMenuDiagnostics)
+                appendLine(capabilityStatus); appendLine(peerCapabilityStatus)
+                appendLine(initialization.capabilityEvidence().summary()); appendLine(nativeMenuDiagnostics)
                 appendLine(nativeStartTestStatus); appendLine(navigationSwitchStatus)
                 appendLine(conversations.state.status); appendLine(conversations.state.error.orEmpty())
                 appendLine(audioLevels.summary()); appendLine(audioLevels.timingSummary()); appendLine(captureTimingStatus)
