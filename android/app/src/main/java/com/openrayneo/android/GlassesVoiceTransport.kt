@@ -143,16 +143,25 @@ internal class GlassesVoiceTransport(
     fun requestUnclaimedPeerExit(expectedWake: String? = unclaimedPeerExitOffer,
                                  completed: (Boolean) -> Unit): Boolean {
         if (expectedWake == null || expectedWake != unclaimedPeerExitOffer) return false
+        return queuePeerNormalExit(expectedWake, "explicit recovery", completed)
+    }
+
+    /** Both a user-requested recovery and an owned normal stop use the same
+     * per-peer one-shot fence. The SID-less exit must never cross a new wake,
+     * shared page or link. A local write is not a peer type8 confirmation. */
+    private fun queuePeerNormalExit(expectedWake: String, reason: String,
+                                    completed: (Boolean) -> Unit = {}): Boolean {
+        if (!peerVoiceOpen || recoveryPeerWake != expectedWake || recoveryExitRequested) return false
         recoveryExitRequested = true
         val current = recoveryExitWrites.ticket(content = false)
         val deadline = System.nanoTime() + 5_000_000_000L
         val frame = ProtocolCodec.display(0x0d, sequence++ and 65535, 7,
             JSONObject().put("rc", 1).toString())
-        diagnostic("recovery exit: explicit type7 rc=1 queued")
+        diagnostic("native normal exit: $reason type7 rc=1 queued")
         try {
             write(frame, { current() && System.nanoTime() - deadline < 0L }) { result ->
                 if (current()) {
-                    diagnostic("recovery exit: write success=${result.isSuccess}; peer type8 still required")
+                    diagnostic("native normal exit: write success=${result.isSuccess}; peer type8 still required")
                     completed(result.isSuccess)
                 }
             }
@@ -223,9 +232,30 @@ internal class GlassesVoiceTransport(
         }
     }
     private val client = UUID.randomUUID().toString().replace("-", "")
-    // Only navigation exit timers need Android's main scheduler. Ordinary
-    // native voice frames can be replayed with the real transport in JVM tests.
+    // Navigation and reply deadlines run on the same main owner as received
+    // Assistant frames. Every timer checks the exact reply identity.
     private val main by lazy { android.os.Handler(android.os.Looper.getMainLooper()) }
+
+    private fun armOrdinaryReplyDeadline(completion: NativeReplyCompletion, waitingForPeer: Boolean) {
+        // App recovery bounds, not inferred firmware timeouts. Allow reading
+        // and a manual next-round action after the local reply writes finish.
+        val delayMs = if (waitingForPeer) 60_000L else 15_000L
+        main.postDelayed({
+            if (replyCompletion !== completion || completion.failed ||
+                !nativeActive || !peerVoiceOpen || wakeId != completion.wake ||
+                !ownsCurrentNativeCapture() || navigationExit.owns(completion.wake) ||
+                completion.allWritten != waitingForPeer) return@postDelayed
+            // No invented ACK and no retry of an ambiguously submitted answer.
+            // The existing record failure/stop path drains the owner and sends
+            // one fenced normal exit. Keep physical page evidence separate.
+            replyCompletion = null
+            nativeWrites.invalidateSession()
+            val reason = if (waitingForPeer) "후속 질문 신호(type11) 대기 시간 초과"
+                else "안경 AI 응답 전송 완료 시간 초과"
+            diagnostic("native reply: ${if (waitingForPeer) "peer completion" else "local writes"} timeout; retiring current capture")
+            failure(reason)
+        }, delayMs)
+    }
     // Restore upstream's actual peer-driven turn boundary. Raw mic level
     // cannot distinguish wearer speech from the glasses' own answer playback.
     // Do not reopen capture until a real wake or correlated completion.
@@ -259,9 +289,22 @@ internal class GlassesVoiceTransport(
             if (NativeAnswerTurnPolicy.sameWake(capturedWake, wakeId)) {
                 replyCompletion = null
                 nativeWrites.invalidateSession()
-                // A real type8 already ended the peer page. Do not enqueue a
-                // capture-stop command after that terminal event.
-                if (nativeActive) send(0x0d, 2, JSONObject().put("rc", 2))
+                // A real type8 already ended the peer page. Navigation has its
+                // own fenced type7 attempt and must not receive a second exit.
+                if (nativeActive && navigationExit.owns(capturedWake)) {
+                    send(0x0d, 2, JSONObject().put("rc", 2))
+                } else if (nativeActive && capturedWake != null) {
+                    // The app is ending this owned capture, not merely ending
+                    // a question. Stock tm0/d.v sends phone_exit rc1. Keep the
+                    // recorder stop for compatibility, but only on the same
+                    // observed ordinary peer page (never after a shared wake).
+                    if (peerVoiceOpen && recoveryPeerWake == capturedWake)
+                        send(0x0d, 2, JSONObject().put("rc", 2))
+                    // Release the local claim so a fresh wake can be admitted.
+                    // Do not synthesize type8 or clear peerVoiceOpen.
+                    nativeActive = false; wakeId = null; nativeCode = 0; finalSent = null
+                    queuePeerNormalExit(capturedWake, "owned capture stopped")
+                }
             } else diagnostic("native capture stop: retired wake; newer wake preserved")
         }
         if (previous == ConversationSource.ALWAYS_ON) send(0x0f, 20, JSONObject().put("cmd", "life_log_switch")
@@ -498,11 +541,14 @@ internal class GlassesVoiceTransport(
                     main.postDelayed({ if (navigationExit.current(exitAttempt)) exitForNavigation(expectedWake) }, 4_000L)
                 }
                 if (advance) completeReply(completion)
-                else sendReply(index + 1)
+                else if (completion.allWritten) {
+                    if (exitAttempt == null) armOrdinaryReplyDeadline(completion, waitingForPeer = true)
+                } else sendReply(index + 1)
             }
         }
         // A queued live hypothesis must not follow the final answer.
         nativeWrites.invalidateContent()
+        if (exitAttempt == null) armOrdinaryReplyDeadline(completion, waitingForPeer = false)
         sendReply(0)
         return !completion.failed
     }
