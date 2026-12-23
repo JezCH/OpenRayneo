@@ -2457,6 +2457,8 @@ internal class BridgeService : Service() {
         hostVisible = visible
         if (visible && ::supervisor.isInitialized) supervisor.foregroundResumed()
         syncHostVisibility()
+        if (visible && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
+            ::deviceSettings.isInitialized) deviceSettings.refreshRecorderOnForeground()
         if (visible && configuredNativeProvider()) refreshNativeNavigationSetup()
     }
     private fun syncHostVisibility() {

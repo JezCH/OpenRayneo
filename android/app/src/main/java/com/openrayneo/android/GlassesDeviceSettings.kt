@@ -326,6 +326,17 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
 
+    /** Stock returns to the foreground with a read-only recorder status query.
+     * Reuse the current readback budget and avoid competing with an existing
+     * settings/readback operation. Visibility alone is not recorder activity:
+     * keep the inventory and last reported state until a real report changes them. */
+    fun refreshRecorderOnForeground() {
+        if (closed || state.busy || recorderReadbackScheduled) return
+        recorderDemand.hint()
+        recorderAttempts = 0
+        refreshRecorderIfUnconfirmed()
+    }
+
     /** Observed activity invalidates freshness, not the last reported state.
      * Coalesce concurrent hints and use the existing bounded readback budget. */
     fun noteRecorderActivity() {
