@@ -238,6 +238,11 @@ internal class BridgeService : Service() {
     private class NativeCloseTicket(val session: NativeNavigationStartup.Session,
         val writeCompleted: Boolean, val epoch: Long) {
         var peerEnded = false
+        // One consented deviation reroute may survive the bounded close wait
+        // on this ticket only; it continues solely after a correlated END
+        // releases the reservation (see releaseConfirmedNativeClose).
+        var reroute: OfflineReroute? = null
+        var rerouteEndReason: Int? = null
         private var wakeSeen = false
         // Refused competing preset requests are not accepted navigation pages,
         // but their exact terminal evidence must precede automatic re-selection.
@@ -1719,10 +1724,17 @@ internal class BridgeService : Service() {
                 settleVoiceNavigationEnd(probe.session, reason)
                 val replacement = probe.reroute
                 probe.reroute = null
+                // While a peer voice page is still open, retain the reroute on
+                // the close ticket; it continues only when that voice exit
+                // releases the confirmed-close reservation.
+                val preserveForVoice = replacement != null && voiceTransport.peerVoiceOpen &&
+                    state.link.phase == LinkPhase.FULL
+                if (preserveForVoice) probe.reroute = replacement
                 finishNativeStartTest(probe, probe.closeReason +
-                    " · 안경 END_REQUEST 확인($reason) · 실제 화면 종료/지도 미검증", false, peerEndConfirmed = true)
-                if (replacement != null && voiceTransport.peerVoiceOpen) {
-                    nativeStartTestStatus = "재탐색 취소 · 안경 AI 종료 회신 대기"
+                    " · 안경 END_REQUEST 확인($reason) · 실제 화면 종료/지도 미검증", false,
+                    peerEndConfirmed = true, peerEndReason = reason)
+                if (preserveForVoice) {
+                    nativeStartTestStatus = "재탐색 대기 · 안경 AI 종료 회신 후 기존 목적지 재탐색"
                     notifyUI()
                 } else if (replacement != null && !replacement.settingsCurrent()) {
                     nativeStartTestStatus = "재탐색 취소 · 기존 공급자·목적지 설정 변경"
@@ -1867,7 +1879,7 @@ internal class BridgeService : Service() {
         notifyUI()
     }
     private fun finishNativeStartTest(probe: NativeStartProbe, status: String, yield: Boolean,
-                                      peerEndConfirmed: Boolean = false) {
+                                      peerEndConfirmed: Boolean = false, peerEndReason: Int? = null) {
         if (nativeStartProbe !== probe) return
         // Latch what this session proved before its evidence is released with the probe (A07).
         recordNavigationEvidence()
@@ -1894,6 +1906,9 @@ internal class BridgeService : Service() {
             if ((yield || waitingForVoice) && state.link.phase == LinkPhase.FULL) {
                 nativeCloseTicket = NativeCloseTicket(probe.session, probe.closeWriteCompleted, linkEpoch).also {
                     it.peerEnded = peerEndConfirmed
+                    it.reroute = probe.reroute
+                    it.rerouteEndReason = peerEndReason
+                    probe.reroute = null
                     if (probe.competingWakeDuringClose || voiceTransport.peerVoiceOpen) it.voiceWake()
                 }
                 dispatch(if (waitingForVoice) GlassesEvent.NativeNavigationCloseWaitingForVoice
@@ -1908,8 +1923,10 @@ internal class BridgeService : Service() {
         notifyUI()
     }
     /** Release only the retired navigation reservation. Never issue a page START
-     * or grant a new route request here. A competing voice turn requires its real
-     * type-8 exit, not a local refusal/timeout. External claims retire the ticket. */
+     * here. The one consented deviation reroute retained on the ticket may then
+     * be handed to the existing route-request gates; a competing voice turn
+     * requires its real type-8 exit, not a local refusal/timeout. External
+     * claims retire the ticket. */
     private fun releaseConfirmedNativeClose() {
         val ticket = nativeCloseTicket ?: return
         if (ticket.epoch != linkEpoch || !ticket.canReleaseConfirmedClose(voiceTransport.peerVoiceOpen) ||
@@ -1917,8 +1934,28 @@ internal class BridgeService : Service() {
             !state.nativeNavigationClosePending || state.ownership != DisplayOwnership.YIELDED ||
             state.intent != DisplayIntent.Idle || state.session != null || state.navigation.enabled ||
             voiceTransport.nativeActive) return
+        // Consume the retained reroute exactly once, only on a real release.
+        val replacement = ticket.reroute.also { ticket.reroute = null }
+        val replacementReason = ticket.rerouteEndReason
         dispatch(GlassesEvent.NativeNavigationPeerClosed)
         diagnosticEvent("navigation-action", "retired navigation peer END released local reservation")
+        if (replacement != null) {
+            if (!replacement.settingsCurrent()) {
+                nativeStartTestStatus = "재탐색 취소 · 기존 공급자·목적지 설정 변경"
+            } else if (replacementReason != null &&
+                OfflineNativeRoute.mayRestartAfterEnd(replacementReason,
+                    replacement.epoch == nativePresetConsentEpoch,
+                    !destroyed && !state.disconnecting && state.link.phase == LinkPhase.FULL) &&
+                offlineProviderAvailable(replacement.provider)) {
+                nativeStartTestStatus = requestOfflineNativeRoute(replacement.destination,
+                    NaverVoiceCommand.Mode.WALK, reroute = replacement)
+                    ?: "재탐색 취소 · 선택한 공급자 해제"
+            } else {
+                nativeStartTestStatus = "재탐색 취소 · 이전 순정 내비 종료 회신 조건 미충족"
+            }
+            diagnosticEvent("navigation-action", "retired close released; retained deviation reroute resolved")
+            notifyUI()
+        }
     }
     private fun resetNativeNavigationProbe() {
         phoneCapabilityWait = null
@@ -2143,7 +2180,9 @@ internal class BridgeService : Service() {
         }
         if (closeTicket != null && closeTicket.epoch == linkEpoch && state.nativeNavigationClosePending &&
             closeTicket.session.peerEndReason(message) != null) {
-            settleVoiceNavigationEnd(closeTicket.session, checkNotNull(closeTicket.session.peerEndReason(message)))
+            val reason = checkNotNull(closeTicket.session.peerEndReason(message))
+            settleVoiceNavigationEnd(closeTicket.session, reason)
+            closeTicket.rerouteEndReason = reason
             closeTicket.peerEnded = true
             diagnosticEvent("navigation-action", "late correlated native END after close timeout")
             nativeStartTestStatus = "이전 순정 내비 종료 회신 확인"
