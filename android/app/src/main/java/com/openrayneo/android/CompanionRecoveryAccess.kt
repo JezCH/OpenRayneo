@@ -149,6 +149,13 @@ internal object CompanionRecoveryAccess {
         scanArmed = false; scanTarget = null
     }
 
+    // A scan registration can no longer be trusted across an observed
+    // permission/adapter/target gap. Stopping may itself fail without
+    // permission; stopScan still clears the local registration cache.
+    fun invalidateUnavailableScan(c: Context) {
+        if (scanArmed || scanTarget != null) stopScan(c)
+    }
+
     /** Reconcile on process entry, boot after unlock, and adapter restart.
      * Never create a new association or a system bond here. */
     fun reconcile(c: Context) {
@@ -169,7 +176,9 @@ internal object CompanionRecoveryAccess {
                 .onSuccess { armed = w }
                 .onFailure { log("observe-failed type=" + it.javaClass.simpleName) }
         }
-        target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
+        val t = target(c)
+        if (t == null) invalidateUnavailableScan(c)
+        else runCatching { armScan(c, t) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) }
     }
     fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; scanErrorRetryFor = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
     fun pauseManual() { manualPaused = true; pending.clear() }
