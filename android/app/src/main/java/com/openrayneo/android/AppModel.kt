@@ -902,8 +902,24 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         offlineProgress = null
         offlineProgressBusy = false
     }
+    private var pendingWavExport: Pair<String, android.net.Uri>? = null
+    private val pendingWavExportTimeout = Runnable {
+        pendingWavExport = null
+        error = "연결 서비스가 준비되지 않아 WAV를 저장하지 못했습니다. 다시 시도하세요."
+    }
+
     fun exportRecording(id: String, uri: android.net.Uri) {
-        val s = service(); val record = s.conversations.repository.records.first { it.id == id }
+        // A restored CreateDocument result may arrive before the new model's service callback.
+        // Keep only that explicitly chosen destination in memory, and only while binding.
+        val s = bridge
+        if (s == null) {
+            check(bound) { "연결 서비스를 시작할 수 없어 WAV를 저장하지 못했습니다. 앱을 다시 열어 주세요." }
+            check(pendingWavExport == null) { "앞서 선택한 WAV 저장 요청을 처리 중입니다." }
+            pendingWavExport = id to uri
+            main.postDelayed(pendingWavExportTimeout, 10_000L)
+            return
+        }
+        val record = s.conversations.repository.records.first { it.id == id }
         files.execute {
             val result = runCatching {
                 require(!record.transcriptOnly && !record.audioPending && record.audioSamples > 0L) { "내보낼 원본 음성이 없습니다" }
@@ -930,6 +946,11 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName, binder: IBinder) {
                 bridge = (binder as BridgeService.LocalBinder).service
+                pendingWavExport?.let { (id, uri) ->
+                    pendingWavExport = null
+                    main.removeCallbacks(pendingWavExportTimeout)
+                    attempt { exportRecording(id, uri) }
+                }
                 seenReplyCoachPreferenceRevision = -1L
                 bridge!!.observers.add(observer)
                 bridge!!.captionContentObservers[observer] = captionContentObserver
@@ -1355,6 +1376,8 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     override fun onCleared() {
+        main.removeCallbacks(pendingWavExportTimeout)
+        pendingWavExport = null
         ++kakaoProviderCheckGeneration
         ++tmapProviderCheckGeneration
         clearWalkingCourse()
