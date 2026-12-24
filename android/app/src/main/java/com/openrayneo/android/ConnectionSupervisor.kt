@@ -503,7 +503,9 @@ internal class ConnectionSupervisor(
         scheduleWatch(0L)
     }
     fun permissionsChanged() {
-        if (closed || !waiting || automatic || target == null) return
+        if (closed) return
+        if (!recoveryPermissions()) CompanionRecoveryAccess.invalidateUnavailableScan(context)
+        if (!waiting || automatic || target == null) return
         if (!adapterEnabled()) {
             clearWatchDeadline()
             main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
