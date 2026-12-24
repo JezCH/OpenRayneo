@@ -205,8 +205,11 @@ internal class ConnectionSupervisor(
         !companionOrigin || (recoveryPermissions() &&
             runCatching { CompanionRecoveryAccess.configured(context) }.getOrDefault(false))
 
+    // A missing runtime permission is not proof that the approved association
+    // was removed. Retain only the waiting target; every actual attempt still
+    // requires adapterEnabled() and automaticContinuationAllowed().
     private fun requireCompanionRecovery(): Boolean {
-        if (companionRecoveryAllowed()) return true
+        if (!recoveryPermissions() || companionRecoveryAllowed()) return true
         cancelRetries()
         publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨"))
         return false
@@ -256,10 +259,11 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            !adapterEnabled() || !requireCompanionRecovery()) return
+            !adapterEnabled()) return
         val address = addressForEvent()
         if (!address.equals(expected.classicAddress, true) &&
             !address.equals(expected.bluetooth.address, true)) return
+        if (!requireCompanionRecovery()) return
         val now = android.os.SystemClock.elapsedRealtime()
         // Fresh CDM presence shares the short transport gap, not the ACL-only
         // five-minute budget. Neither signal can start a parallel connection.
@@ -445,6 +449,12 @@ internal class ConnectionSupervisor(
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
                     if (!requireCompanionRecovery()) return@watchPresence
+                    if (!adapterEnabled()) {
+                        // The matched scan was stopped already. No new attempt
+                        // until the existing permission/adapter refresh re-arms it.
+                        scheduleWatch(1_000L)
+                        return@watchPresence
+                    }
                     clearWatchDeadline()
                     // A real matching advertisement disproves the earlier
                     // silence even if the following connection attempt fails.
