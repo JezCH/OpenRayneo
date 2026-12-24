@@ -314,10 +314,13 @@ internal class ConversationController(private val context: Context, private val 
                     val id = interrupted.audioId ?: interrupted.id
                     val count = recordings.recover(id)
                     val channels = if (count > 0) recordings.channelCount(id) else interrupted.audioChannels
+                    // The recovered audio can end before a transcript that was already saved.
+                    val endedAt = interrupted.endedAt ?: maxOf(
+                        interrupted.timelineAt((count * 1000 / 16000 - 1).coerceAtLeast(0)) + 1,
+                        interrupted.segments.maxOfOrNull(interrupted::endTimeOf) ?: interrupted.createdAt)
                     repository.save(interrupted.copy(audioSamples = count, audioChannels = channels,
                         channelPolicy = if (interrupted.channelPolicy == "pending_actual_channels") SpeakerChannelPolicy.policy(interrupted.source, channels) else interrupted.channelPolicy,
-                        audioPending = false, processingPending = count > 0,
-                        endedAt = interrupted.endedAt ?: interrupted.timelineAt((count * 1000 / 16000 - 1).coerceAtLeast(0)) + 1))
+                        audioPending = false, processingPending = count > 0, endedAt = endedAt))
                 } catch (_: Exception) {
                     recoveryFailures++
                 }
