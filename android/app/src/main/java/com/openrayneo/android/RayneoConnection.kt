@@ -32,6 +32,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         fun onLog(text: String)
         fun onFrame(frame: ProtocolCodec.Frame, source: String) {}
         // The owner supplies the same truthful feature registry as SPP.
+        fun automaticContinuationAllowed(): Boolean = true
         fun hostCapabilities(generation: Int): Map<String, String> = emptyMap()
         // A valid empty registry is different from a connection that is closing.
         fun capabilityReplyAllowed(): Boolean = true
@@ -896,15 +897,22 @@ internal class RayneoConnection(private val context: Context, private val listen
         }, 750L)
     }
 
+    private fun requireAutomaticContinuation(session: Int): Boolean {
+        if (session != generation) return false
+        if (!automaticConnection || runCatching(listener::automaticContinuationAllowed).getOrDefault(false)) return true
+        fail("자동 감지 권한 변경 · 데이터 연결 중단", "automatic-consent")
+        return false
+    }
+
     private fun connectRfcomm(target: BluetoothDevice, session: Int) {
-        if (!canStartRfcomm(target, session)) return
+        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(session)) return
         state("BLE  인증됨, 연결 중: SPP…", busy = true)
         if (!canStartRfcomm(target, session)) return
         log("클래식 블루투스 페어링 상태=${target.bondState}; RFCOMM 서비스 UUID=$SPP")
         if (!canStartRfcomm(target, session)) return
         sppAttempt++
         evidence("link-spp", "event=connect-start bond=${target.bondState}")
-        if (!canStartRfcomm(target, session)) return
+        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(session)) return
         // Socket creation can fail before a socket exists. Route only IO failures
         // through the same bounded recovery as connect(), retaining authenticated BLE
         // for an existing registration. Permission and other exceptions keep the
@@ -936,7 +944,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                 adapter.cancelDiscovery()
                 pending.connect()
                 main.post {
-                    if (session != generation || socket !== pending) return@post
+                    if (session != generation || socket !== pending || !requireAutomaticContinuation(session)) return@post
                     sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
                     pairingStarted = false
