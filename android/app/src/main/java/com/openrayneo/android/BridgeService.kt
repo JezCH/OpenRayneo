@@ -232,6 +232,7 @@ internal class BridgeService : Service() {
         var competingWakeDuringClose = false
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
+    private var pendingRealtimeCaptionStart = false
     // Retain only the closed session's correlation, not its route or display writes.
     private class NativeCloseTicket(val session: NativeNavigationStartup.Session,
         val writeCompleted: Boolean, val epoch: Long) {
@@ -6671,15 +6672,15 @@ internal class BridgeService : Service() {
         )
     }
 
-    fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true) {
+    fun checkRealtimeCaption(request: RealtimeCaptionRequest, requirePrepared: Boolean = true, allowActiveAgent: Boolean = false) {
         when (request) {
             RealtimeCaptionRequest.AmbientOriginal, RealtimeCaptionRequest.AmbientKorean -> {
                 check(!destroyed && foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
                 requirePrompterFree(); requireCaptureFree()
                 check(!migration.state.busy && !reconnectCapture.pending && wakeRequest == null &&
-                    state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
-                    audioOwner == null && !agent.running && !codex.running &&
-                    !speechOutput.speaking && !translator.mediaTranslation.state.preparing) {
+                    (allowActiveAgent || state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen)) &&
+                    audioOwner == null && (allowActiveAgent || (!agent.running && !speechOutput.speaking)) &&
+                    !codex.running && !translator.mediaTranslation.state.preparing) {
                     "현재 기록·화면·AI 작업을 먼저 종료하세요"
                 }
                 if (request == RealtimeCaptionRequest.AmbientKorean) {
@@ -6690,6 +6691,19 @@ internal class BridgeService : Service() {
             is RealtimeCaptionRequest.AmbientTranslation -> checkTranslation(request.local, request.bundled, requirePrepared)
             is RealtimeCaptionRequest.Media -> checkMediaCaption(request.options, requirePrepared)
         }
+    }
+
+    private fun tryStartPendingRealtimeCaption() {
+        if (!pendingRealtimeCaptionStart) return
+        if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting) {
+            pendingRealtimeCaptionStart = false
+            return
+        }
+        if (agent.running || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen || speechOutput.speaking ||
+            state.intent != DisplayIntent.Idle || state.session != null) return
+        pendingRealtimeCaptionStart = false
+        runCatching { startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean) }
+            .onFailure { onLog("실시간 자막 시작 실패: ${it.message ?: "알 수 없는 오류"}") }
     }
 
     fun startRealtimeCaption(request: RealtimeCaptionRequest, resultCode: Int? = null, consent: Intent? = null) {
@@ -9476,6 +9490,29 @@ internal class BridgeService : Service() {
             "timer_status", "timer_start", "timer_control" -> completion(Result.success(executeTimerTool(name, args)))
             "teleprompter_start" -> startTeleprompter(args.getString("title"), args.getString("text"), args.optInt("speed", 2), completion = completion)
             "teleprompter_control" -> teleprompter.control(args.getString("action"), completion)
+            "realtime_caption_control" -> {
+                when (args.getString("action").trim().lowercase()) {
+                    "start" -> {
+                        checkRealtimeCaption(RealtimeCaptionRequest.AmbientKorean, requirePrepared = true, allowActiveAgent = true)
+                        if (!agent.running && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
+                            !speechOutput.speaking && state.intent == DisplayIntent.Idle && state.session == null) {
+                            pendingRealtimeCaptionStart = false
+                            startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean)
+                            completion(Result.success(JSONObject().put("started", true).put("mode", "unified_realtime_caption").put("status", translator.status)))
+                        } else {
+                            pendingRealtimeCaptionStart = true
+                            main.post { tryStartPendingRealtimeCaption() }
+                            completion(Result.success(JSONObject().put("queued", true).put("mode", "unified_realtime_caption").put("status", "AI 응답 종료 후 실시간 자막 시작")))
+                        }
+                    }
+                    "stop" -> {
+                        pendingRealtimeCaptionStart = false
+                        stopRealtimeCaption()
+                        completion(Result.success(JSONObject().put("stopped", true).put("status", translator.status)))
+                    }
+                    else -> throw IllegalArgumentException("action은 start 또는 stop이어야 합니다")
+                }
+            }
             "display_clear" -> { check(state.session?.mode == PageMode.PROMPT && state.ownership == DisplayOwnership.APP) { "이 앱이 소유한 실시간 힌트 페이지가 없습니다" }; clearDisplay(); completion(Result.success(JSONObject().put("queued", true))) }
             "device_read" -> requests.perform({ deviceSettings.readForTool() }, completion)
             else -> if (name.startsWith("device_")) deviceSettings.tool(name, args, completion)
@@ -9637,6 +9674,7 @@ internal class BridgeService : Service() {
                 voiceTransport.invalidateUnclaimedPeerExit()
             refreshPhoneNavigationContext()
             refreshOwnedPhoneNavigationAnswer()
+            tryStartPendingRealtimeCaption()
             collectFeatureDiagnostics()
             updateNotification()
             observers.toList().forEach { it() }

@@ -216,6 +216,7 @@ internal object CompanionRoutePolicy {
             "navigation_status", "native_navigation_start", "stop_navigation_mirroring" -> "navigation"
             "weather_push" -> "content-weather"
             "teleprompter_start", "teleprompter_control" -> "teleprompter"
+            "realtime_caption_control" -> "translation"
             "display_clear", "show_notification" -> "display-controls"
             else -> return null
         }
@@ -229,6 +230,7 @@ internal object CompanionRoutePolicy {
             "navigation" -> "현재 길 안내 상태 보기"
             "content-weather" -> "현재 안경 날씨 보기"
             "teleprompter" -> "현재 프롬프터 보기"
+            "translation" -> "현재 실시간 자막 보기"
             "display-controls" -> "현재 화면·오디오 상태 보기"
             else -> return null
         }

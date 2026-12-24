@@ -389,6 +389,7 @@ internal class DirectModelInference(
             "display_clear" -> "화면 지우기"
             "record_annotate" -> "기록 저장"
             "teleprompter_start", "teleprompter_control" -> "프롬프터"
+            "realtime_caption_control" -> "실시간 자막"
             "stop_navigation_mirroring" -> "추종 중지"
             else -> return null
         }
