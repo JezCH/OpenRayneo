@@ -1598,4 +1598,50 @@ class StandaloneDeviceProtocolTest {
         assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.ALWAYS_ON, false))
         assertNull(LocalDeviceQuery.parse("베터리 얼마야", ConversationSource.NATIVE, true))
     }
+
+    @Test fun nativeTypeNineWaitsForTypeTwoWriteAndSkipsAfterFailureOrExit() {
+        val writes = mutableListOf<Pair<Int, Int>>()
+        val pendingDone = mutableListOf<(Result<Unit>) -> Unit>()
+        val transport = GlassesVoiceTransport({ bytes, claim, done ->
+            if (claim()) {
+                val m = ProtocolCodec.message(ProtocolCodec.StreamDecoder().append(bytes).single().payload)
+                writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
+                pendingDone += done
+            }
+        }, {}, {}, {}, {}, {}, { fail(it) })
+        fun wake() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
+        }
+        fun peerExit() {
+            transport.receive(ProtocolCodec.StreamDecoder().append(
+                ProtocolCodec.display(0x0d, 1, 8, """{"rc":1}""")).single())
+        }
+
+        // 1. Failed type 2 local write must not send type 9.
+        wake()
+        transport.start(ConversationSource.NATIVE)
+        assertEquals(listOf(2 to 1), writes)
+        pendingDone.removeAt(0)(Result.failure(IllegalStateException("write failed")))
+        assertEquals(listOf(2 to 1), writes)
+
+        // 2. Peer exit while type 2 write is in flight must suppress type 9 even if write succeeds later.
+        writes.clear()
+        wake()
+        transport.start(ConversationSource.NATIVE)
+        assertEquals(listOf(2 to 1), writes)
+        peerExit()
+        pendingDone.removeAt(0)(Result.success(Unit))
+        assertEquals(listOf(2 to 1), writes)
+
+        // 3. Successful type 2 write on an active matching wake sends type 9 once.
+        writes.clear()
+        wake()
+        transport.start(ConversationSource.NATIVE)
+        assertEquals(listOf(2 to 1), writes)
+        pendingDone.removeAt(0)(Result.success(Unit))
+        assertEquals(listOf(2 to 1, 9 to 1), writes)
+        pendingDone.removeAt(0)(Result.success(Unit))
+        assertEquals(listOf(2 to 1, 9 to 1), writes)
+    }
 }
