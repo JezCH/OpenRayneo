@@ -312,6 +312,10 @@ internal class ConversationController(private val context: Context, private val 
                 // audioPending flag and ciphertext intact; never mark it recovered.
                 try {
                     val id = interrupted.audioId ?: interrupted.id
+                    // A missing ciphertext can never be recovered later. Keeping the
+                    // pending flag would hide the saved transcript from summaries and
+                    // memory forever, so report the lost audio instead of waiting.
+                    val audioPresent = recordings.hasAudio(id)
                     val count = recordings.recover(id)
                     val channels = if (count > 0) recordings.channelCount(id) else interrupted.audioChannels
                     // The recovered audio can end before a transcript that was already saved.
@@ -320,7 +324,8 @@ internal class ConversationController(private val context: Context, private val 
                         interrupted.segments.maxOfOrNull(interrupted::endTimeOf) ?: interrupted.createdAt)
                     repository.save(interrupted.copy(audioSamples = count, audioChannels = channels,
                         channelPolicy = if (interrupted.channelPolicy == "pending_actual_channels") SpeakerChannelPolicy.policy(interrupted.source, channels) else interrupted.channelPolicy,
-                        audioPending = false, processingPending = count > 0, endedAt = endedAt))
+                        audioPending = false, processingPending = count > 0, endedAt = endedAt,
+                        audioIncomplete = interrupted.audioIncomplete || !audioPresent))
                 } catch (_: Exception) {
                     recoveryFailures++
                 }
