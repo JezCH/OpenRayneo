@@ -105,15 +105,20 @@ internal object CaptionText {
         return words.any { w -> w in AUX || w in IRREGULAR || w.endsWith("ed") || w.endsWith("ing") }
     }
 
-    /** Only an agreed source prefix may reach this check. A short complete clause may be
-     * translated provisionally; a longer stable phrase need not wait for a limited English
-     * verb dictionary (e.g. a regular present-tense verb). Final translation stays authoritative. */
-    fun readyMediaDraft(prefix: String, language: String): Boolean {
-        if (language != "en") return prefix.length >= 12
-        val words = prefix.trim().split(Regex("\\s+")).count { it.any(Char::isLetterOrDigit) }
-        val boundary = prefix.lastOrNull() in listOf(',', '.', '!', '?', ';', ':')
-        return (prefix.length >= 16 && words >= 3 && (hasClauseVerb(prefix) || boundary)) ||
-            (prefix.length >= 32 && words >= 5)
+    /** A recognized lexical hypothesis is eligible for a revisable draft.
+     * No stable-prefix, clause, or character-count prerequisite. The MT result
+     * is provisional; a subsequent source correction may replace it entirely. */
+    fun readyMediaDraft(prefix: String, language: String): Boolean =
+        language in setOf("en", "ja", "zh") && prefix.any(Char::isLetterOrDigit)
+
+    /** A completed speculative translation may be displayed while the source
+     * grows, but not after its underlying source has been corrected.
+     * In English, do not treat the middle of a growing word as a boundary. */
+    fun draftStillSupported(current: String, source: String, language: String): Boolean {
+        if (source.isBlank() || !current.startsWith(source)) return false
+        if (current == source || language != "en") return true
+        return !source.last().isLetterOrDigit() ||
+            (!current[source.length].isLetterOrDigit() && current[source.length] != '\'')
     }
 
     /**

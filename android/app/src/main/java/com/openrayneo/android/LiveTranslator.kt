@@ -189,8 +189,8 @@ internal class LiveTranslator(
     private var autoDraftSubmitted = ""
     private var autoDraftShownFor = 0L
     /** 원문 확정 접두(LocalAgreement-2)와 번역 확정 접두(SimulStreaming)를 이어 붙이는 초안 상태. */
-    private val draftSource = SourceAgreement()
-    private val draftTarget = TargetDraft()
+    private var autoDraftRevision = 0L
+    private var autoDraftRendered = ""
     private var mediaTranslate = false
     private var mediaLanguage = "en"
     private var mediaFinalSource = ""
@@ -469,7 +469,9 @@ internal class LiveTranslator(
 
     fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
         startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials, translateToKorean = true)
-            .put("ambientKoreanPreview", true), true, false, autoKorean = true)
+            .put("ambientKoreanPreview", true)
+            .put("mediaAdaptiveInterim", true)
+            .put("mediaTranslationDrafts", true), true, false, autoKorean = true)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
@@ -820,7 +822,7 @@ internal class LiveTranslator(
                                     autoKoreanPartial = true
                                     heard()
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
-                                } else if (mediaSessionId != null) {
+                                } else {
                                     if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang)
                                     else resetAutoDraft()
                                 }
@@ -953,63 +955,40 @@ internal class LiveTranslator(
     }
 
     private fun resetAutoDraft() {
-        autoDraftLanguage = ""; autoDraftText = ""; autoDraftSubmitted = ""
-        draftSource.reset(); draftTarget.reset()
+        autoDraftRevision++
+        autoDraftLanguage = ""; autoDraftText = ""; autoDraftSubmitted = ""; autoDraftRendered = ""
     }
 
-    /**
-     * Translates only the prefix that two successive hypotheses agree on (LocalAgreement-2), and keeps
-     * the part of the translation that two drafts agree on fixed (SimulStreaming). The glasses show the
-     * confirmed prefix plus the newest tail, so an already-read phrase does not flip back and forth.
-     * CJK drafts still need a boundary in the agreed prefix to avoid cutting a word arbitrarily.
-     */
+    /** Translate the actual current hypothesis immediately. Agreement is not
+     * a prerequisite for provisional output; final recognition stays authoritative. */
     private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String) {
         val automatic = autoKoreanSession != null
         val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
         val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
         val current = text.trim().replace(Regex("\\s+"), " ")
-        if (autoDraftLanguage != language) { draftSource.reset(); draftTarget.reset(); autoDraftSubmitted = "" }
+        if (autoDraftLanguage != language) resetAutoDraft()
         autoDraftLanguage = language
         autoDraftText = current
-        val words = if (language == "en") current.split(' ').filter { it.isNotEmpty() } else captionWords(current)
+        if (current == autoDraftSubmitted || !CaptionText.readyMediaDraft(current, language)) return
         val utterance = latestFinal + 1
-        // Do not withdraw a displayed commitment. Before the first draft is
-        // displayed, however, a corrected source can safely start agreement
-        // again, invalidating any outstanding translation of its old prefix.
-        val committed = draftSource.committed
-        val keepsCommitment = words.size >= committed.size && words.subList(0, committed.size) == committed
-        if (!keepsCommitment) {
-            autoDraftSubmitted = ""
-            // Media subtitles are intentionally revisable; do not freeze a shown draft.
-            if (mediaSessionId == null && autoDraftShownFor == utterance) return
-            draftSource.reset()
-            draftTarget.reset()
-        }
-        draftSource.push(words)
-        val prefix = draftSource.confirmedText(if (language == "en" || current.any { it.isWhitespace() }) " " else "")
-        // A hypothesis that rewrote the agreed prefix is not translated against the old one.
-        if (!current.startsWith(prefix)) return
-        if (prefix == autoDraftSubmitted || !CaptionText.readyMediaDraft(prefix, language)) return
-        if (mediaTranslation.submitDraft(id, route, language, prefix) { result ->
+        val revision = autoDraftRevision
+        if (mediaTranslation.submitDraft(id, route, language, current) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
                 if (!active || token != generation || epoch != roundEpoch || !sameSession ||
-                    latestFinal + 1 != utterance || autoDraftLanguage != language ||
-                    !autoDraftText.startsWith(prefix) || autoDraftSubmitted != prefix) return@submitDraft
-                val translated = result.getOrNull()?.takeIf { it.isNotBlank() } ?: return@submitDraft
-                // Playback may revise the entire provisional translation; never splice
-                // old words into the new sentence. Ambient policy remains unchanged.
-                val next = if (mediaSessionId != null) translated.trim() else {
-                    val previous = draftTarget.display
-                    val agreed = draftTarget.merge(translated)
-                    if (agreed == previous && agreed != translated.trim()) return@submitDraft
-                    agreed
-                }
+                    latestFinal + 1 != utterance || autoDraftRevision != revision || autoDraftLanguage != language ||
+                    !CaptionText.draftStillSupported(autoDraftText, current, language)) return@submitDraft
+                val translated = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@submitDraft
+                // A supported earlier hypothesis may be the first readable translation.
+                // Do not wait for the newest submission to complete, and never splice an
+                // older target prefix onto a corrected source (including ambient input).
                 autoDraftShownFor = utterance
+                if (translated == autoDraftRendered) return@submitDraft
+                autoDraftRendered = translated
                 markMediaTranslation()
-                emit(if (automatic) "한국어 자막 · 임시" else clip(prefix, SOURCE_LIMIT),
-                    clip(next, TARGET_LIMIT), false)
+                emit(if (automatic) "한국어 자막 · 임시" else clip(current, SOURCE_LIMIT),
+                    clip(translated, TARGET_LIMIT), false)
             }) {
-            autoDraftSubmitted = prefix
+            autoDraftSubmitted = current
         }
     }
 
@@ -1040,7 +1019,7 @@ internal class LiveTranslator(
             }
             fun showOriginalFallback(label: String) {
                 // Never overwrite a newer displayed partial/final with a late translation error.
-                if (mediaSessionId == null || sequence <= mediaRenderedSequence ||
+                if (sequence <= mediaRenderedSequence ||
                     autoKoreanPartial || autoDraftShownFor > sequence) return
                 mediaRenderedSequence = sequence
                 emit(label, clip(text, TARGET_LIMIT), true)

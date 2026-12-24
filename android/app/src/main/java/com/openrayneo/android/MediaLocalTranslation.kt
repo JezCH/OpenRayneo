@@ -8,7 +8,7 @@ import io.github.ngoroth.offlinetranslator.mozilla.MozillaNativeRuntime
 import java.util.concurrent.Executors
 
 /** Main-thread session owner, one native worker. Media auto captions tolerate a short bounded burst;
- * other sessions retain the single latest waiting final. Speculative drafts are idle-only.
+ * other sessions retain the single latest waiting final. Speculative drafts share one replaceable waiting slot.
  * Model preparation reads the APK's bundled assets, never a network.
  */
 internal class MediaLocalTranslation(context: Context, private val main: Handler, private val changed: () -> Unit) {
@@ -144,20 +144,21 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         if (detected !in setOf("en", "ja", "zh")) return false
         return enqueue(id, MediaTranslationRoute.AUTO, MediaTranslationRoute.steps(detected), text, callback, mediaBurst)
     }
-    /** Best effort only: never queue a draft behind a final or another draft. A final can replace
-     * an unstarted draft; an executing native call cannot be preempted safely. */
+    /** Keep at most one waiting draft, after already accepted finals. New hypotheses
+     * replace it; an executing native call cannot be preempted safely. */
     fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
         submitDraft(id, MediaTranslationRoute.AUTO, detected, text, callback)
 
     fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
         if (detected !in setOf("en", "ja", "zh") || (route != MediaTranslationRoute.AUTO && route != detected) ||
             closed || activeSession != id || !state.readyFor(route) || !validInput(text)) return false
+        var schedule = false
         synchronized(lock) {
-            if (draining || pending.isNotEmpty()) return false
+            pending.removeAll { it.draft }
             pending.addLast(Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true))
-            draining = true
+            if (!draining) { draining = true; schedule = true }
         }
-        worker.execute(::drain)
+        if (schedule) worker.execute(::drain)
         return true
     }
 
@@ -169,7 +170,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
         var schedule = false
         synchronized(lock) {
             // A not-yet-started draft is disposable. No artificial waiting or batching delay.
-            if (pending.peekFirst()?.draft == true) pending.removeFirst()
+            pending.removeAll { it.draft }
             val limit = if (retainAccepted) 4 else if (mediaBurst) 2 else 1
             if (retainAccepted && pending.size >= limit) return false
             var remaining = pending.size
@@ -212,7 +213,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
             val started = SystemClock.elapsedRealtime()
             val queueMs = (started - job.queuedAt).coerceAtLeast(0L)
             val result = runCatching {
-                val cached = lastDraft?.takeIf { !job.draft && it.id == job.id && it.steps == job.steps && it.text == job.text }
+                val cached = lastDraft?.takeIf { it.id == job.id && it.steps == job.steps && it.text == job.text }
                 if (!job.draft) lastDraft = null
                 if (cached != null) return@runCatching cached.value
                 val owner = checkNotNull(runtime)

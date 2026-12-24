@@ -565,11 +565,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var liveDecodedAt = 0
     private var adaptiveStep = MEDIA_FIRST_STEP
     private val interimGate = CaptionInterimGate()
-    private val mediaTranslationDrafts = adaptiveMediaInterim && config.optBoolean("mediaTranslationDrafts")
     // SenseVoice remains the language authority and final correction. Use an existing
     // Korean streaming model for early hypotheses when the utterance is identified as Korean.
     private val ambientKoreanPreview = config.optBoolean("ambientKoreanPreview") &&
-        liveAsyncInterim && allowed.isEmpty() && !mediaTwoPass
+        (liveAsyncInterim || adaptiveMediaInterim) && allowed.isEmpty() && !mediaTwoPass
     private val koreanPreview = (adaptiveMediaInterim || ambientKoreanPreview) && allowed.isEmpty() && !mediaTwoPass
     // Fixed-language SenseVoice playback has no streaming preview. Its speculative
     // decode used to block the same PCM/VAD owner despite the independent model owner.
@@ -651,7 +650,12 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             streamingModel = LocalModels.nemotron.acquire(context)
             previewSource = LocalModels.nemotron
         }
-        // Do not load the optional Korean preview model before the first recognized text.
+        // Borrow an existing warm recognizer before the first PCM chunk. In
+        // ambient mode never verify/load optional model files on the input worker.
+        // The language evidence is still required before creating a Korean stream.
+        if (koreanPreview && streamingModel == null && acquireKoreanPreview(loadedOnly = true)) {
+            previewAttempted = true
+        }
         if (!rawPlayback && denoiser == null) denoiser = LocalModels.denoiser(context)
         // A slightly longer silence keeps short pauses inside one sentence instead of decoding fragments.
         return Vad(context.assets, VadModelConfig(
@@ -920,6 +924,29 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         previewLanguage.observe(language, at)
     }
 
+    /** Existing model owner only. Warm borrowing never hashes or loads model files. */
+    private fun acquireKoreanPreview(loadedOnly: Boolean): Boolean {
+        if (streamingModel != null) return true
+        for (candidate in LocalModels.koreanPreviewModels(previewChoice)) {
+            val model = if (loadedOnly) candidate.acquireIfLoaded()
+                else {
+                    if (!candidate.installed(context)) continue
+                    runCatching { candidate.acquire(context) }.getOrNull()
+                }
+            if (model != null) {
+                streamingModel = model
+                previewSource = candidate
+                previewStatus = when (candidate) {
+                    LocalModels.zipformer72 -> "zipformer72"
+                    LocalModels.zipformer174 -> "zipformer174"
+                    else -> "zipformer"
+                }
+                return true
+            }
+        }
+        return false
+    }
+
     /** Returns true if the current PCM buffer was replayed into a new stream.
      * A carried language is provisional and must be checked after 640 ms of live
      * audio, even if the model has not emitted a word yet. The first cold model
@@ -929,25 +956,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             liveSize > KOREAN_PREVIEW_START_LIMIT || queued.get() >= MEDIA_QUEUE_LIMIT) return false
         if (!previewAttempted && !carried) {
             previewAttempted = true
-            for (candidate in LocalModels.koreanPreviewModels(previewChoice)) {
-                // Ambient speech must not wait for a cold preview load. Media keeps its existing
-                // explicit model selection and acquisition policy. All borrows stay on model owner.
-                streamingModel = if (ambientKoreanPreview) candidate.acquireIfLoaded()
-                    else {
-                        if (!candidate.installed(context)) continue
-                        runCatching { candidate.acquire(context) }.getOrNull()
-                    }
-                if (streamingModel != null) {
-                    previewSource = candidate
-                    previewStatus = when (candidate) {
-                        LocalModels.zipformer72 -> "zipformer72"
-                        LocalModels.zipformer174 -> "zipformer174"
-                        else -> "zipformer"
-                    }
-                    break
-                }
-            }
-            if (streamingModel == null) previewStatus = "fallback"
+            if (!acquireKoreanPreview(loadedOnly = ambientKoreanPreview)) previewStatus = "fallback"
         }
         val model = streamingModel?.takeIf { queued.get() < MEDIA_QUEUE_LIMIT } ?: return false
         try {
@@ -964,8 +973,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     }
 
     private fun publishInterim(result: Pair<String, String>, freshDecode: Boolean) {
-        // Korean is already output text; repeat evidence is only useful to foreign-language MT.
-        if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, mediaTranslationDrafts && result.second != "ko", freshDecode)) return
+        // Provisional MT now consumes the first actual lexical hypothesis, not
+        // repeated evidence for a stable prefix. Preserve the fresh-decode gate.
+        if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, false, freshDecode)) return
         val callback = detectedInterim
         if (callback != null) callback(result.first, result.second) else interim?.invoke(result.first)
     }
@@ -1317,7 +1327,7 @@ internal class StreamASR(private val context: Context, private val source: Local
         val text = displayed(recognizedText(result))
         // A freshly decoded identical streaming hypothesis is valid agreement evidence once,
         // just like the SenseVoice media path. Original captions still suppress repeats.
-        if (text.isNotEmpty() && (if (mediaTranslationDrafts) mediaInterimGate.offer(text to "en", true, decoded) else text != partial)) {
+        if (text.isNotEmpty() && (if (mediaTranslationDrafts) mediaInterimGate.offer(text to "en", false, decoded) else text != partial)) {
             partial = text; interim?.invoke(text)
         }
         val hinted = model.isEndpoint(current)
