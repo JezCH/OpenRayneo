@@ -1600,6 +1600,7 @@ class StandaloneDeviceProtocolTest {
     }
 
     @Test fun nativeTypeNineWaitsForTypeTwoWriteAndSkipsAfterFailureOrExit() {
+        val failures = mutableListOf<String>()
         val writes = mutableListOf<Pair<Int, Int>>()
         val pendingDone = mutableListOf<(Result<Unit>) -> Unit>()
         val transport = GlassesVoiceTransport({ bytes, claim, done ->
@@ -1608,7 +1609,7 @@ class StandaloneDeviceProtocolTest {
                 writes += m.type to org.json.JSONObject(m.json!!).optInt("rc", -1)
                 pendingDone += done
             }
-        }, {}, {}, {}, {}, {}, { fail(it) })
+        }, {}, {}, {}, {}, {}, { failures += it })
         fun wake() {
             transport.receive(ProtocolCodec.StreamDecoder().append(
                 ProtocolCodec.display(0x0d, 1, 1, """{"rc":1}""")).single())
@@ -1625,6 +1626,11 @@ class StandaloneDeviceProtocolTest {
         pendingDone.removeAt(0)(Result.failure(IllegalStateException("write failed")))
         assertEquals(listOf(2 to 1), writes)
 
+        assertEquals(1, failures.size)
+        assertTrue(failures.single().contains("write failed"))
+        failures.clear()
+        transport.disconnected()
+
         // 2. Peer exit while type 2 write is in flight must suppress type 9 even if write succeeds later.
         writes.clear()
         wake()
@@ -1633,6 +1639,9 @@ class StandaloneDeviceProtocolTest {
         peerExit()
         pendingDone.removeAt(0)(Result.success(Unit))
         assertEquals(listOf(2 to 1), writes)
+
+        assertTrue(failures.isEmpty())
+        transport.disconnected()
 
         // 3. Successful type 2 write on an active matching wake sends type 9 once.
         writes.clear()
@@ -1643,5 +1652,6 @@ class StandaloneDeviceProtocolTest {
         assertEquals(listOf(2 to 1, 9 to 1), writes)
         pendingDone.removeAt(0)(Result.success(Unit))
         assertEquals(listOf(2 to 1, 9 to 1), writes)
+        assertTrue(failures.isEmpty())
     }
 }
