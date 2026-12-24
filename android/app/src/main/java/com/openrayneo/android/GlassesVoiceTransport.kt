@@ -267,9 +267,17 @@ internal class GlassesVoiceTransport(
         source = next
         when (next) {
             ConversationSource.NATIVE -> {
-                captureWakeId = wakeId
-                send(0x0d, 2, JSONObject().put("rc", 1))
-                send(0x0d, 9, JSONObject().put("rc", 1))
+                val startingWake = checkNotNull(wakeId)
+                captureWakeId = startingWake
+                // A failed recorder START must not leave a queued recognition START
+                // on the SPP worker. Local write success is not a peer ACK.
+                send(0x0d, 2, JSONObject().put("rc", 1)) { success ->
+                    if (success && wakeId == startingWake && ownsCurrentNativeCapture() &&
+                        !navigationExit.owns(startingWake) &&
+                        NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, replyCompletion != null)) {
+                        send(0x0d, 9, JSONObject().put("rc", 1))
+                    }
+                }
             }
             ConversationSource.ALWAYS_ON -> send(0x0f, 20, JSONObject().put("cmd", "life_log_switch")
                 .put("payload", JSONObject().put("value", 1).put("mode", 0).put("data", "{\"delay\":2}")))
