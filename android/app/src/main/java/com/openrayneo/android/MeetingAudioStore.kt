@@ -214,13 +214,17 @@ internal class MeetingAudioStore(context: Context) {
         override fun close() = input.close()
     }
     fun growing(id: String, offsetSamples: Long) = GrowingReader(id, offsetSamples)
-    fun openAt(id: String, offsetSamples: Long): InputStream = open(id).apply {
-        var remaining = offsetSamples * 2 * channelCount(id)
-        val bytes = ByteArray(32768)
-        while (remaining > 0) { val count = read(bytes, 0, minOf(remaining, bytes.size.toLong()).toInt()); check(count > 0) { "오디오 오프셋이 저장된 범위를 벗어남" }; remaining -= count }
-    }
-    @JvmOverloads fun readSamples(id: String, beginMS: Long, endMS: Long, sourceChannel: Int = 1): FloatArray = openAt(id, beginMS * 16).use { input ->
+    @JvmOverloads fun readSamples(id: String, beginMS: Long, endMS: Long, sourceChannel: Int = 1): FloatArray = open(id).use { input ->
         val count = channelCount(id); require(sourceChannel in 1..count)
+        // An interrupted recording can end before the requested transcript segment.
+        // Seek under the same stream ownership as the read so that failure closes it too.
+        var remaining = beginMS * 32 * count
+        val skip = ByteArray(32768)
+        while (remaining > 0) {
+            val skipped = input.read(skip, 0, minOf(remaining, skip.size.toLong()).toInt())
+            check(skipped > 0) { "오디오 오프셋이 저장된 범위를 벗어남" }
+            remaining -= skipped
+        }
         val bytes = input.readNBytes(((endMS - beginMS) * 32 * count).toInt())
         ConversationPCM.decode(bytes, count).channels[sourceChannel - 1]
     }
