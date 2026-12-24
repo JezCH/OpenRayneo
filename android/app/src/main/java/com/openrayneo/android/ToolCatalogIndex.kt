@@ -220,7 +220,10 @@ internal object ToolCatalogIndex {
             verbs = listOf("멈", "중지", "재생", "스크롤", "pause", "stop", "resume")),
         Entry("record_annotate", ToolSchemaScope.Group.DISPLAY, aliases = listOf(
             "녹음메모", "기록메모", "메모남", "태그달", "기록에", "annotate", "addnote", "tagrecord"
-        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate"))
+        ), subjects = listOf("녹음", "기록", "recording"), verbs = listOf("메모", "태그", "남겨", "note", "tag", "annotate")),
+        Entry("realtime_caption_control", ToolSchemaScope.Group.DISPLAY, aliases = listOf(
+            "실시간자막", "자막켜", "자막꺼", "자막시작", "자막중지", "번역자막", "realtimecaption", "startcaption", "stopcaption"
+        ), subjects = listOf("자막", "실시간자막", "번역", "caption", "subtitle"), verbs = listOf("켜", "꺼", "시작", "중지", "멈", "start", "stop"))
     )
 
     private val byName: Map<String, Entry> = entries.associateBy { it.name }

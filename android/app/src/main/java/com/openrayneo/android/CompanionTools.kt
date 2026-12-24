@@ -69,6 +69,7 @@ internal object CompanionTools {
         put(definition("teleprompter_start", "사용자가 표시를 요청한 원고를 안경으로 전송하고 자동 스크롤 시작", listOf("title", "text"),
             "title" to field("string", "원고 이름"), "text" to field("string", "전문"), "speed" to field("integer", "스크롤 속도 1~10, 기본값 2")))
         put(definition("teleprompter_control", "이 앱이 시작한 프롬프터 제어", listOf("action"), "action" to field("string", "pause、resume、stop")))
+        put(definition("realtime_caption_control", "안경·앱 통합 실시간 자막(주변 음성·자동 재생음·한국어 번역) 시작 또는 중지", listOf("action"), "action" to field("string", "start 또는 stop")))
     }
     // Explicit allowlist: unknown future tools fail closed into local review.
     fun requiresReview(name: String) = name !in setOf("system_status_read", "navigation_status", "device_read", "todo_read", "schedule_read",
