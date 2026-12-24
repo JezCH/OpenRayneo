@@ -232,8 +232,8 @@ internal class BridgeService : Service() {
         var competingWakeDuringClose = false
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
-    private var pendingRealtimeCaptionStart = false
-    private var pendingRealtimeCaptionAtMs = 0L
+    private data class PendingRealtimeCaptionStart(val link: Long, val requestedAtMs: Long)
+    private var pendingRealtimeCaptionStart: PendingRealtimeCaptionStart? = null
     // Retain only the closed session's correlation, not its route or display writes.
     private class NativeCloseTicket(val session: NativeNavigationStartup.Session,
         val writeCompleted: Boolean, val epoch: Long) {
@@ -3343,6 +3343,9 @@ internal class BridgeService : Service() {
             // read or a closing page. Re-evaluate the existing consent on this tick;
             // take() still consumes it before any start, including failed starts.
             if (reconnectCapture.pending) tryResumeAlwaysOn()
+            // Some busy owners become idle without a UI publication. Reuse the
+            // existing service tick, not a new timer, to settle the queued request.
+            tryStartPendingRealtimeCaption()
             if (voiceAlwaysOnStart.expire(SystemClock.elapsedRealtime())) { onLog("종일 기록 음성 시작 요청 만료"); updateNotification() }
             pollLocalClock()
             if (::display.isInitialized) display.captionTimeout.desired = CaptionDisplayTimeout.seconds(settings.read().optInt(CaptionDisplayTimeout.KEY, 0))
@@ -6695,20 +6698,23 @@ internal class BridgeService : Service() {
     }
 
     private fun tryStartPendingRealtimeCaption() {
-        if (!pendingRealtimeCaptionStart) return
-        if (SystemClock.elapsedRealtime() - pendingRealtimeCaptionAtMs > 30_000L ||
-            destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting) {
-            pendingRealtimeCaptionStart = false
+        val pending = pendingRealtimeCaptionStart ?: return
+        if (pending.link != linkEpoch || destroyed || !foreground ||
+            state.link.phase != LinkPhase.FULL || state.disconnecting ||
+            SystemClock.elapsedRealtime() - pending.requestedAtMs > 30_000L) {
+            pendingRealtimeCaptionStart = null
+            onLog("실시간 자막 예약 취소 · 연결 변경 또는 대기 시간 만료")
             return
         }
         if (agent.running || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen || speechOutput.speaking ||
             state.intent != DisplayIntent.Idle || state.session != null) return
-        pendingRealtimeCaptionStart = false
+        pendingRealtimeCaptionStart = null
         runCatching { startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean) }
             .onFailure { onLog("실시간 자막 시작 실패: ${it.message ?: "알 수 없는 오류"}") }
     }
 
     fun startRealtimeCaption(request: RealtimeCaptionRequest, resultCode: Int? = null, consent: Intent? = null) {
+        pendingRealtimeCaptionStart = null
         checkRealtimeCaption(request)
         when (request) {
             RealtimeCaptionRequest.AmbientOriginal -> startCaptionMode(false, false)
@@ -6719,6 +6725,7 @@ internal class BridgeService : Service() {
     }
 
     fun stopRealtimeCaption() {
+        pendingRealtimeCaptionStart = null
         // The separate Korean wake/Answer path is not a caption session.
         if (translator.wakeActive) return
         if (mediaCaptionState.busy || translator.active && state.intent == DisplayIntent.Translation) stopTranslation()
@@ -9498,18 +9505,15 @@ internal class BridgeService : Service() {
                         checkRealtimeCaption(RealtimeCaptionRequest.AmbientKorean, requirePrepared = true, allowActiveAgent = true)
                         if (!agent.running && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
                             !speechOutput.speaking && state.intent == DisplayIntent.Idle && state.session == null) {
-                            pendingRealtimeCaptionStart = false
                             startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean)
                             completion(Result.success(JSONObject().put("started", true).put("mode", "unified_realtime_caption").put("status", translator.status)))
                         } else {
-                            pendingRealtimeCaptionStart = true
-                            pendingRealtimeCaptionAtMs = SystemClock.elapsedRealtime()
+                            pendingRealtimeCaptionStart = PendingRealtimeCaptionStart(linkEpoch, SystemClock.elapsedRealtime())
                             main.post { tryStartPendingRealtimeCaption() }
                             completion(Result.success(JSONObject().put("queued", true).put("mode", "unified_realtime_caption").put("status", "AI 응답 종료 후 실시간 자막 시작")))
                         }
                     }
                     "stop" -> {
-                        pendingRealtimeCaptionStart = false
                         stopRealtimeCaption()
                         completion(Result.success(JSONObject().put("stopped", true).put("status", translator.status)))
                     }
