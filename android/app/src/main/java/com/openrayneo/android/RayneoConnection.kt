@@ -215,6 +215,11 @@ internal class RayneoConnection(private val context: Context, private val listen
             override fun onScanResult(callbackType: Int, result: ScanResult) {
                 main.post {
                     if (presenceScan !== this || activeScan !== this) return@post
+                    // Match the cold OS-scan admission rule: delivery time is
+                    // not observation time. Stale results cannot prove return
+                    // or consume the fresh scan's recovery evidence.
+                    if (!recentRecoveryAdvertisement(android.os.SystemClock.elapsedRealtime(),
+                            result.timestampNanos / 1_000_000L)) return@post
                     presence.advertisement(result.isConnectable)
                     android.util.Log.d("EDITH-Recovery", "watch-advertisement connectable=${result.isConnectable} addressChanged=${!result.device.address.equals(device.bluetooth.address, true)}")
                     if (!result.isConnectable) return@post
