@@ -84,7 +84,8 @@ internal class ConnectionSupervisor(
             if (closed) return
             val action = intent.action ?: return
             if (action != BluetoothAdapter.ACTION_STATE_CHANGED) {
-                if (action == BluetoothDevice.ACTION_BOND_STATE_CHANGED && waiting && !automatic &&
+                if (action == BluetoothDevice.ACTION_BOND_STATE_CHANGED &&
+                    (waiting || automatic || state.phase == LinkPhase.FULL) &&
                     intent.getIntExtra(BluetoothDevice.EXTRA_BOND_STATE, BluetoothDevice.ERROR) == BluetoothDevice.BOND_NONE) {
                     val expected = target
                     val removed = runCatching {
@@ -200,6 +201,16 @@ internal class ConnectionSupervisor(
         clearWatchDeadline()
         main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
     }
+    private fun companionRecoveryAllowed(): Boolean =
+        !companionOrigin || (recoveryPermissions() &&
+            runCatching { CompanionRecoveryAccess.configured(context) }.getOrDefault(false))
+
+    private fun requireCompanionRecovery(): Boolean {
+        if (companionRecoveryAllowed()) return true
+        cancelRetries()
+        publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨"))
+        return false
+    }
     fun cancelRecoveryForRevocation() {
         if (waiting || automatic) { cancelRetries(); transport.disconnect(); publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨")) }
     }
@@ -245,7 +256,7 @@ internal class ConnectionSupervisor(
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
             state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            !adapterEnabled()) return
+            !adapterEnabled() || !requireCompanionRecovery()) return
         val address = addressForEvent()
         if (!address.equals(expected.classicAddress, true) &&
             !address.equals(expected.bluetooth.address, true)) return
@@ -318,7 +329,7 @@ internal class ConnectionSupervisor(
         startWatch(rearm = true)
     }
     private fun scheduleWatch(delay: Long, reason: String? = state.lastFailure) {
-        if (closed || target?.classicAddress == null) return
+        if (closed || target?.classicAddress == null || !requireCompanionRecovery()) return
         clearWatchDeadline()
         waiting = true; automatic = false
         val detail = if (adapterEnabled()) "안경 미연결 · 자동 재연결 대기" else "안경 미연결 · 블루투스 또는 근처 기기 권한 확인"
@@ -341,12 +352,16 @@ internal class ConnectionSupervisor(
         linkEvidenceEvent("link-lifecycle", "event=recovery-stopped reason=bond-removed")
         history.event("자동 복구 종료", reason)
         if (CompanionRecoveryAccess.configured(context)) runCatching { CompanionRecoveryAccess.disable(context) }
+        // A confirmed removal during automatic connection or a FULL link
+        // must invalidate the transport generation, not only its retry target.
+        val activeTransport = automatic || state.phase == LinkPhase.FULL
         cancelRetries()
+        if (activeTransport) transport.abortConnection(reason)
         publish(LinkState(LinkPhase.DISCONNECTED, reason, reason))
         report(reason)
     }
     private fun retryWatch(reason: String) {
-        if (closed || target == null) return
+        if (closed || target == null || !requireCompanionRecovery()) return
         clearWatchDeadline()
         val failedWindow = reportPresenceWindow("failed")
         if (watching) scanFallback.observe(failedWindow)
@@ -365,7 +380,7 @@ internal class ConnectionSupervisor(
         if (bondRemoved()) { stopForRemovedBond(); return }
         // Reuse the existing bounded watch cadence to recover an OS scan error.
         CompanionRecoveryAccess.reconcile(context)
-        if (companionOrigin && !CompanionRecoveryAccess.configured(context)) { cancelRetries(); publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨")); return }
+        if (!requireCompanionRecovery()) return
         var rejectedCompanionWake = false
         if (fastReconnectPending || aclWakePending || companionWakeChecks.isNotEmpty()) {
             val independentWake = fastReconnectPending || aclWakePending
@@ -429,6 +444,7 @@ internal class ConnectionSupervisor(
         runCatching {
             transport.watchPresence(expected, { device ->
                 if (!closed && waiting && target === expected && !automatic) {
+                    if (!requireCompanionRecovery()) return@watchPresence
                     clearWatchDeadline()
                     // A real matching advertisement disproves the earlier
                     // silence even if the following connection attempt fails.
@@ -545,6 +561,7 @@ internal class ConnectionSupervisor(
     override fun onFrame(frame: ProtocolCodec.Frame, source: String) = received(frame, source)
     override fun onLog(text: String) = report(text)
     override fun hostCapabilities(generation: Int): Map<String, String> = hostCapabilities.invoke(generation)
+    override fun automaticContinuationAllowed(): Boolean = companionRecoveryAllowed()
     override fun capabilityReplyAllowed(): Boolean = !closed && nativeCapabilityReplyAllowed()
     override fun onBleHostCapabilityWritten(generation: Int, capabilities: Map<String, String>) =
         bleHostCapabilityWritten(generation, capabilities)
