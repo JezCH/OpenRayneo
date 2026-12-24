@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
 import android.bluetooth.BluetoothManager
 import android.bluetooth.le.BluetoothLeScanner
+import android.bluetooth.le.ScanCallback
 import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
@@ -54,6 +55,10 @@ internal object CompanionRecoveryAccess {
     private var armed: CompanionPresenceAdapter.Watch? = null
     private var scanArmed = false
     private var scanTarget: Target? = null
+    // A cold PendingIntent error may be the only callback that wakes us.
+    // One recovery registration per unsuccessful episode, never a scan loop.
+    private var scanErrorRetryFor: Pair<CompanionPresenceAdapter.Watch, Target>? = null
+    private var lastScanErrorRetryAt = -60_000L
     // Bound only while BridgeService is alive; true means it owns or declines this hint.
     var live: ((Reachability) -> Boolean)? = null
     internal data class Target(val classic: String, val ble: String)
@@ -166,7 +171,7 @@ internal object CompanionRecoveryAccess {
         }
         target(c)?.let { runCatching { armScan(c, it) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) } }
     }
-    fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
+    fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; scanErrorRetryFor = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
     fun pauseManual() { manualPaused = true; pending.clear() }
     fun resumeManual() { manualPaused = false }
     fun onAuthenticated(c: Context, classic: String) {
@@ -245,7 +250,26 @@ internal object CompanionRecoveryAccess {
         })
     fun onScan(c: Context, intent: Intent) {
         val error = intent.getIntExtra(BluetoothLeScanner.EXTRA_ERROR_CODE, 0)
-        if (error != 0) { scanArmed = false; log("filtered-os-scan-error code=$error"); return }
+        if (error != 0) {
+            scanArmed = false
+            log("filtered-os-scan-error code=$error")
+            // A live supervisor already reconciles registrations. With no live
+            // owner, an error-only cold wake otherwise leaves the scan absent.
+            // Re-arm once on registration/internal failures, never infer
+            // reachability, start a service, connect, or retry a rate limit.
+            if (live != null || error !in setOf(ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED,
+                    ScanCallback.SCAN_FAILED_INTERNAL_ERROR)) return
+            val w = watch(c) ?: return
+            val t = target(c) ?: return
+            if (!allowed(c, w)) return
+            val now = SystemClock.elapsedRealtime()
+            val key = w to t
+            if (scanErrorRetryFor == key || now - lastScanErrorRetryAt < 60_000L) return
+            scanErrorRetryFor = key
+            lastScanErrorRetryAt = now
+            runCatching { armScan(c, t) }.onFailure { log("scan-error-rearm-failed type=" + it.javaClass.simpleName) }
+            return
+        }
         val w = watch(c) ?: return
         val t = target(c) ?: return
         if (!allowed(c, w)) return
@@ -264,6 +288,9 @@ internal object CompanionRecoveryAccess {
         val observed = result.timestampNanos / 1_000_000L
         val previous = lastAdvertisementAt
         if (observed <= previous) return // delayed/duplicate observations cannot renew an epoch
+        // An actually matched fresh advertisement, not registration success,
+        // ends the failed episode. The retry cooldown still applies.
+        scanErrorRetryFor = null
         val changed = !ble.equals(lastAdvertisementAddress, true)
         if (changed || observed - previous >= 60_000L) advertisementEpoch++
         lastAdvertisementAt = observed
