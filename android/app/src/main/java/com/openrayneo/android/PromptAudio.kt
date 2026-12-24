@@ -102,6 +102,9 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
     private var outputChannels = 2
     private var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
     private var outputRate = 48_000
+    // Worker-owned marker; a stopped generation cannot drain a new codec.
+    private var tailDrainGeneration = -1
+    private var tailDrainDeadlineMs = 0L
     private val info = MediaCodec.BufferInfo()
     // LifeLog retains one capture generation across ordinary peer rounds.
     // Admission is synchronized; the codec and decoded count are worker-owned.
@@ -216,6 +219,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             signalLoss(current, "잘못된 Opus 패킷 · 음성 누락 가능"); return
         }
         val reservation = budget
+        val ordinaryCapture = !lifeLogMode
         if (!reservation.reserve(duration)) {
             signalLoss(current, "오디오 디코더 대기 한도 초과 · 음성 누락"); return
         }
@@ -247,6 +251,7 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
                 timestamp += duration
                 publish(current) { it.copy(packets = it.packets + 1) }
                 drain(decoder, current)
+                if (ordinaryCapture) scheduleIdleOutputDrain(decoder, current, reservation)
             } catch (error: Exception) {
                 release()
                 signalLoss(current, "오디오 디코딩 실패 · 음성 누락: ${error.message}")
@@ -256,6 +261,40 @@ internal class PromptAudio(private val consume: (ShortArray, ShortArray) -> Unit
             reservation.release(duration)
             signalLoss(current, "오디오 처리 작업 등록 실패 · 음성 누락")
         }
+    }
+
+    /** MediaCodec may deliver the final submitted output after TRY_AGAIN_LATER,
+     * with no further input packet to drive drain(). Don't block the next input,
+     * submit EOS, or keep polling indefinitely. Only already submitted PCM is
+     * eligible; LifeLog retains its existing ordered EOS drain. */
+    private fun scheduleIdleOutputDrain(decoder: MediaCodec, current: Int, reservation: DecoderQueueBudget) {
+        fun pending() = current == generation && state.active && state.error == null &&
+            codec === decoder && roundFrames < timestamp * 48_000L / 1_000_000L
+        if (!pending()) return
+        // Extend only for a newly submitted packet, never for an idle poll.
+        tailDrainDeadlineMs = SystemClock.elapsedRealtime() + 100L
+        if (tailDrainGeneration == current) return
+        tailDrainGeneration = current
+        fun clear() { if (tailDrainGeneration == current) tailDrainGeneration = -1 }
+        fun enqueue() {
+            if (!pending() || SystemClock.elapsedRealtime() >= tailDrainDeadlineMs) { clear(); return }
+            val submitted = worker.postAtTime({
+                try {
+                    if (pending() && SystemClock.elapsedRealtime() < tailDrainDeadlineMs) {
+                        drain(decoder, current, outputWaitUs = 0L, deadlineMs = tailDrainDeadlineMs)
+                        enqueue()
+                    } else clear()
+                } catch (error: Exception) {
+                    clear()
+                    if (current == generation && codec === decoder) {
+                        release()
+                        signalLoss(current, "오디오 디코딩 실패 · 음성 누락: ${error.message}")
+                    }
+                }
+            }, reservation, SystemClock.uptimeMillis() + 5L)
+            if (!submitted) clear()
+        }
+        enqueue()
     }
 
     private fun drain(decoder: MediaCodec, current: Int, outputWaitUs: Long = 1_000L,
