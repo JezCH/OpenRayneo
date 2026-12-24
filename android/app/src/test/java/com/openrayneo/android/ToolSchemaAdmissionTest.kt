@@ -40,7 +40,7 @@ class ToolSchemaAdmissionTest {
             "schedule_read", "schedule_add", "schedule_update", "schedule_delete",
             "weather_current", "weather_search_cities", "weather_get", "weather_push",
             "memory_reference", "about_you_read", "location_current",
-            "show_notification", "display_clear", "teleprompter_start", "teleprompter_control",
+            "show_notification", "display_clear", "teleprompter_start", "teleprompter_control", "realtime_caption_control",
             "record_annotate", "timer_status", "timer_start", "timer_control"
         )
         assertEquals(expected, ToolSchemaScope.ALL)
@@ -223,7 +223,7 @@ class ToolSchemaAdmissionTest {
             assertEquals("user", last.getString("role"))
             assertTrue(last.getString("content").startsWith("아래는 앱에서 반환한 도구 결과"))
             // The route line records the plan that answered, so a missing tool is diagnosable.
-            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/33"))
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+organizer 7/34"))
             // The tool turn never pays for all 28 definitions.
             val fullChars = prompt(ToolSchemaScope.ALL).length
             assertTrue("first=${first.length} full=$fullChars", first.length < fullChars * 35 / 100)
@@ -249,7 +249,7 @@ class ToolSchemaAdmissionTest {
         val core = estimator.estimateTokens(prompt(ToolSchemaScope.CORE))
         for (utterance in variants) {
             val plan = ToolCatalogIndex.plan(utterance)
-            assertEquals(utterance, "core+device 6/33", plan.signature)
+            assertEquals(utterance, "core+device 6/34", plan.signature)
             assertTrue(utterance, "native_navigation_start" in plan.admitted)
             assertTrue(utterance, plan.names.containsAll(ToolSchemaScope.CORE))
             // One request carries the prefix twice, plus the answer; 8,000 tokens is the minute limit.
@@ -305,7 +305,7 @@ class ToolSchemaAdmissionTest {
             assertEquals("버거킹 청라점까지 안내를 시작합니다", answer.get()?.text)
             assertTrue(answer.get()?.usedTools == true)
             assertTrue(answer.get()?.navigationPending == true)
-            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+device 6/33"))
+            assertTrue(answer.get()?.route.orEmpty().contains("tools=core+device 6/34"))
             // One request only: starting navigation owns the next display instead of another answer.
             val first = systemOf(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8())
             assertTrue(first.contains("\"name\":\"native_navigation_start\""))

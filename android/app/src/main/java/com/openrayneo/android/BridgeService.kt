@@ -233,6 +233,7 @@ internal class BridgeService : Service() {
     }
     @Volatile private var nativeStartProbe: NativeStartProbe? = null
     private var pendingRealtimeCaptionStart = false
+    private var pendingRealtimeCaptionAtMs = 0L
     // Retain only the closed session's correlation, not its route or display writes.
     private class NativeCloseTicket(val session: NativeNavigationStartup.Session,
         val writeCompleted: Boolean, val epoch: Long) {
@@ -6695,7 +6696,8 @@ internal class BridgeService : Service() {
 
     private fun tryStartPendingRealtimeCaption() {
         if (!pendingRealtimeCaptionStart) return
-        if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting) {
+        if (SystemClock.elapsedRealtime() - pendingRealtimeCaptionAtMs > 30_000L ||
+            destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting) {
             pendingRealtimeCaptionStart = false
             return
         }
@@ -9501,6 +9503,7 @@ internal class BridgeService : Service() {
                             completion(Result.success(JSONObject().put("started", true).put("mode", "unified_realtime_caption").put("status", translator.status)))
                         } else {
                             pendingRealtimeCaptionStart = true
+                            pendingRealtimeCaptionAtMs = SystemClock.elapsedRealtime()
                             main.post { tryStartPendingRealtimeCaption() }
                             completion(Result.success(JSONObject().put("queued", true).put("mode", "unified_realtime_caption").put("status", "AI 응답 종료 후 실시간 자막 시작")))
                         }
