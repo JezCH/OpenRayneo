@@ -36,6 +36,8 @@ internal class DirectModelInference(
                       // Transient guard for the main-thread delivery boundary, never serialized.
                       private val memoryCurrent: (() -> Boolean)? = null) {
         val containsMemory: Boolean get() = memoryCurrent != null
+        // This is a local response capability, not a serialized model field.
+        fun responseMemoryGuard(): (() -> Boolean)? = memoryCurrent
         fun verifyMemory(): Answer {
             memoryCurrent?.let { OrdinaryContextPolicy.requireResponseCurrent(it, usedTools) }
             return this

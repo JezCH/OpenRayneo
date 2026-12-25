@@ -1040,4 +1040,37 @@ class DirectModelInferenceTest {
             a.shutdown(); b.shutdown(); c.shutdown()
         }
     }
+
+    @Test fun inheritedMemoryResponseGuardSurvivesActualModelCompletion() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody("""{"model":"test-resolved-model","choices":[{"finish_reason":"stop","message":{"content":"answer"}}]}"""))
+        val inference = DirectModelInference()
+        val allowed = java.util.concurrent.atomic.AtomicBoolean(true)
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-selected-model", "")
+            val done = CountDownLatch(1)
+            val answer = AtomicReference<DirectModelInference.Answer>()
+            inference.submit("memory-guard", profile, "follow-up", "instruction",
+                JSONObject().put("purpose", "explicit_question").put("history", org.json.JSONArray()
+                    .put(JSONObject().put("question", "first").put("answer", "private prior"))),
+                null, { true }, inheritedMemoryCurrent = allowed::get) {
+                answer.set(it.getOrNull()); done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val sent = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8()
+            assertTrue(sent.contains("private prior"))
+            val reply = requireNotNull(answer.get())
+            assertTrue(reply.containsMemory)
+            val guard = requireNotNull(reply.responseMemoryGuard())
+            assertTrue(guard())
+            allowed.set(false)
+            assertFalse(guard())
+            assertTrue(runCatching { reply.verifyMemory() }.isFailure)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

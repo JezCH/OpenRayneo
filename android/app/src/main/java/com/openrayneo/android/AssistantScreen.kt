@@ -983,7 +983,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                             }, second = { control ->
                                 ToolOutlinedButton(onClick = {
                                     model.attempt {
-                                        val selected = if (mobile && s.phoneMemoryBound)
+                                        val selected = if (mobile)
                                             model.service().agent.checkedAnswer(question, answer) else answer
                                         context.getSystemService(ClipboardManager::class.java)
                                             .setPrimaryClip(ClipData.newPlainText("답변", selected))
@@ -995,7 +995,9 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                                 TextButton(onClick = {
                                     model.attempt {
                                         check(!mobile || !model.service().agent.memoryBoundAnswer) { "기억 기반 임시 답변은 휴대폰 화면에서 확인하세요" }
-                                        model.service().speakKorean(answer)
+                                        val selected = if (mobile)
+                                            model.service().agent.checkedAnswer(question, answer) else answer
+                                        model.service().speakKorean(selected)
                                     }
                                 }, enabled = (!mobile || !s.phoneMemoryBound) && !s.speechPlaying && !s.conversation.running && !s.translationActive && !s.nativeWakeAvailable && !s.teleprompter.smartFollow) { Text("한국어로 듣기") }
                                 if (s.speechPlaying) TextButton(onClick = { model.attempt { model.service().speechOutput.stop() } }) { Text("음성 중지") }

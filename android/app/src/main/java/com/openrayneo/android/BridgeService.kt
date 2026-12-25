@@ -6276,24 +6276,31 @@ internal class BridgeService : Service() {
             .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (!unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
+        val recipientEpoch = chatContinuity.recipientGeneration()
+        var responseMemoryGuard: (() -> Boolean)? = null
         fun finishOrdinary(reply: String, usedTools: Boolean) {
             val memory = ChatContinuity.memoryUse(continuityTicket, auto, true)
-            if (!memory.current()) {
+            val responseGuard = responseMemoryGuard
+            val privateReply = memory.included || responseGuard != null
+            fun replyCurrent() = memory.current() &&
+                responseGuard?.let { runCatching(it).getOrDefault(false) } != false && memory.current()
+            if (!replyCurrent()) {
                 respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다")
                 return
             }
-            if (ChatContinuity.reusable(unmixed, usedTools, memory.included && memory.dependencies == null)) {
+            if (ChatContinuity.reusable(unmixed, usedTools,
+                    privateReply && (memory.dependencies == null || !memory.included))) {
                 chatContinuity.remember(continuityTicket, "glasses", request.text, reply, memory.dependencies)
-                if (!memory.included && !chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
+                if (!privateReply && !chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
                     nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
                     while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
                 }
             }
-            if (memory.included) {
+            if (privateReply) {
                 // Never write private output as RecordDerived, previousReply,
                 // a notification or a disconnected generic HUD fallback.
-                if (token == nativeChatGeneration && current() && memory.current())
-                    voiceTransport.reply(reply, request.text, wake, responseAllowed = memory::current)
+                if (token == nativeChatGeneration && current() && replyCurrent())
+                    voiceTransport.reply(reply, request.text, wake, responseAllowed = ::replyCurrent)
                 else respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다")
             } else deliverExternalVoice(request.text, reply, input)
         }
@@ -6314,6 +6321,10 @@ internal class BridgeService : Service() {
                         limit + (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
                     inheritedHistory = continuityTicket?.takeIf { it.hasMemory },
+                    onResponseMemory = { guard ->
+                        responseMemoryGuard = { chatContinuity.recipientGeneration() == recipientEpoch &&
+                            guard() && chatContinuity.recipientGeneration() == recipientEpoch }
+                    },
                     toolPermission = {
                         val allowed = !nativeChatDetached && !acceptedVoiceRoute.get() &&
                             token == nativeChatGeneration && current() &&
@@ -6349,6 +6360,7 @@ internal class BridgeService : Service() {
                         val reply = result.getOrNull()?.trim()
                         val saved = if (!destroyed && foreground && toolAuthority.get() == 2 &&
                             !acceptedVoiceRoute.get() && auto == null && continuityTicket?.hasMemory != true &&
+                            responseMemoryGuard == null &&
                             settings.read().optString("nativeConversationKey") == contextKey &&
                             ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), false) &&
                             !reply.isNullOrBlank() && reply != "[PASS]")
@@ -8837,9 +8849,12 @@ internal class BridgeService : Service() {
             "시스템 상태는 기억 첨부 없이 직접 조회하세요."
         }
         val references = memoryReferences(question, selected, profile, topicId)
+        val recipientEpoch = chatContinuity.recipientGeneration()
         fun authorized(): Boolean = runCatching {
-            MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,
-                memoryDigest(question, memoryReferences(question, selected, profile, topicId)))
+            chatContinuity.recipientGeneration() == recipientEpoch &&
+                MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,
+                    memoryDigest(question, memoryReferences(question, selected, profile, topicId))) &&
+                chatContinuity.recipientGeneration() == recipientEpoch
         }.getOrDefault(false)
         check(MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId, memoryDigest(question, references))) {
             "전송 대상 또는 선택 자료가 바뀌었습니다. 다시 동의하세요"

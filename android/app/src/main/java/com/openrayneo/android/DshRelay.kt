@@ -62,7 +62,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
-        val diagnosticTextAllowed: Boolean = true) {
+        var diagnosticTextAllowed: Boolean = true) {
         fun memoryResponseCurrent(): Boolean =
             inheritedMemoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
                 memoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
@@ -208,6 +208,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                diagnosticTextAllowed: Boolean = true,
                replyCoachRecipient: AiModelSelection.Profile? = null,
                inheritedHistory: ChatContinuity.Ticket? = null,
+               onResponseMemory: ((() -> Boolean) -> Unit)? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // This exclusion is a live-only policy; never admit an excluded row to durable storage.
@@ -274,14 +275,15 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         // The explicit AI task export reads the same row the turn ends in. A direct turn keeps its
         // answer only when the caller kept nothing sensitive out of it: memory-attached, no-history
         // and passive turns stay unkept, so the export says so instead of looking unanswered.
-        val answerRetained = inheritedMemoryAllowed == null && (!useDirect || (automaticContext == null && input?.has("references") != true &&
-            input?.optString("purpose") == "explicit_question"))
+        val answerRetained = inheritedMemoryAllowed == null && memoryAllowed == null &&
+            (!useDirect || (automaticContext == null && input?.has("references") != true &&
+                input?.optString("purpose") == "explicit_question"))
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, inheritedMemoryAllowed = inheritedMemoryAllowed, direct = useDirect,
             state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
             wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed &&
-                inheritedMemoryAllowed == null && automaticContext == null)
+                inheritedMemoryAllowed == null && automaticContext == null && memoryAllowed == null)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -318,14 +320,23 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (profile != null) {
             // Never hand a direct request to the DSH poller. The selected profile
             // is immutable for this request, and replies from a previous selection are discarded.
+            val accountEpoch = if (profile.id == AiModelSelection.CHATGPT_PLAN)
+                ChatGptSubscription.memoryConsentEpoch() else null
+            // The recipient guard is independent of the relay's running state:
+            // a private reply can outlive the request, but not its account.
+            val recipientCurrent = {
+                runCatching { current() && AiModelSelection.direct(selectedConfig()) == selectedProfile &&
+                    (!coachOverride || AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) &&
+                    (accountEpoch == null || accountEpoch == ChatGptSubscription.memoryConsentEpoch()) }.getOrDefault(false)
+            }
             val valid = {
                 synchronized(lock) { current() && requests[id] === request && request.state == "running" &&
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
-                    runCatching { AiModelSelection.direct(selectedConfig()) == selectedProfile &&
-                        (!coachOverride || AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) &&
+                    recipientCurrent() && runCatching {
                         (inheritedMemoryAllowed == null || inheritedMemoryAllowed()) &&
                         (memoryAllowed == null || memoryAllowed()) &&
-                        (inheritedMemoryAllowed == null || inheritedMemoryAllowed()) }.getOrDefault(false)
+                        (inheritedMemoryAllowed == null || inheritedMemoryAllowed()) && recipientCurrent()
+                    }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion ->
@@ -414,7 +425,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             // Link the answer to the row exactly where the external-Agent branch
                             // keeps it. A direct row is never persisted, so this stays in memory
                             // and the ephemeral/no-outbox policy is unchanged.
-                            if (completed?.containsMemory == true) request.answerRetained = false
+                            if (completed?.containsMemory == true) {
+                                request.answerRetained = false
+                                request.diagnosticTextAllowed = false
+                            }
                             if (request.answerRetained)
                                 request.answer = completed?.text?.trim()?.takeIf { it.isNotEmpty() }
                             if (completed != null && toolPermission != null)
@@ -442,7 +456,21 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             val category = RelayDiagnosticExport.failureCategory(error)
                             runCatching { diagnostic("createdAt=${request.createdAt} direct-failure=$category class=${error.javaClass.simpleName}") }
                         }
-                        val deliveryResult = result.mapCatching { it.verifyMemory().text }
+                        val deliveryResult = result.mapCatching { answer ->
+                            answer.verifyMemory()
+                            val guard = answer.responseMemoryGuard()
+                            if (guard != null || memoryAllowed != null) {
+                                val responseCurrent = {
+                                    recipientCurrent() &&
+                                        guard?.let { runCatching(it).getOrDefault(false) } != false &&
+                                        memoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
+                                        recipientCurrent()
+                                }
+                                OrdinaryContextPolicy.requireResponseCurrent(responseCurrent, answer.usedTools)
+                                onResponseMemory?.invoke(responseCurrent)
+                            }
+                            answer.text
+                        }
                         complete(deliveryResult)
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
