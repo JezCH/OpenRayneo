@@ -3477,6 +3477,13 @@ internal class BridgeService : Service() {
                         return@runCatching
                     }
                     val wake = StockAssistantWake.decode(message)
+                    // Do not consume a pending menu, rewind, or authenticated
+                    // early wake before proving this is a parseable wake body.
+                    // The transport's own exit fence is checked separately.
+                    if (message.type == 1 && wake == null) {
+                        diagnosticEvent("voice-wire", "native wake: invalid control body", true)
+                        return@runCatching
+                    }
                     if (message.type == 1) liveRewind.cancel()
                     if (wake?.code == 7 && wake.mode == 1 && state.link.phase == LinkPhase.FULL &&
                         !state.disconnecting) {
