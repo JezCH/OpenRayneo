@@ -165,9 +165,21 @@ internal class MeetingAudioStore(context: Context) {
             return total
         }
     }
+    // The enclosing reader does not yet own the file if header parsing fails.
+    private fun <T> readHeaderOrClose(input: T): Int where T : DataInput, T : Closeable =
+        try {
+            header(input)
+        } catch (error: Throwable) {
+            try { input.close() } catch (closeError: Throwable) {
+                if (closeError !== error) error.addSuppressed(closeError)
+            }
+            throw error
+        }
+
     fun open(id: String): InputStream {
         check(id != recordingId) { "먼저 녹음을 중지하세요" }
-        val input = DataInputStream(file(id).inputStream().buffered()); header(input)
+        val input = DataInputStream(file(id).inputStream().buffered())
+        readHeaderOrClose(input)
         return object : InputStream() {
             private var current = ByteArrayInputStream(byteArrayOf())
             private var ended = false
@@ -187,7 +199,7 @@ internal class MeetingAudioStore(context: Context) {
     /** Decrypts complete blocks independently of the live writer. */
     inner class GrowingReader(id: String, offsetFrames: Long) : Closeable {
         private val input = RandomAccessFile(file(id), "r")
-        val channelCount = header(input)
+        val channelCount = readHeaderOrClose(input)
         private var skip = offsetFrames * 2 * channelCount
         private var current = ByteArray(0)
         private var offset = 0
