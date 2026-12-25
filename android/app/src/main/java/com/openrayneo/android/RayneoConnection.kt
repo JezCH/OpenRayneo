@@ -379,6 +379,21 @@ internal class RayneoConnection(private val context: Context, private val listen
         runCatching { context.unregisterReceiver(receiver) }
     }
 
+    // An OS association or bond can disappear after automatic BLE connect
+    // is requested, before the existing SPP admission check is reached.
+    // Fail the pending link before processing or submitting protocol traffic;
+    // do not tear down an already established FULL link on association removal.
+    private fun checkAutomaticBleContinuation() {
+        if (!automaticConnection || ready) return
+        check(runCatching(listener::automaticContinuationAllowed).getOrDefault(false)) {
+            "자동 감지 권한 변경 · BLE 초기화 중단"
+        }
+        val address = expectedAddress
+        check(address != null && runCatching {
+            adapter.getRemoteDevice(address).bondState == BluetoothDevice.BOND_BONDED
+        }.getOrDefault(false)) { "기존 페어링을 확인할 수 없어 BLE 초기화 중단" }
+    }
+
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(connection: BluetoothGatt, status: Int, newState: Int) {
             if (connection !== gatt) return
@@ -480,6 +495,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             if (connection !== gatt || characteristic.uuid != SEND) return
             guarded {
                 if (!bleWriting) return@guarded
+                checkAutomaticBleContinuation()
                 bleWriteTimeout?.let(main::removeCallbacks); bleWriteTimeout = null
                 check(status == BluetoothGatt.GATT_SUCCESS) { "BLE 쓰기 콜백 실패: status=$status" }
                 bleWriting = false
@@ -497,6 +513,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         override fun onCharacteristicChanged(connection: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
             if (connection !== gatt || characteristic.uuid != RECEIVE) return
             guarded {
+                checkAutomaticBleContinuation()
                 if (bleRxBytes == 0L && value.isNotEmpty()) evidence("link-gatt", "event=first-notify bytes=${value.size}")
                 bleRxBytes += value.size
                 val frames = bleDecoder.append(value)
@@ -740,6 +757,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             if (discarded) replyBleCapability()
             return
         }
+        checkAutomaticBleContinuation()
         val connection = checkNotNull(gatt)
         val session = generation
         val result = connection.writeCharacteristic(checkNotNull(send), bleWrites.first().bytes,
