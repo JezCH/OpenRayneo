@@ -208,6 +208,10 @@ internal class GlassesRequests(private val main: Handler,
     fun receive(frame: ProtocolCodec.Frame, source: String = "unknown") {
         if (frame.protocol !in setOf(0x0f, 0x16, 0x14, 0x0e, 0x09)) return
         val message = frame.decodedMessage
+        // TELEPROMPTER type 9 is audio, not a device-request reply.
+        // Its optional metadata may be explicitly empty; leave ownership
+        // and external page activity to the existing prompter/display path.
+        if (frame.protocol == 0x14 && message.type == 9) return
         val body = message.json?.let(::JSONObject) ?: return
         // Observe exact weather commands without assuming the direction/type of requests.
         // Do not log location, coordinates, city IDs or raw payload.
