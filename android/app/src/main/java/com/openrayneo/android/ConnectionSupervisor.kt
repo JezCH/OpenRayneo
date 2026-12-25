@@ -377,9 +377,23 @@ internal class ConnectionSupervisor(
         scheduleWatch(if (fastReconnectPending || aclWakePending) 1_000L else cooldowns[failures], reason)
         deferredWakes.drain().forEach { onCompanionAppeared(it.address, it.check, it.ble, it.source, it.epoch, fresh = false) }
     }
+    private fun retireUnavailableAclWake() {
+        // Classic ACL reachability observed before an unavailable interval is
+        // no longer proof of an active peer. Keep unrelated scan/CDM/live-loss
+        // evidence and the existing consumed wake budget.
+        aclWakePending = false
+        companionWakeChecks.remove("acl")
+        deferredWakes.remove("acl")
+    }
+
     private fun startWatch(rearm: Boolean = false) {
         val expected = target ?: return
-        if (closed || !waiting || automatic || !adapterEnabled()) return
+        if (closed || !waiting || automatic) return
+        if (!adapterEnabled()) {
+            retireUnavailableAclWake()
+            CompanionRecoveryAccess.invalidateUnavailableScan(context)
+            return
+        }
         clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
         // Reuse the existing bounded watch cadence to recover an OS scan error.
@@ -504,9 +518,11 @@ internal class ConnectionSupervisor(
     }
     fun permissionsChanged() {
         if (closed) return
-        if (!recoveryPermissions()) CompanionRecoveryAccess.invalidateUnavailableScan(context)
+        val available = adapterEnabled()
+        if (!available) CompanionRecoveryAccess.invalidateUnavailableScan(context)
         if (!waiting || automatic || target == null) return
-        if (!adapterEnabled()) {
+        if (!available) {
+            retireUnavailableAclWake()
             clearWatchDeadline()
             main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
         } else if (!watchScheduled && !watching) scheduleWatch(1_000)
