@@ -11,6 +11,13 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         fun reusable(ordinary: Boolean, usedTools: Boolean, automaticMemory: Boolean): Boolean =
             ordinary && !usedTools && !automaticMemory
 
+        // Preserve full admitted input provenance even if the model budget
+        // drops some of it. Null is unverifiable memory, not no memory.
+        fun memoryUse(ticket: Ticket?, automatic: OrdinaryContextPolicy.Turn<*>?, wearable: Boolean): MemoryUse {
+            val direct = if (automatic == null) emptySet() else automatic.dependencies()
+            return MemoryUse(ticket, direct?.let { ticket?.dependencies.orEmpty() + it }, wearable)
+        }
+
         private fun clip(value: String, max: Int): String {
             val end = minOf(value.length, max)
             return value.substring(0, if (end > 0 && value[end - 1].isHighSurrogate()) end - 1 else end)
@@ -64,6 +71,15 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         // Safe to invoke at model-send and response boundaries, not only at ticket creation.
         fun current(): Boolean = consentCurrent() && dependencies.all { it.isCurrent(wearable) } && consentCurrent()
     }
+    class MemoryUse internal constructor(private val ticket: Ticket?,
+        val dependencies: Set<OrdinaryContextPolicy.Dependency>?, private val wearable: Boolean) {
+        val included: Boolean get() = dependencies == null || dependencies.isNotEmpty()
+        fun current(): Boolean = !included || (dependencies != null &&
+            ticket?.current() != false && dependencies.all { it.isCurrent(wearable) } &&
+            ticket?.current() != false)
+    }
+    data class Replay(val text: String, val allowed: (() -> Boolean)? = null)
+
     class WakeArchiveTicket internal constructor(internal val owner: Any, internal val epoch: Long) {
         internal var consumed = false
     }
@@ -180,11 +196,35 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         require(maxChars >= 64)
         if (error.isNotEmpty()) return clip(error, maxChars)
         if (!state.enabled) return "대화 이어가기를 먼저 켜 주세요."
+        // The string-only API also serves an unguarded notification path.
+        if (sessionTurns.lastOrNull()?.dependencies?.isNotEmpty() == true)
+            return "최근 기억 기반 답변은 일반 알림으로 재표시하지 않습니다 · 명시적 안경 질문 또는 휴대폰에서 확인하세요."
         val latest = state.turns.lastOrNull() ?: return "저장된 공유 대화 답변이 없습니다."
-        val header = (if (latest.source == "glasses") "안경" else "휴대폰") + " 공유 답변 · 저장본\n"
+        return formatReplay(latest, maxChars, stored = true)
+    }
+
+    /** Sensitive replay is available only to callers carrying the guard to
+     * the actual output boundary. Never fall back to another recipient. */
+    fun latestReplay(wearable: Boolean, maxChars: Int = 1900): Replay {
+        require(maxChars >= 64)
+        if (!state.enabled || error.isNotEmpty()) return Replay(latestAnswer(maxChars))
+        val latest = sessionTurns.lastOrNull() ?: return Replay(latestAnswer(maxChars))
+        if (latest.dependencies.isEmpty()) return Replay(formatReplay(latest, maxChars, stored = true))
+        val issuedEpoch = epoch
+        val allowed = {
+            epoch == issuedEpoch && error.isEmpty() &&
+                latest.dependencies.all { it.isCurrent(wearable) } && epoch == issuedEpoch
+        }
+        if (!allowed()) return Replay("최근 기억 기반 답변의 동의 또는 원본이 변경되었거나 이 기기에 허용되지 않았습니다.")
+        return Replay(formatReplay(latest, maxChars, stored = false), allowed)
+    }
+
+    private fun formatReplay(latest: Turn, maxChars: Int, stored: Boolean): String {
+        val header = (if (latest.source == "glasses") "안경" else "휴대폰") +
+            (if (stored) " 공유 답변 · 저장본\n" else " 공유 답변 · 이번 실행 중\n")
         val full = header + latest.answer
         if (full.length <= maxChars) return full
-        val suffix = "\n… 전체 저장본: 휴대폰 공유 대화"
+        val suffix = if (stored) "\n… 전체 저장본: 휴대폰 공유 대화" else "\n… 기억 기반 임시 답변"
         return header + clip(latest.answer, maxChars - header.length - suffix.length) + suffix
     }
 

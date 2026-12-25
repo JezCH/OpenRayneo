@@ -244,4 +244,79 @@ class PromptContextBudgetTest {
         unknown()!!.current()
         assertNull(unknown.dependencies())
     }
+
+    @Test fun materializedAndInheritedMemoryShareOneCompletionGuard() {
+        var grantA = true
+        var grantB = true
+        val first = OrdinaryContextPolicy.Dependency("a", mapOf("about" to "hash"), emptySet(), emptyMap(), true) { grantA }
+        val second = OrdinaryContextPolicy.Dependency("b", mapOf("preferences" to "hash"), emptySet(), emptyMap(), true) { grantB }
+        val chat = ChatContinuity({ ChatContinuity.State(true) }, {})
+        assertTrue(chat.remember(chat.ticket("one", includeMemory = true), "phone", "one", "private", setOf(first)) != null)
+        val ticket = chat.ticket("two", wearable = true, includeMemory = true)!!
+        val automatic = OrdinaryContextPolicy.Turn<String> { materialized ->
+            OrdinaryContextPolicy.Prepared("payload", onMaterialized = materialized) { grantB }.withDependency(second)
+        }
+        automatic()!!.current()
+        val memory = ChatContinuity.memoryUse(ticket, automatic, true)
+        assertEquals(setOf(first, second), memory.dependencies)
+        assertTrue(memory.current())
+        val input = JSONObject().put("purpose", "explicit_question").put("source", "NATIVE")
+            .put("question", "two").put("history", ChatContinuityStore.json(ticket.turns))
+        val relay = bindInheritedMemoryHistory(ticket, "two", "hint", 1000, input)!!
+        assertTrue(relay())
+        assertTrue(chat.remember(ticket, "glasses", "two", "derived", memory.dependencies) != null)
+        val replay = chat.latestReplay(true)
+        assertTrue(replay.text.contains("derived"))
+        assertTrue(replay.allowed!!.invoke())
+        assertFalse(chat.latestAnswer().contains("derived"))
+        grantB = false
+        assertFalse(memory.current())
+        assertFalse(replay.allowed!!.invoke())
+        assertTrue(relay())
+        grantB = true
+        grantA = false
+        assertFalse(relay())
+        assertFalse(memory.current())
+        assertFalse(chat.latestReplay(true).text.contains("derived"))
+        assertTrue(chat.state.turns.isEmpty())
+    }
+
+    @Test fun inheritedWireHistoryMutationAndRecipientReturnCannotReviveReplay() {
+        val chat = ChatContinuity({ ChatContinuity.State(true) }, {})
+        val epoch = chat.recipientGeneration()
+        val memory = OrdinaryContextPolicy.Dependency("a", mapOf("about" to "hash"), emptySet(), emptyMap(), true) {
+            chat.recipientGeneration() == epoch
+        }
+        assertTrue(chat.remember(chat.ticket("one", includeMemory = true), "phone", "one", "private", setOf(memory)) != null)
+        val ticket = chat.ticket("two", includeMemory = true)!!
+        val input = JSONObject().put("purpose", "explicit_question").put("question", "two")
+            .put("history", ChatContinuityStore.json(ticket.turns))
+        val guard = bindInheritedMemoryHistory(ticket, "two", "hint", 1000, input)!!
+        assertTrue(guard())
+        input.put("history", JSONArray())
+        assertFalse(guard())
+        input.put("history", ChatContinuityStore.json(ticket.turns))
+        val replay = chat.latestReplay(false)
+        assertTrue(replay.allowed!!.invoke())
+        chat.retireMemoryContextForRecipientChange()
+        chat.retireMemoryContextForRecipientChange()
+        assertFalse(guard())
+        assertFalse(replay.allowed!!.invoke())
+        assertFalse(chat.ticket("after", includeMemory = true)!!.hasMemory)
+    }
+
+    @Test fun phoneOnlyAndUnknownMemoryCannotBecomeWearableReplay() {
+        val chat = ChatContinuity({ ChatContinuity.State(true) }, {})
+        val memory = OrdinaryContextPolicy.Dependency("a", mapOf("about" to "hash"), emptySet(), emptyMap(), false) { true }
+        assertTrue(chat.remember(chat.ticket("one", includeMemory = true), "phone", "one", "private", setOf(memory)) != null)
+        assertFalse(chat.latestReplay(true).text.contains("private"))
+        assertTrue(chat.latestReplay(false).text.contains("private"))
+        val unknown = OrdinaryContextPolicy.Turn<String> { materialized ->
+            OrdinaryContextPolicy.Prepared("payload", onMaterialized = materialized) { true }
+        }
+        unknown()!!.current()
+        val use = ChatContinuity.memoryUse(null, unknown, false)
+        assertTrue(use.included)
+        assertFalse(use.current())
+    }
 }

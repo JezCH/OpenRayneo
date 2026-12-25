@@ -34,6 +34,7 @@ internal data class CompanionState(
     val recordSync: AgentServerState = AgentServerState(notice = "근거리 동기화가 꺼져 있음"),
     val migration: MigrationState = MigrationState(),
     val phoneEphemeral: Boolean = false,
+    val phoneMemoryBound: Boolean = false,
     val phoneMemoryAttachment: MemoryAttachmentTrace? = null,
     val phoneSharedTurn: ChatContinuity.Turn? = null,
     val chatContinuity: ChatContinuity.State = ChatContinuity.State(),
@@ -1013,7 +1014,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         }
         if (includeAi) {
             appendLine("[Optional visible phone and PC AI conversation, retained only]")
-            val mobile = phoneHistory + if (!state.phoneEphemeral && state.phoneQuestion.isNotBlank()) listOf(ChatRecord(state.phoneQuestion, state.phoneAnswer)) else emptyList()
+            val mobile = phoneHistory + if (!state.phoneEphemeral && !state.phoneMemoryBound && state.phoneQuestion.isNotBlank()) listOf(ChatRecord(state.phoneQuestion, state.phoneAnswer)) else emptyList()
             val computer = computerHistory + if (state.computerQuestion.isNotBlank()) listOf(ChatRecord(state.computerQuestion, state.computerAnswer)) else emptyList()
             listOf("phone" to mobile, "computer" to computer).forEach { (source, turns) ->
                 turns.takeLast(30).forEach { turn -> appendLine("source=$source\nQ: ${turn.question.take(4000)}\nA: ${turn.answer.take(6000)}") }
@@ -1025,6 +1026,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     }
 
     fun service(): BridgeService = checkNotNull(bridge) { "연결 서비스를 준비 중입니다. 잠시 후 다시 시도하세요" }
+
+    // Do not use a captured Compose snapshot for an invalidated private answer.
+    fun currentPhoneAnswer(): String = if (state.phoneMemoryBound)
+        runCatching { bridge?.agent?.answer.orEmpty() }.getOrDefault("") else state.phoneAnswer
+    fun currentPhoneStatus(): String = if (state.phoneMemoryBound)
+        runCatching { bridge?.agent?.answerStatus ?: "기억 기반 임시 답변이 종료되었습니다" }
+            .getOrDefault("기억 기반 임시 답변이 종료되었습니다") else state.phoneStatus
 
     private fun refresh() {
         subscriptionInfo = ChatGptSubscription.status()
@@ -1063,6 +1071,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 recordSync = s.recordSync.state,
                 migration = s.migration.state,
                 phoneEphemeral = s.agent.ephemeral,
+                phoneMemoryBound = s.agent.memoryBoundAnswer,
                 phoneMemoryAttachment = s.agent.memoryAttachmentTrace,
                 phoneSharedTurn = s.agent.sharedTurn,
                 chatContinuity = s.chatContinuity.state,
@@ -1105,7 +1114,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
                 voiceAiPending = s.voiceAiPending,
                 assistantQuestion = s.assistantQuestion,
                 assistantToolBlock = s.assistantToolBlock,
-                phoneStatus = s.agent.status,
+                phoneStatus = s.agent.answerStatus,
                 computerQuestion = s.codex.question,
                 computerAnswer = s.codex.answer,
                 computerRunning = s.codex.running,
@@ -1320,7 +1329,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         val old =
             if (mobile) ChatRecord(state.phoneQuestion, state.phoneAnswer)
             else ChatRecord(state.computerQuestion, state.computerAnswer)
-        val oldWasEphemeral = state.phoneEphemeral
+        val oldWasEphemeral = state.phoneEphemeral || state.phoneMemoryBound || bridge?.agent?.ephemeral == true
         service().submitAnswer(source, text, allowTools = !mobile || (!questionOnly && (executeTask || !aiLegacy)))
         if (mobile) {
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
@@ -1336,7 +1345,7 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         var submitted = false
         attempt {
             val old = ChatRecord(state.phoneQuestion, state.phoneAnswer)
-            val oldWasEphemeral = state.phoneEphemeral
+            val oldWasEphemeral = state.phoneEphemeral || state.phoneMemoryBound || bridge?.agent?.ephemeral == true
             service().submitMemoryQuestion(question.trim(), selected, profile, topicId, consent)
             if (old.question.isNotBlank() && !oldWasEphemeral) phoneHistory = (phoneHistory + old).takeLast(30)
             phoneDraft = ""

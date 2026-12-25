@@ -55,6 +55,7 @@ internal class DirectModelInference(
                alternates: List<AiModelSelection.Profile> = emptyList(),
                timing: RelayDiagnosticExport.ModelTiming? = null,
                preview: ((String) -> Unit)? = null,
+               inheritedMemoryCurrent: (() -> Boolean)? = null,
                complete: (Result<Answer>) -> Unit) {
         val work = Work(timing)
         check(active.putIfAbsent(id, work) == null)
@@ -95,8 +96,9 @@ internal class DirectModelInference(
                 // Once materialized, the same memory-bearing message cannot
                 // be sent again after its grant/source/recipient changes.
                 val toolReferences = java.util.concurrent.CopyOnWriteArrayList<OrdinaryContextPolicy.Prepared<Unit>>()
-                fun memoryCurrent() = (automatic == null || prepared?.isCurrent() == true) &&
-                    toolReferences.all { it.isCurrent() }
+                fun memoryCurrent() = inheritedMemoryCurrent?.invoke() != false &&
+                    (automatic == null || prepared?.isCurrent() == true) &&
+                    toolReferences.all { it.isCurrent() } && inheritedMemoryCurrent?.invoke() != false
                 fun trackMemory(name: String, value: JSONObject) {
                     val snapshot = JSONObject(value.toString())
                     val reference = OrdinaryContextPolicy.Prepared(Unit) { toolMemoryCurrent(name, snapshot) }
@@ -156,7 +158,7 @@ internal class DirectModelInference(
                         listOfNotNull(turnContext.notice, toolResultNotice).joinToString(" · ").ifBlank { null }
                     val displayed = if (!explicit || missed == null) answer
                         else answer.copy(text = answer.text + "\n· " + missed)
-                    return if (automatic == null && toolReferences.isEmpty()) displayed else
+                    return if (automatic == null && inheritedMemoryCurrent == null && toolReferences.isEmpty()) displayed else
                         displayed.copy(memoryCurrent = ::memoryCurrent).verifyMemory()
                 }
                 // Historical dialogue belongs to the selected recipient, not every
@@ -166,7 +168,7 @@ internal class DirectModelInference(
                 val hasDialogueContext = listOf("history", "previousExplicitTurns").any { key ->
                     data.has(key) && data.optJSONArray(key)?.length() != 0
                 }
-                val allowAlternate = route.allowQuotaFailover && !hasDialogueContext &&
+                val allowAlternate = route.allowQuotaFailover && inheritedMemoryCurrent == null && !hasDialogueContext &&
                     !data.has(ReplyCoachPolicy.CONTEXT_FIELD) && !data.has(ReplyCoachPolicy.CHOICE_FIELD) &&
                     MemoryConsentPolicy.allowAlternate(data.has("references"), data.has("automaticContext"))
                 val allowedAlternates = if (allowAlternate) alternates else emptyList()

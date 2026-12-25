@@ -280,7 +280,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
             automaticContext = automaticContext, memoryAllowed = memoryAllowed, inheritedMemoryAllowed = inheritedMemoryAllowed, direct = useDirect,
             state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
-            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed && inheritedMemoryAllowed == null)
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed &&
+                inheritedMemoryAllowed == null && automaticContext == null)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -386,7 +387,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_SUBMIT)
             }
             directInference.submit(id, profile, text, context, input, automaticContext, valid, executor,
-                alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview) { rawResult ->
+                alternates = alternates, timing = request.evidence.modelTiming, preview = directPreview,
+                inheritedMemoryCurrent = inheritedMemoryAllowed) { rawResult ->
                 synchronized(lock) {
                     if (current() && requests[id] === request && request.state == "running")
                         request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.DIRECT_RETURN)
@@ -440,13 +442,14 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             val category = RelayDiagnosticExport.failureCategory(error)
                             runCatching { diagnostic("createdAt=${request.createdAt} direct-failure=$category class=${error.javaClass.simpleName}") }
                         }
-                        complete(result.map { it.text })
+                        val deliveryResult = result.mapCatching { it.verifyMemory().text }
+                        complete(deliveryResult)
                         // Match the relay path: delivered means the completion callback
                         // returned, not that a physical HUD displayed the answer.
                         synchronized(lock) {
                             if (current() && requests[id] === request)
                                 request.evidence.mark(RelayDiagnosticExport.Evidence.Boundary.CALLBACK_RETURN)
-                            if (current() && result.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
+                            if (current() && deliveryResult.isSuccess) { request.delivered = true; persist(writeOutbox = false) }
                         }
                     }
                 }
@@ -699,6 +702,20 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             return JSONObject().put("request", JSONObject.NULL)
         }
         return JSONObject().put("request", payload)
+    }
+    /** Recheck at the HTTP writer, not just when constructing its response. */
+    fun authorizeHandoff(payload: JSONObject, authorized: () -> Boolean): Boolean = synchronized(lock) {
+        val id = payload.optJSONObject("request")?.optString("id") ?: return@synchronized true
+        val request = requests[id] ?: return@synchronized false
+        if (request.hintDeadline == 0L) return@synchronized true
+        val allowed = runCatching {
+            current() && authorized() && AiModelSelection.legacy(selectedConfig()) &&
+                !request.direct && request.state == "running" &&
+                ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline) > 0L &&
+                request.memoryResponseCurrent()
+        }.getOrDefault(false)
+        if (!allowed && request.state == "running") cancelHint(request, MEMORY_RESPONSE_CHANGED)
+        allowed
     }
     fun list(): JSONArray = synchronized(lock) { expireUnclaimedTasks(); JSONArray(requests.values.map { request ->
         JSONObject().put("id", request.id).put("state", request.state).put("kind", request.kind).put("sessionId", request.session)
