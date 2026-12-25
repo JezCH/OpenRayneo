@@ -1,0 +1,234 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import android.app.Application
+import android.app.Service
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.ServiceConnection
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.IBinder
+import android.os.Looper
+import android.os.Message
+import android.os.Messenger
+import android.os.Process
+import android.os.SharedMemory
+import android.system.Os
+import android.system.OsConstants
+import com.k2fsa.sherpa.onnx.FeatureConfig
+import com.k2fsa.sherpa.onnx.OfflineModelConfig
+import com.k2fsa.sherpa.onnx.OfflineRecognizer
+import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
+import com.k2fsa.sherpa.onnx.OfflineSenseVoiceModelConfig
+import com.k2fsa.sherpa.onnx.QnnConfig
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteOrder
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/** Local opt-in trial. Called only on the existing SenseVoice owner. The QNN
+ * JNI path can terminate its process on a backend or tensor error, so never
+ * enter it in the PCM/UI process. No audio is written to files or network. */
+internal class QnnFinalTrial(private val context: Context) {
+    companion object {
+        const val MAX_SAMPLES = 160_000
+        private const val TIMEOUT_MS = 2_000L
+        internal const val DECODE = 1
+        internal const val RESULT = 2
+        fun accepts(samples: Int) = samples in 1..MAX_SAMPLES
+        fun supportedDevice() = Build.SOC_MODEL.uppercase() in setOf("SM8550", "SM8550-AC")
+    }
+
+    private class Request(val id: Int) {
+        val done = CountDownLatch(1)
+        @Volatile var result: Pair<String, String>? = null
+    }
+    private val connected = CountDownLatch(1)
+    private val pending = AtomicReference<Request?>()
+    @Volatile private var remote: Messenger? = null
+    @Volatile private var disabled = false
+    private var bound = false
+    private var sequence = 0
+    var status = "cpu-qnn-unavailable"
+        private set
+
+    private val receiver = Messenger(Handler(Looper.getMainLooper()) { message ->
+        val request = pending.get()
+        if (message.what == RESULT && request != null && message.arg1 == request.id) {
+            if (message.arg2 == 1) {
+                val text = message.data.getString("text").orEmpty()
+                val language = message.data.getString("lang").orEmpty()
+                if (text.isNotBlank()) request.result = text to language
+            }
+            request.done.countDown()
+        }
+        true
+    })
+    private val connection = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (!disabled) remote = Messenger(binder)
+            connected.countDown()
+        }
+        override fun onServiceDisconnected(name: ComponentName) = lost()
+        override fun onBindingDied(name: ComponentName) = lost()
+        override fun onNullBinding(name: ComponentName) = lost()
+    }
+
+    private fun lost() {
+        disabled = true
+        remote = null
+        connected.countDown()
+        pending.get()?.done?.countDown()
+    }
+
+    fun decode(samples: FloatArray): Pair<String, String>? {
+        if (!accepts(samples.size)) { status = "cpu-length"; return null }
+        if (disabled) return null
+        val deadline = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS
+        fun await(latch: CountDownLatch): Boolean =
+            latch.await((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
+        val request = Request(++sequence)
+        try {
+            if (!bound) {
+                bound = context.bindService(Intent(context, QnnFinalTrialService::class.java),
+                    connection, Context.BIND_AUTO_CREATE)
+                if (!bound) { status = "cpu-qnn-bind"; close(); return null }
+            }
+            if (!await(connected) || remote == null || disabled) {
+                status = "cpu-qnn-bind"; close(); return null
+            }
+            pending.set(request)
+            val endpoint = checkNotNull(remote)
+            SharedMemory.create("edith-final", samples.size * Float.SIZE_BYTES).use { memory ->
+                val mapped = memory.mapReadWrite()
+                try { mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().put(samples) }
+                finally { SharedMemory.unmap(mapped) }
+                check(memory.setProtect(OsConstants.PROT_READ))
+                val message = Message.obtain(null, DECODE, request.id, samples.size)
+                message.replyTo = receiver
+                message.data = Bundle().apply { putParcelable("pcm", memory) }
+                endpoint.send(message)
+            }
+            if (!await(request.done) || disabled) {
+                status = "cpu-qnn-timeout-or-death"; close(); return null
+            }
+            val answer = request.result
+            if (answer == null) { status = "cpu-qnn-result"; close() }
+            else status = "htp-v73"
+            return answer
+        } catch (_: Exception) {
+            status = "cpu-qnn-error"; close(); return null
+        } catch (_: LinkageError) {
+            status = "cpu-qnn-linkage"; close(); return null
+        } finally { pending.compareAndSet(request, null) }
+    }
+
+    /** No cancellation of a live native call in the main process. Unbind the
+     * dedicated process; it is destroyed independently of the CPU round. */
+    fun close() {
+        lost()
+        if (bound) {
+            bound = false
+            runCatching { context.unbindService(connection) }
+        }
+    }
+}
+
+/** Non-exported, validation-only service using the SAME packaged Sherpa AAR.
+ * Its dedicated process is necessary because upstream SHERPA_ONNX_EXIT
+ * terminates the process, including for graphExecute/shape errors. */
+class QnnFinalTrialService : Service() {
+    private lateinit var thread: HandlerThread
+    private lateinit var endpoint: Messenger
+    private var recognizer: OfflineRecognizer? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        check(BuildConfig.ASR_QNN_FINAL_TRIAL && Application.getProcessName().endsWith(":edith_qnn"))
+        thread = HandlerThread("qnn-final").apply { start() }
+        endpoint = Messenger(Handler(thread.looper) { message -> handle(message); true })
+    }
+
+    override fun onBind(intent: Intent?): IBinder = endpoint.binder
+
+    private fun handle(message: Message) {
+        if (message.what != QnnFinalTrial.DECODE || message.sendingUid != Process.myUid()) return
+        val reply = message.replyTo ?: return
+        val count = message.arg2
+        var result: Pair<String, String>? = null
+        try {
+            val memory = message.data.getParcelable("pcm", SharedMemory::class.java)
+            memory?.use {
+                require(QnnFinalTrial.supportedDevice() && QnnFinalTrial.accepts(count) &&
+                    it.size == count * Float.SIZE_BYTES)
+                val pcm = FloatArray(count)
+                val mapped = it.mapReadOnly()
+                try { mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(pcm) }
+                finally { SharedMemory.unmap(mapped) }
+                val model = recognizer ?: prepare().also { recognizer = it }
+                val stream = model.createStream()
+                try {
+                    stream.acceptWaveform(pcm, 16000)
+                    model.decode(stream)
+                    val recognized = model.getResult(stream)
+                    result = recognized.text.trim() to recognized.lang.removePrefix("<|").removeSuffix("|>")
+                } finally { stream.release() }
+            }
+        } catch (_: Exception) { result = null }
+        catch (_: LinkageError) { result = null }
+        val answer = Message.obtain(null, QnnFinalTrial.RESULT, message.arg1, if (result != null) 1 else 0)
+        result?.let { (text, lang) -> answer.data = Bundle().apply {
+            putString("text", text); putString("lang", lang)
+        } }
+        runCatching { reply.send(answer) }
+    }
+
+    private fun prepare(): OfflineRecognizer {
+        val root = File(noBackupFilesDir, "qnn-trial").apply { check(isDirectory || mkdirs()) }
+        val manifest = assets.open("qnn-trial/manifest.json").bufferedReader().use { JSONObject(it.readText()) }
+        check(manifest.getString("sdk") == "2.40.0.251030" &&
+            manifest.getString("soc") == "SM8550" && manifest.getInt("maxSamples") == QnnFinalTrial.MAX_SAMPLES)
+        val files = manifest.getJSONObject("files")
+        fun materialize(name: String): File {
+            val entry = files.getJSONObject(name)
+            val expected = ModelFileIntegrity.Expected(entry.getLong("size"), entry.getString("sha256"))
+            val target = File(root, name)
+            if (!ModelFileIntegrity.matches(target, expected)) {
+                val temp = File.createTempFile("qnn-", ".part", root)
+                try {
+                    assets.open("qnn-trial/$name").use { input -> temp.outputStream().use { input.copyTo(it) } }
+                    check(ModelFileIntegrity.matches(temp, expected) && temp.renameTo(target))
+                } finally { temp.delete() }
+            }
+            return target
+        }
+        val model = materialize("model.bin")
+        val tokens = materialize("tokens.txt")
+        materialize("libQnnHtpV73Skel.so")
+        val libs = File(applicationInfo.nativeLibraryDir)
+        val host = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV73Stub.so")
+        check(host.all { File(libs, it).isFile })
+        Os.setenv("ADSP_LIBRARY_PATH", root.absolutePath + ";/vendor/lib/rfsa/adsp;/vendor/dsp;/system/lib/rfsa/adsp", true)
+        return OfflineRecognizer(null, OfflineRecognizerConfig(
+            featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
+            modelConfig = OfflineModelConfig(
+                senseVoice = OfflineSenseVoiceModelConfig("", "", useInverseTextNormalization = true,
+                    qnnConfig = QnnConfig(backendLib = File(libs, "libQnnHtp.so").absolutePath,
+                        contextBinary = model.absolutePath,
+                        systemLib = File(libs, "libQnnSystem.so").absolutePath)),
+                tokens = tokens.absolutePath, numThreads = 1, provider = "qnn")))
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        // A hung graph cannot safely be cancelled in JNI. This process owns
+        // no other application component; the OS reclaims its native handles.
+        if (Application.getProcessName().endsWith(":edith_qnn")) Process.killProcess(Process.myPid())
+    }
+}

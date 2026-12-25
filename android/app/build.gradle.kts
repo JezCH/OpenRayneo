@@ -16,6 +16,19 @@ val asrCpuProfile = providers.gradleProperty("openrayneo.asrCpuProfile").orNull?
     parts.map { requireNotNull(it) }
 }
 
+// Local hardware experiment only: one rebuilt AAR replaces the stock
+// AAR for the separately identified validation app. Never distribute it.
+val qnnTrialAar = providers.gradleProperty("openrayneo.qnnTrialAar").orNull?.let { raw ->
+    require(System.getenv("OPENRAYNEO_QNN_LOCAL_ONLY") == "1" &&
+        System.getenv("CI").isNullOrEmpty() && System.getenv("GITHUB_ACTIONS").isNullOrEmpty() &&
+        System.getenv("OPENRAYNEO_SIGNING_KEYSTORE").isNullOrEmpty() &&
+        System.getenv("OPENRAYNEO_FIXED_SIGNING") != "true") {
+        "QNN trial requires locally authorized SDK use; CI/distribution is forbidden"
+    }
+    require(providers.gradleProperty("openrayneo.abis").orElse("arm64-v8a").get() == "arm64-v8a")
+    file(raw).canonicalFile.also { require(it.isFile && it.name == "sherpa-onnx-2.0.1-qnn-trial.aar") }
+}
+
 android {
     namespace = "com.openrayneo.android"
     compileSdk = 36
@@ -31,6 +44,7 @@ android {
         // CI passes the next minor version per build (see android-apk.yml); local builds keep the base name.
         versionName = System.getenv("OPENRAYNEO_VERSION_NAME") ?: "1.2.0-beta.4"
         buildConfigField("String", "GIT_COMMIT", "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\"")
+        buildConfigField("boolean", "ASR_QNN_FINAL_TRIAL", "false")
         buildConfigField("int", "ASR_NEMOTRON_THREADS", "4")
         buildConfigField("int", "ASR_SENSEVOICE_THREADS", "0") // 0 = existing device-dependent default
         buildConfigField("int", "ASR_ZIPFORMER_BEAM_PATHS", "8")
@@ -67,6 +81,15 @@ android {
                 versionNameSuffix = "-validation-cpu-n${nemotron}-s${senseVoice}-b${beam}"
             }
             manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
+            manifestPlaceholders["qnnTrialEnabled"] = "false"
+            if (qnnTrialAar != null) {
+                // Never overwrite the ordinary validation installation or its signer.
+                applicationIdSuffix = ".validation.qnntrial"
+                versionNameSuffix = (versionNameSuffix ?: "-validation") + "-htp-v73"
+                manifestPlaceholders["appLabel"] = "OpenRayneo (HTP 실험)"
+                manifestPlaceholders["qnnTrialEnabled"] = "true"
+                buildConfigField("boolean", "ASR_QNN_FINAL_TRIAL", "true")
+            }
         }
     }
     compileOptions {
@@ -76,6 +99,9 @@ android {
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true; buildConfig = true; aidl = true }
     androidResources { noCompress += "onnx" }
+    // QNN dynamically opens real host library paths; the skel is a DSP asset,
+    // not an Android arm64 shared object.
+    if (qnnTrialAar != null) packaging.jniLibs.useLegacyPackaging = true
     sourceSets.getByName("main").assets.srcDir("../../ThirdParty/SherpaOnnx")
     sourceSets.getByName("main").jniLibs.srcDir(layout.buildDirectory.dir("generated/mozilla/jni"))
     sourceSets.getByName("main").assets.srcDir(layout.buildDirectory.dir("generated/mozilla/assets"))
@@ -136,7 +162,13 @@ val prepareMozillaNative by tasks.registering(Exec::class) {
 tasks.named("preBuild") { dependsOn(prepareMozillaNative) }
 
 dependencies {
-    implementation(files("libs/sherpa-onnx-2.0.1.aar"))
+    if (qnnTrialAar == null) {
+        implementation(files("libs/sherpa-onnx-2.0.1.aar"))
+    } else {
+        add("releaseImplementation", files("libs/sherpa-onnx-2.0.1.aar"))
+        add("debugImplementation", files("libs/sherpa-onnx-2.0.1.aar"))
+        add("validationImplementation", files(qnnTrialAar))
+    }
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.mapsforge:mapsforge-map-reader:0.25.0")
     implementation("dev.rikka.shizuku:api:13.1.5")
