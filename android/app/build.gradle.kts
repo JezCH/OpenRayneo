@@ -4,6 +4,18 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Explicit local validation comparison only. Default release/validation builds
+// keep the previously reviewed CPU settings. Each experimental APK carries
+// its profile in the version name so a measurement cannot silently mix profiles.
+val asrCpuProfile = providers.gradleProperty("openrayneo.asrCpuProfile").orNull?.let { raw ->
+    val parts = raw.split(',').map { it.trim().toIntOrNull() }
+    require(parts.size == 3 && parts[0] in setOf(2, 3, 4) &&
+        parts[1] in setOf(1, 2, 4) && parts[2] in setOf(2, 4, 8)) {
+        "openrayneo.asrCpuProfile must be Nemotron(2/3/4),SenseVoice(1/2/4),ZipformerBeam(2/4/8)"
+    }
+    parts.map { requireNotNull(it) }
+}
+
 android {
     namespace = "com.openrayneo.android"
     compileSdk = 36
@@ -19,6 +31,9 @@ android {
         // CI passes the next minor version per build (see android-apk.yml); local builds keep the base name.
         versionName = System.getenv("OPENRAYNEO_VERSION_NAME") ?: "1.2.0-beta.4"
         buildConfigField("String", "GIT_COMMIT", "\"" + (System.getenv("GITHUB_SHA")?.take(7) ?: "local") + "\"")
+        buildConfigField("int", "ASR_NEMOTRON_THREADS", "4")
+        buildConfigField("int", "ASR_SENSEVOICE_THREADS", "0") // 0 = existing device-dependent default
+        buildConfigField("int", "ASR_ZIPFORMER_BEAM_PATHS", "8")
         ndk { abiFilters += providers.gradleProperty("openrayneo.abis").orElse("arm64-v8a").get().split(',') }
     }
     val distributionSigningPath = System.getenv("OPENRAYNEO_SIGNING_KEYSTORE")
@@ -45,6 +60,12 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".validation"
             versionNameSuffix = "-validation"
+            asrCpuProfile?.let { (nemotron, senseVoice, beam) ->
+                buildConfigField("int", "ASR_NEMOTRON_THREADS", nemotron.toString())
+                buildConfigField("int", "ASR_SENSEVOICE_THREADS", senseVoice.toString())
+                buildConfigField("int", "ASR_ZIPFORMER_BEAM_PATHS", beam.toString())
+                versionNameSuffix = "-validation-cpu-n${nemotron}-s${senseVoice}-b${beam}"
+            }
             manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
         }
     }
