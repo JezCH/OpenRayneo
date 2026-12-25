@@ -131,6 +131,8 @@ internal class MeetingAudioStore(context: Context) {
             else -> error("지원하지 않는 로컬 녹음 형식")
         }
     }
+    /** Whether the encrypted original for this record is still on disk. */
+    fun hasAudio(id: String): Boolean = file(id).exists()
     fun channelCount(id: String): Int = DataInputStream(file(id).inputStream().buffered()).use(::header)
     private fun decrypt(bytes: ByteArray, key: SecretKey = readSecret): ByteArray {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes.copyOfRange(0,12))) }
