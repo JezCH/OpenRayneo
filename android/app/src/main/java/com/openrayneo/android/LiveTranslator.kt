@@ -213,7 +213,7 @@ internal class LiveTranslator(
         if (mediaSessionId == null) return ""
         val work = asr?.timing()
         val mt = mediaTranslation.state
-        return "첫 비무음 PCM 기준 · engine=${SpeechRounds.engine(config)} ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 번역출력=${firstMediaTranslationMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
+        return "첫 비무음 PCM 기준 · engine=${SpeechRounds.engine(config)} Nemotron=${BuildConfig.ASR_NEMOTRON_VARIANT} ASR 중간=${firstMediaPartialMs ?: -1}ms 확정=${firstMediaFinalMs ?: -1}ms 번역출력=${firstMediaTranslationMs ?: -1}ms 표시요청=${firstMediaDisplayMs ?: -1}ms" +
             (if (mediaTranslate || autoKoreanSession != null) " · MT 대기=${mt.lastQueueMs ?: -1}ms 연산=${mt.lastMs ?: -1}ms 합계=${mt.lastTotalMs ?: -1}ms 생략=${mt.skipped}" else "") +
             (work?.let { " · ASR 대기=${it.queuedSamples / 16}ms 최대=${it.peakQueuedSamples / 16}ms 처리=${it.processedSamples / 16}ms PCM작업 RTF×1000=${it.rtfPermille ?: -1} 비동기ASR연산=${it.backgroundWorkNanos / 1_000_000}ms" + (it.previewModel?.let { model -> " · 한국어미리보기=$model" } ?: "") +
                 (it.precisionFinal?.let { final -> " · 정밀ASR=$final" } ?: "") } ?: "") +
