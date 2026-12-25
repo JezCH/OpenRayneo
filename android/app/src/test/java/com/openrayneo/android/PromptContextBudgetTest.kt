@@ -178,4 +178,70 @@ class PromptContextBudgetTest {
         assertFalse(chat.state.enabled)
         assertTrue(durable.turns.isEmpty())
     }
+
+    @Test fun memoryContinuityTransitiveDependenciesAreNeverDurableAndRevokeTogether() {
+        var durable = ChatContinuity.State(true)
+        var allowed = true
+        val memory = OrdinaryContextPolicy.Dependency("revision1", mapOf("about" to "hash"),
+            emptySet(), emptyMap(), true) { allowed }
+        val chat = ChatContinuity({ durable }, { durable = it })
+        assertTrue(chat.remember(chat.ticket("plain"), "phone", "plain", "ordinary") != null)
+        val original = chat.remember(chat.ticket("memory", includeMemory = true), "phone", "memory", "sensitive", setOf(memory))
+        assertTrue(original != null)
+        assertEquals(1, durable.turns.size)
+        assertEquals(1, chat.ticket("old caller")!!.turns.size)
+        val first = chat.ticket("follow1", wearable = true, includeMemory = true)!!
+        assertTrue(first.hasMemory)
+        assertTrue(first.current())
+        assertTrue(chat.remember(first, "glasses", "follow1", "derived1") != null)
+        val second = chat.ticket("follow2", includeMemory = true)!!
+        assertTrue(chat.remember(second, "phone", "follow2", "derived2") != null)
+        val third = chat.ticket("follow3", wearable = true, includeMemory = true)!!
+        assertEquals(setOf(memory), third.dependencies)
+        assertTrue(chat.remember(third, "glasses", "follow3", "derived3") != null)
+        val delayed = chat.ticket("delayed", includeMemory = true)!!
+        assertEquals(1, durable.turns.size)
+        assertFalse(ChatContinuityStore.json(third.turns).toString().contains("grantRevision"))
+        allowed = false
+        assertFalse(delayed.current())
+        assertNull(chat.remember(delayed, "phone", "delayed", "late"))
+        allowed = true // Old dependency must not revive on a later approval.
+        assertFalse(memory.isCurrent(false))
+        assertEquals(listOf("ordinary"), chat.ticket("after", includeMemory = true)!!.turns.map { it.answer })
+        val reopened = ChatContinuity({ durable }, {})
+        assertEquals(listOf("ordinary"), reopened.ticket("restart", includeMemory = true)!!.turns.map { it.answer })
+    }
+
+    @Test fun memoryContinuityPhoneOnlyAndUnverifiableAttachmentsFailClosed() {
+        val memory = OrdinaryContextPolicy.Dependency("revision1", emptyMap(),
+            emptySet(), mapOf("rule" to "version"), false) { true }
+        val chat = ChatContinuity({ ChatContinuity.State(true) }, {})
+        assertNull(chat.remember(chat.ticket("legacy"), "phone", "legacy", "secret", setOf(memory)))
+        assertNull(chat.remember(chat.ticket("unknown", includeMemory = true), "phone", "unknown", "secret", null))
+        assertTrue(chat.remember(chat.ticket("phone", includeMemory = true), "phone", "phone", "secret", setOf(memory)) != null)
+        assertFalse(chat.ticket("glasses", wearable = true, includeMemory = true)!!.hasMemory)
+        assertTrue(chat.ticket("phone2", includeMemory = true)!!.hasMemory)
+        val pending = chat.ticket("pending", includeMemory = true)!!
+        chat.clear()
+        assertFalse(pending.current())
+        assertNull(chat.remember(pending, "phone", "pending", "late"))
+        assertFalse(chat.ticket("new", includeMemory = true)!!.hasMemory)
+    }
+
+    @Test fun materializationTracksOnlyVerifiableDependencies() {
+        val memory = OrdinaryContextPolicy.Dependency("revision", mapOf("about" to "hash"),
+            emptySet(), emptyMap(), true) { true }
+        val turn = OrdinaryContextPolicy.Turn<String> { materialized ->
+            OrdinaryContextPolicy.Prepared("payload", onMaterialized = materialized) { true }.withDependency(memory)
+        }
+        val prepared = turn()!!
+        assertEquals(emptySet<OrdinaryContextPolicy.Dependency>(), turn.dependencies())
+        assertEquals("payload", prepared.current())
+        assertEquals(setOf(memory), turn.dependencies())
+        val unknown = OrdinaryContextPolicy.Turn<String> { materialized ->
+            OrdinaryContextPolicy.Prepared("payload", onMaterialized = materialized) { true }
+        }
+        unknown()!!.current()
+        assertNull(unknown.dependencies())
+    }
 }

@@ -39,7 +39,8 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             uncertain = false
         }
     }
-    data class Turn(val source: String, val question: String, val answer: String)
+    data class Turn(val source: String, val question: String, val answer: String,
+                    val dependencies: Set<OrdinaryContextPolicy.Dependency> = emptySet())
     // Dedicated wake archive is local-only, separately opted in and never part of ticket().
     data class State(val enabled: Boolean = false, val turns: List<Turn> = emptyList(),
         val wakeArchiveEnabled: Boolean = false, val wakeTurns: List<Turn> = emptyList()) {
@@ -55,21 +56,30 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     // not to matching text or the current epoch alone. Independent concurrent
     // requests can still complete once each within the same consent epoch.
     class Ticket internal constructor(internal val owner: Any, internal val epoch: Long,
-        internal val question: String, val turns: List<Turn>) {
+        internal val question: String, val turns: List<Turn>, internal val memoryEnabled: Boolean,
+        internal val wearable: Boolean, private val consentCurrent: () -> Boolean) {
         internal var consumed = false
+        val dependencies = turns.flatMap { it.dependencies }.toSet()
+        val hasMemory: Boolean get() = dependencies.isNotEmpty()
+        // Safe to invoke at model-send and response boundaries, not only at ticket creation.
+        fun current(): Boolean = consentCurrent() && dependencies.all { it.isCurrent(wearable) } && consentCurrent()
     }
     class WakeArchiveTicket internal constructor(internal val owner: Any, internal val epoch: Long) {
         internal var consumed = false
     }
     private val owner = Any()
-    private var epoch = 0L
-    var error = ""; private set
+    @Volatile private var epoch = 0L
+    @Volatile var error = ""; private set
     private var readFailed = false
     var state: State = try { load() } catch (_: Exception) {
         readFailed = true
         error = "저장된 대화를 읽지 못했습니다. 원본을 보존하며 자동 공유·변경을 중지합니다. 앱을 완전히 종료한 뒤 다시 실행해 확인하세요."
         State()
     }; private set
+    // Sensitive derived turns are deliberately process-local. State remains the
+    // existing v1 plain-turn format, so neither old readers nor a restart can
+    // reinterpret a derived answer as ordinary persisted dialogue.
+    private var sessionTurns = state.turns
     // An unreadable store is not an empty store. Never replace its only copy.
     // A new service instance can retry the read; a failed write is not a read failure.
     fun requireReadable() { check(!readFailed) { error } }
@@ -83,7 +93,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         // A failed persistence attempt may have an uncertain on-disk outcome.
         // Require a successful explicit reset before changing recipients.
         check(error.isEmpty()) { "대화 저장 상태를 확인할 수 없습니다. 새 대화를 다시 시작한 뒤 연결 방식을 변경하세요." }
-        check(state.turns.isEmpty() && state.wakeTurns.isEmpty()) {
+        check(sessionTurns.isEmpty() && state.turns.isEmpty() && state.wakeTurns.isEmpty()) {
             "보존된 대화가 있습니다. 필요한 기록을 내보낸 뒤 새 대화를 시작하고 연결 방식을 변경하세요."
         }
         epoch++
@@ -97,7 +107,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
     fun clear() {
         requireReadable()
-        if (state.turns.isEmpty() && state.wakeTurns.isEmpty() && error.isEmpty()) { epoch++; return }
+        if (sessionTurns.isEmpty() && state.turns.isEmpty() && state.wakeTurns.isEmpty() && error.isEmpty()) { epoch++; return }
         replace(State(state.enabled, wakeArchiveEnabled = state.wakeArchiveEnabled))
     }
     fun configureWakeArchive(enabled: Boolean) {
@@ -107,7 +117,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         check(error.isEmpty()) { "공유 대화 저장 상태를 먼저 해결하세요." }
         require(!enabled || state.enabled) { "먼저 대화 이어가기를 켜 주세요." }
         if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
-        replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()))
+        replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()), preserveSession = true)
     }
     fun wakeArchiveTicket(): WakeArchiveTicket? =
         if (error.isEmpty() && state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(owner, epoch) else null
@@ -122,7 +132,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         return rememberState(state.copy(wakeTurns = (state.wakeTurns + item).takeLast(MAX_TURNS)), item)
     }
 
-    private fun replace(next: State) {
+    private fun replace(next: State, preserveSession: Boolean = false) {
         try {
             save(next)
         } catch (failure: Exception) {
@@ -131,19 +141,27 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
             throw failure
         }
         state = next
+        if (!preserveSession) sessionTurns = next.turns
         epoch++
         error = ""
     }
-    fun ticket(question: String): Ticket? {
+    // Existing callers must explicitly opt in only after their complete send,
+    // response and replay routes can enforce Ticket.current().
+    fun ticket(question: String, wearable: Boolean = false, includeMemory: Boolean = false): Ticket? {
         if (!state.enabled || error.isNotEmpty()) return null
-        val turns = state.turns
+        val issuedEpoch = epoch
+        val turns = if (!includeMemory) state.turns else sessionTurns.filter { turn ->
+            turn.dependencies.all { it.isCurrent(wearable) }
+        }
         val recent = turns.takeLast(CONTEXT_TURNS - 1)
         val older = turns.dropLast(recent.size)
         // At most one older lexical match replaces the oldest of the four recent turns.
         val relevant = older.asReversed().map { item ->
             item to AutomaticMemoryPolicy.continuityScore(question, item.question, item.answer)
         }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
-        return Ticket(owner, epoch, question, listOfNotNull(relevant) + recent)
+        return Ticket(owner, issuedEpoch, question, listOfNotNull(relevant) + recent, includeMemory, wearable) {
+            epoch == issuedEpoch && error.isEmpty()
+        }
     }
     /** Explicit replay of retained ordinary chat, not a new inference or context turn.
      * Never fall back to private per-device history, PC receipts, or attached memory. */
@@ -160,13 +178,26 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
 
     // Return the actual saved turn for the current UI session, not a text-based match.
-    fun remember(ticket: Ticket?, source: String, question: String, answer: String): Turn? {
+    fun remember(ticket: Ticket?, source: String, question: String, answer: String,
+                 directDependencies: Set<OrdinaryContextPolicy.Dependency>? = emptySet()): Turn? {
         if (ticket == null || ticket.owner !== owner || ticket.epoch != epoch || ticket.consumed ||
             ticket.question != question || error.isNotEmpty() || !state.enabled) return null
         ticket.consumed = true
-        val turn = turn(source, question, answer) ?: return null
-        val next = state.copy(turns = (state.turns + turn).takeLast(MAX_TURNS))
-        return rememberState(next, turn)
+        // Null is an unverifiable materialization, not an empty dependency set.
+        if (directDependencies == null) return null
+        val dependencies = ticket.dependencies + directDependencies
+        val item = turn(source, question, answer)?.copy(dependencies = dependencies) ?: return null
+        if (dependencies.isNotEmpty()) {
+            if (!ticket.memoryEnabled || (source == "glasses") != ticket.wearable ||
+                !ticket.current() || !dependencies.all { it.isCurrent(ticket.wearable) } ||
+                !ticket.current()) return null
+            sessionTurns = (sessionTurns + item).takeLast(MAX_TURNS)
+            return item
+        }
+        val next = state.copy(turns = (state.turns + item).takeLast(MAX_TURNS))
+        return rememberState(next, item)?.also {
+            sessionTurns = (sessionTurns + it).takeLast(MAX_TURNS)
+        }
     }
 
     private fun rememberState(next: State, turn: Turn): Turn? {
