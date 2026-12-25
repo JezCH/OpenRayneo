@@ -809,14 +809,13 @@ internal class LiveTranslator(
                     { message -> deliver { asrEnded(token, epoch, message) } },
                     { deliver { asrEnded(token, epoch, null) } },
                     { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
-                if (next is LocalASR && autoKoreanSession != null) {
+                if (autoKoreanSession != null) {
                     val ordinalBase = maxOf(latestFinal, autoCurrentOrdinal)
-                    next.detectedSentence = { text, lang, ordinal ->
-                        deliver { if (epoch == roundEpoch) finished(token, text, lang, autoOrdinal = ordinalBase + ordinal) }; Unit
-                    }
-                    next.detectedInterim = { text, lang, ordinal ->
+                    val bound = next.bindCaptionResults(final = { text, lang, ordinal ->
+                        deliver { if (epoch == roundEpoch) finished(token, text, lang, autoOrdinal = ordinalBase + ordinal) }
+                    }, partial = { text, lang, ordinal ->
                         val utterance = ordinalBase + ordinal
-                        deliver(partial = lang == "ko") {
+                        deliver(partial = lang == "ko" || lang.isBlank()) {
                             if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null &&
                                 text.isNotBlank() && utterance > latestFinal && utterance >= autoCurrentOrdinal) {
                                 if (utterance > autoCurrentOrdinal) {
@@ -831,13 +830,22 @@ internal class LiveTranslator(
                                     // A recognized next utterance is not necessarily visible.
                                     autoDraftShownFor = utterance
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
+                                } else if (lang.isBlank()) {
+                                    // Genuine multilingual stream text, not a guessed
+                                    // Korean translation. Never invent a language route.
+                                    resetAutoDraft()
+                                    markDiagnosticPartial()
+                                    heard()
+                                    autoDraftShownFor = utterance
+                                    emit("언어 확인 중 · 원문", clip(text, TARGET_LIMIT), false)
                                 } else {
                                     if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang, utterance)
                                     else resetAutoDraft()
                                 }
                             }
-                        }; Unit
-                    }
+                        }
+                    })
+                    check(bound) { "자동 자막 엔진에 언어·발화 순번 계약이 없습니다" }
                 }
                 inputGapRound = null
                 // Only display-only local captions; the existing cloud and
