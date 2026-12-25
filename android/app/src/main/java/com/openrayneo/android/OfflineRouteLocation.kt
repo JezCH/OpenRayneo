@@ -64,6 +64,12 @@ internal object RouteLocationPolicy {
             nextAttempt = 0L
         }
 
+        fun providerDisabled() {
+            // A provider callback is actual ineligibility even when the
+            // enabled callback coalesces the next health tick past it.
+            eligibleBefore = false
+        }
+
         fun claim(now: Long, eligible: Boolean, registered: Boolean, lastActivity: Long): Boolean {
             val restored = eligible && eligibleBefore == false
             eligibleBefore = eligible
@@ -333,6 +339,7 @@ internal object OfflineRouteLocation {
                         }
                         override fun onProviderDisabled(providerName: String) {
                             synchronized(guard) {
+                                source.recovery.providerDisabled()
                                 if (!closed.get() && stream.invalidate(source.provider)) deliver(null, false)
                             }
                             handler.removeCallbacks(healthTick)

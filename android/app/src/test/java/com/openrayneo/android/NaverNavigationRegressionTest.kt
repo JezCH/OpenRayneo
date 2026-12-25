@@ -1087,6 +1087,36 @@ class NaverNavigationRegressionTest {
         assertEquals(1, fused.attempts)
     }
 
+    @Test fun rapidProviderToggleRearmsRecoveryWhenHealthTickMissesDisabledInterval() {
+        val gps = RouteLocationPolicy.Recovery()
+        assertFalse(gps.claim(1_000L, true, true, 1_000L))
+        // Exhaust the per-provider budget through genuine silence.
+        assertTrue(gps.claim(16_000L, true, true, 1_000L))
+        assertTrue(gps.claim(31_000L, true, true, 16_000L))
+        assertTrue(gps.claim(61_000L, true, true, 31_000L))
+        assertFalse(gps.claim(200_000L, true, true, 61_000L))
+        assertEquals(3, gps.attempts)
+        // Disabled -> enabled queued before healthTick: the enabled callback
+        // removes the queued tick, so claim(false) never runs. The disabled
+        // callback itself must record the ineligible interval.
+        gps.providerDisabled()
+        assertTrue(gps.claim(200_100L, true, true, 200_050L))
+        assertEquals(1, gps.attempts)
+        // One toggle rearms once; a later healthy tick does not claim again.
+        assertFalse(gps.claim(200_200L, true, true, 200_200L))
+
+        val fused = RouteLocationPolicy.Recovery()
+        assertFalse(fused.claim(1_000L, true, true, 1_000L))
+        fused.providerDisabled()
+        assertTrue(fused.claim(2_000L, true, true, 1_999L))
+        assertEquals(1, fused.attempts)
+        // Recording ineligibility while still disabled does not claim early.
+        fused.providerDisabled()
+        assertFalse(fused.claim(3_000L, false, true, 2_999L))
+        assertTrue(fused.claim(4_000L, true, true, 3_999L))
+        assertEquals(1, fused.attempts)
+    }
+
     @Test fun exactTurnOnlyNeverGuessFromEtaOrConflict() {
         val p = KoreanNavigationText
         assertEquals(KoreanNavigationText.Instruction("우회전", 300), p.parse(listOf("300m 앞에서 우회전")))
