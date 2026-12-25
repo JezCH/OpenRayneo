@@ -87,19 +87,31 @@ internal class QnnFinalTrial(private val context: Context) {
         pending.get()?.done?.countDown()
     }
 
+    /** Bind without waiting on the existing precision worker. Preparation
+     * runs in the separate process and only after the first partial callback. */
+    fun warm() {
+        if (disabled || bound) return
+        try {
+            bound = context.bindService(Intent(context, QnnFinalTrialService::class.java),
+                connection, Context.BIND_AUTO_CREATE)
+            if (!bound) { status = "cpu-qnn-bind"; close() }
+        } catch (_: Exception) { status = "cpu-qnn-bind"; close() }
+        catch (_: LinkageError) { status = "cpu-qnn-linkage"; close() }
+    }
+
     fun decode(samples: FloatArray): Pair<String, String>? {
         if (!accepts(samples.size)) { status = "cpu-length"; return null }
-        if (disabled) return null
+        if (disabled) {
+            if (status == "htp-v73") status = "cpu-qnn-disconnected"
+            return null
+        }
         val deadline = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS
         fun await(latch: CountDownLatch): Boolean =
             latch.await((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
         val request = Request(++sequence)
         try {
-            if (!bound) {
-                bound = context.bindService(Intent(context, QnnFinalTrialService::class.java),
-                    connection, Context.BIND_AUTO_CREATE)
-                if (!bound) { status = "cpu-qnn-bind"; close(); return null }
-            }
+            warm()
+            if (!bound || disabled) return null
             if (!await(connected) || remote == null || disabled) {
                 status = "cpu-qnn-bind"; close(); return null
             }
@@ -147,6 +159,7 @@ class QnnFinalTrialService : Service() {
     private lateinit var thread: HandlerThread
     private lateinit var endpoint: Messenger
     private var recognizer: OfflineRecognizer? = null
+    private var preparationFailed = false
 
     override fun onCreate() {
         super.onCreate()
@@ -155,7 +168,22 @@ class QnnFinalTrialService : Service() {
         endpoint = Messenger(Handler(thread.looper) { message -> handle(message); true })
     }
 
-    override fun onBind(intent: Intent?): IBinder = endpoint.binder
+    override fun onBind(intent: Intent?): IBinder {
+        Handler(thread.looper).post { prepareOnce() }
+        return endpoint.binder
+    }
+
+    private fun prepareOnce(): OfflineRecognizer? {
+        recognizer?.let { return it }
+        if (preparationFailed || !QnnFinalTrial.supportedDevice()) return null
+        return try {
+            prepare().also { recognizer = it }
+        } catch (_: Exception) {
+            preparationFailed = true; null
+        } catch (_: LinkageError) {
+            preparationFailed = true; null
+        }
+    }
 
     private fun handle(message: Message) {
         if (message.what != QnnFinalTrial.DECODE || message.sendingUid != Process.myUid()) return
@@ -171,7 +199,7 @@ class QnnFinalTrialService : Service() {
                 val mapped = it.mapReadOnly()
                 try { mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(pcm) }
                 finally { SharedMemory.unmap(mapped) }
-                val model = recognizer ?: prepare().also { recognizer = it }
+                val model = checkNotNull(prepareOnce())
                 val stream = model.createStream()
                 try {
                     stream.acceptWaveform(pcm, 16000)
@@ -213,7 +241,11 @@ class QnnFinalTrialService : Service() {
         materialize("libQnnHtpV73Skel.so")
         val libs = File(applicationInfo.nativeLibraryDir)
         val host = listOf("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV73Stub.so")
-        check(host.all { File(libs, it).isFile })
+        val native = manifest.getJSONObject("native")
+        check(host.all { name ->
+            val file = File(libs, name)
+            file.isFile && ModelFileIntegrity.sha256(file) == native.getString(name)
+        })
         Os.setenv("ADSP_LIBRARY_PATH", root.absolutePath + ";/vendor/lib/rfsa/adsp;/vendor/dsp;/system/lib/rfsa/adsp", true)
         return OfflineRecognizer(null, OfflineRecognizerConfig(
             featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),

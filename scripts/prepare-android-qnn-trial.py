@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Build a LOCAL ONLY QNN-capable arm64 Sherpa AAR from the exact CPU release.
-Requires locally licensed QNN SDK 2.40.0.251030, Android NDK, CMake and network
-access for the upstream build's pinned ORT/dependencies. No SDK redistribution.
-Usage: python3 scripts/prepare-android-qnn-trial.py --sherpa-source /path/to/sherpa-onnx \
+Requires Python 3.11+, locally licensed QNN SDK 2.40.0.251030,
+Android NDK, CMake and network access for the pinned upstream dependencies.
+No SDK redistribution. Use a Sherpa v2.0.1 clone and the official SM8550
+10-second binary archive from the asr-models-qnn-binary release.
+Usage: OPENRAYNEO_QNN_LOCAL_ONLY=1 python3 scripts/prepare-android-qnn-trial.py --sherpa-source /path/to/sherpa-onnx \
   --stock-aar android/app/libs/sherpa-onnx-2.0.1.aar --model-archive /path/to/SM8550.tar.bz2
 Then cd android; OPENRAYNEO_QNN_LOCAL_ONLY=1 ./gradlew :app:assembleValidation \
   -Popenrayneo.qnnTrialAar=/absolute/path/.build/qnn-trial/sherpa-onnx-2.0.1-qnn-trial.aar \
@@ -124,7 +126,10 @@ def main():
         assets = {SKEL: skel}
         with tarfile.open(archive, "r:bz2") as tar:
             for name in ("model.bin", "tokens.txt", "LICENSE"):
-                member = tar.getmember(MODEL_NAME + "/" + name)
+                matches = [m for m in tar.getmembers()
+                           if m.name.removeprefix("./") == MODEL_NAME + "/" + name]
+                require(len(matches) == 1, "missing or duplicate model archive member")
+                member = matches[0]
                 require(member.isfile() and member.size > 0, "invalid model archive member")
                 dest = work / name
                 with tar.extractfile(member) as src, dest.open("wb") as dst:

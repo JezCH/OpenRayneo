@@ -573,6 +573,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var finalCount = 0L
     private var htpCount = 0L
     private var qnnTrial: QnnFinalTrial? = null
+    private var qnnWarmRequested = false
     @Volatile private var finalTiming: String? = null
     override fun timing() = workMeter.snapshot().copy(backgroundWorkNanos = backgroundWork.get(),
         previewModel = previewStatus, precisionFinal = finalTiming)
@@ -1095,6 +1096,19 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         // repeated evidence for a stable prefix. Preserve the fresh-decode gate.
         if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, false, freshDecode)) return
         deliverCaptionInterim(result, segmentOrdinal)
+        // Only after a genuine first partial has been handed to its existing
+        // callback. Binding/preparing the optional HTP service must not block
+        // the PCM worker or the CPU precision recognizer's initial acquisition.
+        if (taggedCaptions && BuildConfig.ASR_QNN_FINAL_TRIAL && !qnnWarmRequested &&
+            QnnFinalTrial.supportedDevice() && result.first.isNotBlank()) {
+            qnnWarmRequested = true
+            LocalModels.senseVoiceExecutor.execute {
+                if (!ended) {
+                    val trial = qnnTrial ?: QnnFinalTrial(context.applicationContext).also { qnnTrial = it }
+                    trial.warm()
+                }
+            }
+        }
     }
 
     // Reject stale callbacks before the main-thread mailbox can coalesce
