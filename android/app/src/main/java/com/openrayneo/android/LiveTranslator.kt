@@ -828,6 +828,8 @@ internal class LiveTranslator(
                                     resetAutoDraft()
                                     markDiagnosticPartial()
                                     heard()
+                                    // A recognized next utterance is not necessarily visible.
+                                    autoDraftShownFor = utterance
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
                                 } else {
                                     if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang, utterance)
@@ -980,7 +982,7 @@ internal class LiveTranslator(
         autoDraftText = current
         if (current == autoDraftSubmitted || !CaptionText.readyMediaDraft(current, language)) return
         val revision = autoDraftRevision
-        if (mediaTranslation.submitDraft(id, route, language, current) { result ->
+        if (mediaTranslation.submitDraft(id, route, language, current, if (automatic) utterance else null) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
                 val ownsUtterance = if (automatic) autoCurrentOrdinal == utterance && latestFinal < utterance
                     else latestFinal + 1L == utterance
@@ -1021,13 +1023,16 @@ internal class LiveTranslator(
             val sequence = autoOrdinal ?: return
             if (sequence <= latestFinal) return
             latestFinal = sequence
-            // The previous utterance still completed ASR, but legacy HUD type 5
-            // has no historical target. Never replace newer text or retire its draft.
-            if (sequence < autoCurrentOrdinal) return
-            autoCurrentOrdinal = sequence
-            resetAutoDraft()
             val language = detectedLanguage.orEmpty()
-            if (language == "ko" || (language.isBlank() && isKorean(text))) {
+            val korean = language == "ko" || (language.isBlank() && isKorean(text))
+            // Correct the still-visible prior Korean caption without disturbing
+            // a newer untranslated hypothesis. Never target a historical slot.
+            if (sequence < maxOf(mediaRenderedSequence, autoDraftShownFor)) return
+            if (sequence >= autoCurrentOrdinal) {
+                autoCurrentOrdinal = sequence
+                resetAutoDraft()
+            }
+            if (korean) {
                 mediaRenderedSequence = sequence
                 emit("한국어 자막", clip(text, TARGET_LIMIT), true)
                 changed()
@@ -1035,7 +1040,7 @@ internal class LiveTranslator(
             }
             fun showOriginalFallback(label: String) {
                 // Never overwrite a newer displayed partial/final with a late translation error.
-                if (sequence <= mediaRenderedSequence || sequence != autoCurrentOrdinal) return
+                if (sequence <= mediaRenderedSequence || sequence < autoDraftShownFor) return
                 mediaRenderedSequence = sequence
                 emit(label, clip(text, TARGET_LIMIT), true)
             }
@@ -1046,11 +1051,11 @@ internal class LiveTranslator(
                 return
             }
             val pauseEpoch = nativePauseEpoch
-            val accepted = mediaTranslation.submitAuto(autoId, language, text, mediaSessionId != null) { result ->
+            val accepted = mediaTranslation.submitAuto(autoId, language, text, mediaSessionId != null, sequence) { result ->
                 // The same autoKoreanSession survives peer pause/resume.
                 // Session ID alone cannot authorize an old in-flight final.
                 if (token != generation || !active || nativeAudioPaused || pauseEpoch != nativePauseEpoch ||
-                    autoKoreanSession != autoId || sequence <= mediaRenderedSequence || sequence != autoCurrentOrdinal) return@submitAuto
+                    autoKoreanSession != autoId || sequence <= mediaRenderedSequence || sequence < autoDraftShownFor) return@submitAuto
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence

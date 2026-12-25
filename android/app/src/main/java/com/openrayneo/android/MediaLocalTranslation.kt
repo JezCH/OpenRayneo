@@ -42,6 +42,7 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private data class Job(val id: String, val steps: List<String>, val text: String, val callback: (Result<String>) -> Unit,
                            val draft: Boolean = false, val mediaBurst: Boolean = false,
                            val retainAccepted: Boolean = false,
+                           val utterance: Long? = null,
                            val queuedAt: Long = SystemClock.elapsedRealtime())
     var state = LocalMediaTranslationState(); private set
 
@@ -140,22 +141,33 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     fun submitAuto(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
         submitAuto(id, detected, text, false, callback)
 
-    fun submitAuto(id: String, detected: String, text: String, mediaBurst: Boolean, callback: (Result<String>) -> Unit): Boolean {
+    fun submitAuto(id: String, detected: String, text: String, mediaBurst: Boolean, callback: (Result<String>) -> Unit): Boolean =
+        submitAuto(id, detected, text, mediaBurst, null, callback)
+
+    fun submitAuto(id: String, detected: String, text: String, mediaBurst: Boolean,
+                   utterance: Long?, callback: (Result<String>) -> Unit): Boolean {
         if (detected !in setOf("en", "ja", "zh")) return false
-        return enqueue(id, MediaTranslationRoute.AUTO, MediaTranslationRoute.steps(detected), text, callback, mediaBurst)
+        return enqueue(id, MediaTranslationRoute.AUTO, MediaTranslationRoute.steps(detected), text, callback,
+            mediaBurst, utterance = utterance)
     }
     /** Keep at most one waiting draft, after already accepted finals. New hypotheses
      * replace it; an executing native call cannot be preempted safely. */
     fun submitAutoDraft(id: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
         submitDraft(id, MediaTranslationRoute.AUTO, detected, text, callback)
 
-    fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean {
+    fun submitDraft(id: String, route: String, detected: String, text: String, callback: (Result<String>) -> Unit): Boolean =
+        submitDraft(id, route, detected, text, null, callback)
+
+    fun submitDraft(id: String, route: String, detected: String, text: String,
+                    utterance: Long?, callback: (Result<String>) -> Unit): Boolean {
         if (detected !in setOf("en", "ja", "zh") || (route != MediaTranslationRoute.AUTO && route != detected) ||
             closed || activeSession != id || !state.readyFor(route) || !validInput(text)) return false
         var schedule = false
         synchronized(lock) {
+            if (utterance != null && pending.any { it.draft && it.utterance?.let { n -> n > utterance } == true })
+                return false
             pending.removeAll { it.draft }
-            pending.addLast(Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true))
+            pending.addLast(Job(id, MediaTranslationRoute.steps(detected), text, callback, draft = true, utterance = utterance))
             if (!draining) { draining = true; schedule = true }
         }
         if (schedule) worker.execute(::drain)
@@ -163,23 +175,34 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     }
 
     private fun enqueue(id: String, language: String, steps: List<String>, text: String, callback: (Result<String>) -> Unit,
-                        mediaBurst: Boolean = false, retainAccepted: Boolean = false): Boolean {
+                        mediaBurst: Boolean = false, retainAccepted: Boolean = false, utterance: Long? = null): Boolean {
         if (closed || activeSession != id || !state.readyFor(language) || !validInput(text)) return false
-        val job = Job(id, steps, text, callback, mediaBurst = mediaBurst, retainAccepted = retainAccepted)
+        val job = Job(id, steps, text, callback, mediaBurst = mediaBurst, retainAccepted = retainAccepted, utterance = utterance)
         var skipped = 0
         var schedule = false
         synchronized(lock) {
-            // A not-yet-started draft is disposable. No artificial waiting or batching delay.
-            pending.removeAll { it.draft }
             val limit = if (retainAccepted) 4 else if (mediaBurst) 2 else 1
-            if (retainAccepted && pending.size >= limit) return false
-            var remaining = pending.size
-            while (pending.size >= limit && remaining-- > 0) {
-                val head = pending.removeFirst()
-                if (head.retainAccepted) pending.addLast(head)
-                else if (!head.draft) skipped++
+            if (utterance == null) {
+                // Untagged callers retain the established queue policy.
+                pending.removeAll { it.draft }
+                if (retainAccepted && pending.size >= limit) return false
+                var remaining = pending.size
+                while (pending.size >= limit && remaining-- > 0) {
+                    val head = pending.removeFirst()
+                    if (head.retainAccepted) pending.addLast(head)
+                    else if (!head.draft) skipped++
+                }
+                if (!retainAccepted && pending.size >= limit) return false
+            } else {
+                // A prior utterance's final must not evict the next draft.
+                // There are still at most limit finals and one replaceable draft.
+                pending.removeAll { it.draft && (it.utterance == null || it.utterance <= utterance) }
+                while (pending.count { !it.draft } >= limit) {
+                    val evict = pending.firstOrNull { !it.draft && !it.retainAccepted } ?: return false
+                    pending.remove(evict)
+                    skipped++
+                }
             }
-            if (!retainAccepted && pending.size >= limit) return false
             pending.addLast(job)
             if (!draining) { draining = true; schedule = true }
         }
@@ -224,7 +247,11 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
                     // calls, however, abandon an obsolete speculative draft if a different
                     // final is already waiting. An exact matching final can reuse the draft.
                     if (job.draft && synchronized(lock) {
-                            pending.any { !it.draft && it.id == job.id && (it.text != job.text || it.steps != job.steps) }
+                            pending.any {
+                                !it.draft && it.id == job.id &&
+                                    (job.utterance == null || it.utterance == null || it.utterance >= job.utterance) &&
+                                    (it.text != job.text || it.steps != job.steps)
+                            }
                         }) throw java.util.concurrent.CancellationException()
                     if (!validInput(value)) throw InvalidTranslationInput()
                     value = owner.translate(step, value)
