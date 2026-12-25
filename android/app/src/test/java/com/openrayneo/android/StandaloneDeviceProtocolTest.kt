@@ -611,9 +611,10 @@ class StandaloneDeviceProtocolTest {
         // display.receive) nor be observed as a request/reply body.
         val unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe")
         unsafeField.isAccessible = true
-        val unsafe = unsafeField.get(null) as sun.misc.Unsafe
+        val unsafe = unsafeField.get(null)
         // Handler is never touched on the type-9 path; avoid the Android stub constructor.
-        val handler = unsafe.allocateInstance(android.os.Handler::class.java) as android.os.Handler
+        val handler = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
+            .invoke(unsafe, android.os.Handler::class.java) as android.os.Handler
         val requests = GlassesRequests(handler, { _, _, _ -> fail("unexpected write") })
         val observed = mutableListOf<Pair<Int, Int>>()
         requests.observe = { protocol, type, _ -> observed.add(protocol to type) }
