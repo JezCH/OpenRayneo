@@ -386,8 +386,19 @@ internal class GlassesVoiceTransport(
             diagnostic("native exit: invalid terminal body")
             return
         }
-        if (message.type == 1) { invalidateUnclaimedPeerExit(); invalidateOwnedNormalExit() }
-        val body = message.json?.let(::JSONObject) ?: JSONObject()
+        val body = if (message.type == 1) {
+            // Only a parsed WakeBean can replace an observed peer page.
+            // Missing or malformed JSON is not a new wake and must not
+            // retire an already-authorized normal exit before it is sent.
+            val parsed = runCatching { JSONObject(message.json ?: "") }.getOrNull()
+            if (parsed == null) {
+                diagnostic("native wake: invalid control body")
+                return
+            }
+            invalidateUnclaimedPeerExit()
+            invalidateOwnedNormalExit()
+            parsed
+        } else message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
             1 -> {
