@@ -765,6 +765,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     /** Keeps the audio of the utterance in progress (with a short lead-in) and decodes it periodically. */
     private fun track(detector: Vad, chunk: FloatArray) {
         if (detector.isSpeechDetected()) {
+            var leadDecoded = false
             if (liveSize == 0) {
                 liveOriginShifted = false
                 recent.forEach(::keep); liveDecodedAt = 0
@@ -781,7 +782,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     try {
                         streamingPass = model.createStream()
                         checkNotNull(streamingPass).setOption("language", "auto")
-                        recent.forEach { feedStreamingPass(it) }
+                        recent.forEach { if (feedStreamingPass(it)) leadDecoded = true }
                     } catch (error: Exception) {
                         if (!taggedCaptions) throw error
                         disableKoreanPreview()
@@ -798,7 +799,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             val seeded = if (seed) startKoreanPreview("ko", 0, carried = true) else false
             // If combined inference cannot keep pace, retain the baseline final path for this utterance.
             if (streamingPass != null && queued.get() >= STREAMING_BACKLOG_LIMIT) suppressStreamingPass()
-            val streamingDecoded = if (seeded) streamingText.isNotBlank() else feedStreamingPass(chunk)
+            val streamingDecoded = if (seeded) streamingText.isNotBlank()
+                else feedStreamingPass(chunk) || leadDecoded
             if (pendingFinal != null && !taggedCaptions) { remember(chunk); return }
             // Publish the freshly recognized text before potentially expensive language recheck.
             // It is provisional; a recheck or final may correct it immediately afterwards.
@@ -868,7 +870,13 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 publishInterim(streamingText to "", freshDecode = true)
             } else if (confirmedLanguage == "ko" && precisePrefix.isNotBlank() &&
                 !liveOriginShifted && liveSize - languageCheckedAt in 0..KoreanPreviewLanguage.RECHECK) {
-                publishInterim(KoreanPartialRewrite.merge(streamingText, precisePrefix) to "ko", freshDecode = true)
+                val merged = KoreanPartialRewrite.merge(streamingText, precisePrefix)
+                // An ambiguous merge returns the untouched streaming hypothesis.
+                // Keep real precision evidence rather than assigning its Korean
+                // tag to unrelated (potentially switched-language) text.
+                val supported = if (merged != streamingText || streamingText.startsWith(precisePrefix)) merged
+                    else precisePrefix
+                publishInterim(supported to "ko", freshDecode = true)
             }
             // Foreign translation is based on actual tagged precision results,
             // not on relabelling the multilingual decoder's accumulated text.
@@ -892,6 +900,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         // advance liveDecodedAt. The next PCM window can retry on the same audio.
         if (!lease.isDone) return
         val multilingual = leadingMultilingual
+        if (multilingual && waitingFinals.isNotEmpty()) return
         val epoch = previewEpoch
         val checkedAt = liveSize
         val evidenceAt = audioPosition

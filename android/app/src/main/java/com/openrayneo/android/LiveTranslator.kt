@@ -449,6 +449,8 @@ internal class LiveTranslator(
         val engine = koreanModel.engine?.takeIf { language == "ko" } ?: when {
             requiresTags -> SpeechEnginePolicy.SENSEVOICE_LEGACY
             language == "ko" && LocalModels.zipformer.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM
+            language == "ko" && LocalModels.zipformer72.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM_72
+            language == "ko" && LocalModels.zipformer174.installed(context) -> SpeechEnginePolicy.KOREAN_STREAM_174
             // Fixed English has no need for SenseVoice language detection. Keep the automatic
             // route on the installed language-tagged engine (including optional two-pass).
             language == "en" && LocalModels.nemotron.installed(context) -> SpeechEnginePolicy.NEMOTRON
