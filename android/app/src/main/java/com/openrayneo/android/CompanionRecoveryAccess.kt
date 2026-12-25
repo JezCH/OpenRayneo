@@ -153,6 +153,9 @@ internal object CompanionRecoveryAccess {
     // permission/adapter/target gap. Stopping may itself fail without
     // permission; stopScan still clears the local registration cache.
     fun invalidateUnavailableScan(c: Context) {
+        // A Classic ACL observation made before an unavailable interval is no
+        // longer proof that the peer is still reachable after permission returns.
+        clearAclPresence()
         if (scanArmed || scanTarget != null) stopScan(c)
     }
 
@@ -313,19 +316,30 @@ internal object CompanionRecoveryAccess {
             advertisementEpoch == epoch && recentRecoveryAdvertisement(SystemClock.elapsedRealtime(), lastAdvertisementAt)
         }
     }
+    private fun clearAclPresence() {
+        if (aclPresent) aclEpoch++
+        aclPresent = false
+        pending.remove("acl")
+    }
+
     fun onAcl(c: Context, intent: Intent) {
-        val w = watch(c) ?: return
-        val t = target(c) ?: return
         val d = intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java) ?: return
-        if (!d.address.equals(t.classic, true)) return
         val transport = intent.getIntExtra("android.bluetooth.device.extra.TRANSPORT", BluetoothDevice.TRANSPORT_AUTO)
         if (transport == BluetoothDevice.TRANSPORT_LE) return
         if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
             intent.action == BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED) {
-            aclPresent = false; aclEpoch++; pending.remove("acl")
+            // Negative evidence does not require a currently bonded, permitted
+            // target. Retire only the remembered Classic peer, even if target()
+            // is temporarily unavailable; no new connection is admitted here.
+            if (!d.address.equals(remembered(c)?.classic, true)) return
+            clearAclPresence()
             log("acl-disconnected classicAddressMatch=true transport=$transport")
             return
         }
+        if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
+        val w = watch(c) ?: return
+        val t = target(c) ?: return
+        if (!d.address.equals(t.classic, true)) return
         if (!aclPresent) aclEpoch++
         aclPresent = true
         val epoch = aclEpoch
