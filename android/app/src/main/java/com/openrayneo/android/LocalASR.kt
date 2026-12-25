@@ -585,6 +585,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     // one is being corrected. Keep finals ordered on the existing model owner.
     // Other caption/recording consumers retain their legacy ordered contract.
     private var segmentOrdinal = 1L
+    private var lastTaggedInterimOrdinal = 0L
     private val taggedCaptions get() = detectedInterim != null && detectedSentence != null
     private data class FinalSegment(val epoch: Long, val ordinal: Long, val start: Long,
                                     val samples: FloatArray, val evidenceAt: Long)
@@ -848,9 +849,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     val final = pendingFinal
                     val recognized = result.getOrNull()
                     if (final != null && final.segment.epoch == epoch && !final.task.isDone && recognized?.second == "ko") {
-                        val callback = detectedInterim
-                        if (callback != null) callback(recognized.first, recognized.second, final.segment.ordinal)
-                        else interim?.invoke(recognized.first)
+                        deliverCaptionInterim(recognized, final.segment.ordinal)
                     }
                 }
                 if (!ended && previewEpoch == epoch) attempt {
@@ -981,8 +980,18 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         // Provisional MT now consumes the first actual lexical hypothesis, not
         // repeated evidence for a stable prefix. Preserve the fresh-decode gate.
         if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, false, freshDecode)) return
+        deliverCaptionInterim(result, segmentOrdinal)
+    }
+
+    // Reject stale callbacks before the main-thread mailbox can coalesce
+    // them over a more recent utterance. The UI checks ownership again.
+    private fun deliverCaptionInterim(result: Pair<String, String>, ordinal: Long) {
         val callback = detectedInterim
-        if (callback != null) callback(result.first, result.second, segmentOrdinal) else interim?.invoke(result.first)
+        if (callback != null) {
+            if (ordinal < lastTaggedInterimOrdinal) return
+            lastTaggedInterimOrdinal = ordinal
+            callback(result.first, result.second, ordinal)
+        } else interim?.invoke(result.first)
     }
 
     private fun feedStreamingPass(chunk: FloatArray): Boolean = try {
@@ -1114,7 +1123,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         rememberLanguage(result?.second, evidenceAt)
         // A previous final may disprove the tentative language of a stream already
         // warming up for the next segment. Never publish that stream afterwards.
-        if (carriedLanguage && result?.second != "ko") {
+        if (carriedLanguage && result?.second != "ko" &&
+            (!taggedCaptions || !previewLanguage.canCarry(audioPosition))) {
             suppressStreamingPass()
             liveDecodedAt = (liveSize - adaptiveStep).coerceAtLeast(0)
         }
