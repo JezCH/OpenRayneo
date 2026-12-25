@@ -14,6 +14,30 @@ internal class AssistantQuestionCancelled : IllegalStateException("EDITH 질문�
 /** Opaque transient request identity for UI status and targeted cancellation, never exported as conversation data. */
 internal data class AssistantQuestionState(val id: String, val fromVoice: Boolean)
 
+/** Bind inherited private dialogue to the exact originating ticket and wire
+ * history. This is not the separately approved manual-reference path. */
+internal fun bindInheritedMemoryHistory(ticket: ChatContinuity.Ticket?, text: String,
+                                        kind: String, lifetime: Long, input: JSONObject?): (() -> Boolean)? {
+    if (ticket == null) return null
+    val payload = requireNotNull(input)
+    require(ticket.memoryEnabled && ticket.hasMemory && !ticket.consumed && ticket.question == text &&
+        kind == "hint" && lifetime > 0 && payload.optString("purpose") == "explicit_question" &&
+        !payload.has("references") && !payload.optBoolean("backfill") &&
+        payload.optString("source") == (if (ticket.wearable) "NATIVE" else "") &&
+        payload.optString("question") == text)
+    val exactHistory = OrdinaryContextPolicy.hash(ToolTaskReceipts.canonical(ChatContinuityStore.json(ticket.turns)))
+    val current = {
+        ticket.current() && runCatching {
+            payload.optJSONArray("history")?.let { OrdinaryContextPolicy.hash(ToolTaskReceipts.canonical(it)) } == exactHistory &&
+                payload.optString("question") == text && payload.optString("purpose") == "explicit_question" &&
+                !payload.has("references") && !payload.optBoolean("backfill") &&
+                payload.optString("source") == (if (ticket.wearable) "NATIVE" else "")
+        }.getOrDefault(false) && ticket.current()
+    }
+    check(current()) { "공유 기억의 동의 또는 원본 대화가 변경되었습니다" }
+    return current
+}
+
 /** Encrypted Agent outbox. Offline queued work survives phone/service restarts. */
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
     private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
@@ -33,12 +57,16 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var modelRoute: AgentProbePolicy.ModelRoute? = null,
         var automaticContext: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? = null,
         var memoryAllowed: (() -> Boolean)? = null,
+        var inheritedMemoryAllowed: (() -> Boolean)? = null,
         val queuedSinceElapsed: Long = SystemClock.elapsedRealtime(), val direct: Boolean = false,
         /** Whether an answer may be kept at all: memory-attached and no-history questions never are. */
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
         val diagnosticTextAllowed: Boolean = true) {
-        fun memoryResponseCurrent(): Boolean = memoryAllowed?.let { runCatching(it).getOrDefault(false) } ?: true
+        fun memoryResponseCurrent(): Boolean =
+            inheritedMemoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
+                memoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
+                inheritedMemoryAllowed?.let { runCatching(it).getOrDefault(false) } != false
         val evidence = RelayDiagnosticExport.Evidence(restoredRow)
         fun diagnosticMetadata() = evidence.render(RelayDiagnosticExport.source(kind, input != null,
             input?.optString("source").orEmpty(), input?.optString("purpose").orEmpty(), wakeEntry))
@@ -179,6 +207,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                diagnosticWakeEntry: RelayDiagnosticExport.WakeEntry? = null,
                diagnosticTextAllowed: Boolean = true,
                replyCoachRecipient: AiModelSelection.Profile? = null,
+               inheritedHistory: ChatContinuity.Ticket? = null,
                complete: (Result<String>) -> Unit): String {
         require(input?.optBoolean("backfill") != true) { "과거 보충 전사는 새 AI 업무 요청으로 실행하지 않습니다" }
         // This exclusion is a live-only policy; never admit an excluded row to durable storage.
@@ -189,6 +218,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             input?.optJSONArray("history") != null, input?.has("references") == true, input?.optBoolean("backfill") == true, hintLifetimeMs))
         require(memoryAllowed == null || (kind == "hint" && hintLifetimeMs > 0L && input?.has("references") == true && toolPermission == null))
         check(memoryAllowed == null || memoryAllowed()) { "기억 전송 동의 또는 원본 상태가 변경되었습니다" }
+        val inheritedMemoryAllowed = bindInheritedMemoryHistory(inheritedHistory, text, kind, hintLifetimeMs, input)
         val maxLifetime = if (ordinaryChat) MobileAgent.CHAT_TIMEOUT_MS else ProactiveHintPolicy.MAX_AGE_MS
         require(hintLifetimeMs in 0L..maxLifetime && (hintLifetimeMs == 0L || kind == "hint"))
         require(preview == null || (hintLifetimeMs > 0L && input?.optBoolean("streamHint") == true))
@@ -215,7 +245,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         } else null
         val profile = selectedProfile?.let { primary ->
             AiModelSelection.forReplyCoach(primary, input, kind == "hint" && hintLifetimeMs > 0,
-                tools = toolPermission != null, memory = automaticContext != null || memoryAllowed != null)
+                tools = toolPermission != null, memory = automaticContext != null || memoryAllowed != null || inheritedMemoryAllowed != null)
         }
         val coachOverride = profile != selectedProfile
         if (coachOverride) check(AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) {
@@ -244,13 +274,13 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         // The explicit AI task export reads the same row the turn ends in. A direct turn keeps its
         // answer only when the caller kept nothing sensitive out of it: memory-attached, no-history
         // and passive turns stay unkept, so the export says so instead of looking unanswered.
-        val answerRetained = !useDirect || (automaticContext == null && input?.has("references") != true &&
-            input?.optString("purpose") == "explicit_question")
+        val answerRetained = inheritedMemoryAllowed == null && (!useDirect || (automaticContext == null && input?.has("references") != true &&
+            input?.optString("purpose") == "explicit_question"))
         val request = Request(id, text, context, complete, kind, input,
             hintDeadline = if (hintLifetimeMs > 0L) SystemClock.elapsedRealtime() + hintLifetimeMs else 0L, preview = preview,
-            automaticContext = automaticContext, memoryAllowed = memoryAllowed, direct = useDirect,
+            automaticContext = automaticContext, memoryAllowed = memoryAllowed, inheritedMemoryAllowed = inheritedMemoryAllowed, direct = useDirect,
             state = if (useDirect) "running" else "queued", answerRetained = answerRetained && diagnosticTextAllowed,
-            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed)
+            wakeEntry = diagnosticWakeEntry, diagnosticTextAllowed = diagnosticTextAllowed && inheritedMemoryAllowed == null)
         synchronized(lock) {
             check(current()) { "이전 AI 작업 세션이 종료되었습니다" }
             expireHints()
@@ -292,7 +322,9 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     SystemClock.elapsedRealtime() < request.hintDeadline } &&
                     runCatching { AiModelSelection.direct(selectedConfig()) == selectedProfile &&
                         (!coachOverride || AiModelSelection.coachRouteCompatible(checkNotNull(selectedProfile))) &&
-                        (memoryAllowed == null || memoryAllowed()) }.getOrDefault(false)
+                        (inheritedMemoryAllowed == null || inheritedMemoryAllowed()) &&
+                        (memoryAllowed == null || memoryAllowed()) &&
+                        (inheritedMemoryAllowed == null || inheritedMemoryAllowed()) }.getOrDefault(false)
             }
             val executor: SelectedToolExecutor? = toolPermission?.let { owner ->
                 { name, args, allowed, completion ->
@@ -366,7 +398,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                     val accepted = synchronized(lock) {
                         if (!current() || requests[id] !== request || request.state != "running") false
                         else if (!valid()) {
-                            cancelHint(request, if (memoryAllowed != null)
+                            cancelHint(request, if (memoryAllowed != null || inheritedMemoryAllowed != null)
                                 "기억 전송 동의 또는 원본 상태가 변경되었거나 요청이 만료되었습니다 · 이미 전송한 자료는 회수되지 않습니다"
                                 else "선제 힌트 만료 또는 대체")
                             false
@@ -393,6 +425,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                             }
                             request.automaticContext = null
                             request.memoryAllowed = null
+                            request.inheritedMemoryAllowed = null
                             persist(writeOutbox = false)
                             true
                         }
@@ -426,6 +459,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         val result = synchronized(lock) {
             val allowed = request.memoryResponseCurrent()
             request.memoryAllowed = null
+            request.inheritedMemoryAllowed = null
             if (!allowed) {
                 request.state = RelayOutboxPolicy.CANCELLED
                 request.answer = null
@@ -459,6 +493,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         request.state = "cancelled"
         request.automaticContext = null
         request.memoryAllowed = null
+        request.inheritedMemoryAllowed = null
         main.post { request.complete(Result.failure(IllegalStateException(reason))) }
     }
     // Do not replay a durable task that was never claimed in a reasonable time. A task that was
@@ -554,7 +589,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 cancelHint(request)
                 return JSONObject().put("request", JSONObject.NULL)
             }
-            if (request.memoryAllowed?.invoke() == false) {
+            if (!request.memoryResponseCurrent()) {
                 cancelHint(request, "기억 전송 대상 또는 원본이 변경되어 전달하지 않았습니다")
                 return JSONObject().put("request", JSONObject.NULL)
             }
@@ -602,12 +637,12 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             val provider = request.automaticContext
             request.automaticContext = null
             if (provider == null) {
-                if (request.memoryAllowed != null && (request.memoryAllowed?.invoke() == false || !authorized())) {
+                if ((request.memoryAllowed != null || request.inheritedMemoryAllowed != null) && (!request.memoryResponseCurrent() || !authorized())) {
                     cancelHint(request, "기억 전송 동의 또는 연결이 변경되어 전달하지 않았습니다")
                     return JSONObject().put("request", JSONObject.NULL)
                 }
                 // Keep the exact manual grant until the answer reaches the caller.
-                if (request.memoryAllowed != null) request.answerRetained = false
+                if (request.memoryAllowed != null || request.inheritedMemoryAllowed != null) request.answerRetained = false
                 return response(request, hintRemaining)
             }
             request to provider
@@ -634,7 +669,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             // leave the phone. If permission changed, continue the question alone.
             val automatic = prepared?.current()
             if (!current()) return@synchronized JSONObject().put("request", JSONObject.NULL)
-            if (!authorized() || !AiModelSelection.legacy(selectedConfig())) {
+            if (!authorized() || !AiModelSelection.legacy(selectedConfig()) || !request.memoryResponseCurrent()) {
                 cancelHint(request)
                 return@synchronized JSONObject().put("request", JSONObject.NULL)
             }
@@ -658,6 +693,10 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (automatic != null) {
             val input = JSONObject(checkNotNull(request.input).toString()).put("automaticContext", automatic)
             payload.put("input", input)
+        }
+        if (!request.memoryResponseCurrent()) {
+            cancelHint(request, MEMORY_RESPONSE_CHANGED)
+            return JSONObject().put("request", JSONObject.NULL)
         }
         return JSONObject().put("request", payload)
     }
@@ -742,6 +781,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             "failed" -> {
                 commitTerminalReport(request, RelayOutboxPolicy.FAILED, session = session)
                 request.memoryAllowed = null
+                request.inheritedMemoryAllowed = null
                 receipts().failed(request.id)
                 main.post { request.complete(Result.failure(IllegalStateException(body.optString("error", "DSH 작업이 완료되지 않았습니다. DSH Go를 열어 확인하세요")))) }
             }
@@ -849,6 +889,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
             else RelayOutboxPolicy.stoppedState(claimed)
         request.automaticContext = null
         request.memoryAllowed = null
+        request.inheritedMemoryAllowed = null
         main.post { request.complete(Result.failure(failure)) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {

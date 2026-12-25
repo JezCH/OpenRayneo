@@ -5663,6 +5663,7 @@ internal class BridgeService : Service() {
         !voiceTransport.nativeActive && !state.disconnecting && !migration.state.busy &&
         !teleprompter.state.smartFollow && followUpExtraction == null
     fun aiModelChanged() {
+        chatContinuity.retireMemoryContextForRecipientChange()
         clearNativeRouteCorrection()
         cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); clearReplyCoachContext()
         resetAgentProbe()
@@ -8682,13 +8683,14 @@ internal class BridgeService : Service() {
         val store = OrdinaryContextStore(this)
         val grant = runCatching { store.read() }.getOrNull() ?: return null
         if (!grant.allows(wearable)) return null
+        val recipientEpoch = chatContinuity.recipientGeneration()
         val target = runCatching { memoryConsentTarget() }.getOrNull() ?: return null
         val repository = conversations.repository
         return OrdinaryContextPolicy.Turn { materialized ->
             store.prepare(grant, question, wearable, repository, onMaterialized = materialized) {
-                !destroyed && !migration.state.busy && runCatching {
+                !destroyed && !migration.state.busy && chatContinuity.recipientGeneration() == recipientEpoch && runCatching {
                     val current = memoryConsentTarget()
-                    current == target && current.receiver === target.receiver
+                    current == target && current.receiver === target.receiver && chatContinuity.recipientGeneration() == recipientEpoch
                 }.getOrDefault(false)
             }
         }

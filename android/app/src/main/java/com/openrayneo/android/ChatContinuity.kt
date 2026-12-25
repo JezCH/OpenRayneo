@@ -69,6 +69,7 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     }
     private val owner = Any()
     @Volatile private var epoch = 0L
+    @Volatile private var recipientEpoch = 0L
     @Volatile var error = ""; private set
     private var readFailed = false
     var state: State = try { load() } catch (_: Exception) {
@@ -119,6 +120,16 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         if (state.wakeArchiveEnabled == enabled && error.isEmpty()) return
         replace(state.copy(wakeArchiveEnabled = enabled, wakeTurns = emptyList()), preserveSession = true)
     }
+    /** A committed model/recipient selection change retires sensitive session
+     * history even if the user returns to the original model before a read.
+     * Plain v1 history and the separately approved wake archive are unchanged. */
+    fun recipientGeneration(): Long = recipientEpoch
+    fun retireMemoryContextForRecipientChange() {
+        recipientEpoch++
+        sessionTurns = state.turns
+        epoch++
+    }
+
     fun wakeArchiveTicket(): WakeArchiveTicket? =
         if (error.isEmpty() && state.enabled && state.wakeArchiveEnabled) WakeArchiveTicket(owner, epoch) else null
 
