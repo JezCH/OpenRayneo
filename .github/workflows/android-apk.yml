@@ -248,7 +248,7 @@ jobs:
 
       - name: Check DSH plugin policies
         working-directory: integrations/dsh-go
-        run: node --test tests/ambient-model.test.mjs tests/hint-preview.test.mjs
+        run: node --test tests/ambient-model.test.mjs tests/hint-preview.test.mjs tests/harness-liveness.test.mjs
 
       - name: Save verified Mozilla native binaries from main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'JezCH/OpenRayneo' && steps.mozilla-native-cache.outputs.cache-hit != 'true'
