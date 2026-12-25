@@ -325,7 +325,11 @@ internal class ConversationController(private val context: Context, private val 
                     repository.save(interrupted.copy(audioSamples = count, audioChannels = channels,
                         channelPolicy = if (interrupted.channelPolicy == "pending_actual_channels") SpeakerChannelPolicy.policy(interrupted.source, channels) else interrupted.channelPolicy,
                         audioPending = false, processingPending = count > 0, endedAt = endedAt,
-                        audioIncomplete = interrupted.audioIncomplete || !audioPresent))
+                        audioIncomplete = interrupted.audioIncomplete || !audioPresent,
+                        // A recording that never stopped cannot be completed from audio
+                        // that no longer exists. Mark the cut-off transcript instead of
+                        // presenting it as finished to summaries and memory.
+                        transcriptIncomplete = interrupted.transcriptIncomplete || (!audioPresent && interrupted.endedAt == null)))
                 } catch (_: Exception) {
                     recoveryFailures++
                 }
