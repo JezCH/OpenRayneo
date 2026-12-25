@@ -604,6 +604,34 @@ class StandaloneDeviceProtocolTest {
         display.receive(empty, "SPP")
         display.receive(ack, "SPP")
         assertEquals(valid.size + invalid.size, external.size)
+
+        // R08 (#812): the common request receiver sees the same frames first.
+        // Audio metadata is not a device-request reply, so empty or invalid JSON
+        // must neither throw (which would end the shared receive path before
+        // display.receive) nor be observed as a request/reply body.
+        val unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe")
+        unsafeField.isAccessible = true
+        val unsafe = unsafeField.get(null)
+        // Handler is never touched on the type-9 path; avoid the Android stub constructor.
+        val handler = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
+            .invoke(unsafe, android.os.Handler::class.java) as android.os.Handler
+        val requests = GlassesRequests(handler, { _, _, _ -> fail("unexpected write") })
+        val observed = mutableListOf<Pair<Int, Int>>()
+        requests.observe = { protocol, type, _ -> observed.add(protocol to type) }
+        val externalViaCommon = mutableListOf<String>()
+        val commonDisplay = GlassesDisplay({ _, _, _ -> fail("unexpected write") },
+            { _, _ -> }, {}, {}, { _, _ -> }, { _, _ -> }, { externalViaCommon.add(it) })
+        (valid + invalid).forEach {
+            requests.receive(it, "SPP")
+            commonDisplay.receive(it, "SPP")
+        }
+        assertTrue(observed.isEmpty())
+        assertEquals(valid.size + invalid.size, externalViaCommon.size)
+        // The guard is only for type 9: another 0x14 message with a valid JSON body is still observed.
+        val control = ProtocolCodec.StreamDecoder().append(
+            ProtocolCodec.display(0x14, 1, 1, """{"did":"script-a"}""")).single()
+        requests.receive(control, "SPP")
+        assertEquals(listOf(0x14 to 1), observed)
     }
 
     @Test fun nativeIncomingPageCannotBypassItsOwnStartReplyWrite() {
