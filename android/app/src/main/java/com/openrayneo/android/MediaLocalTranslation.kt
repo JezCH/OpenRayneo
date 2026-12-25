@@ -7,6 +7,10 @@ import android.os.SystemClock
 import io.github.ngoroth.offlinetranslator.mozilla.MozillaNativeRuntime
 import java.util.concurrent.Executors
 
+/** A tagged caption final expired while only a newer speculative draft remained.
+ * No additional native inference is needed to report this deliberate fallback. */
+internal class MediaCaptionWaitExpired : IllegalStateException("caption translation wait expired")
+
 /** Main-thread session owner, one native worker. Media auto captions tolerate a short bounded burst;
  * other sessions retain the single latest waiting final. Speculative drafts share one replaceable waiting slot.
  * Model preparation reads the APK's bundled assets, never a network.
@@ -214,13 +218,21 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
     private fun drain() {
         while (true) {
             var expired = 0
+            val expiredWithoutNextFinal = mutableListOf<Job>()
             val job = synchronized(lock) {
                 val now = SystemClock.elapsedRealtime()
                 // Preserve brief bursts, but when newer work exists discard stale waiting finals.
                 // Do not discard the last available final merely because it waited.
                 while (pending.size > 1 && pending.peekFirst().mediaBurst &&
                     now - pending.peekFirst().queuedAt > MEDIA_WAIT_LIMIT_MS) {
-                    pending.removeFirst(); expired++
+                    val dropped = pending.removeFirst()
+                    expired++
+                    // A speculative draft is not evidence that a new caption has
+                    // reached the display. Report the skipped tagged final when
+                    // only draft work remains; the caller's ordinal/session fence
+                    // decides whether its original text is still useful.
+                    if (dropped.utterance != null && !dropped.draft && pending.none { !it.draft })
+                        expiredWithoutNextFinal.add(dropped)
                 }
                 val next = pending.pollFirst()
                 if (next == null) draining = false
@@ -230,7 +242,13 @@ internal class MediaLocalTranslation(context: Context, private val main: Handler
             if (expired > 0) {
                 val count = expired
                 main.post {
-                    if (!closed && activeSession == job.id) publish(state.copy(skipped = state.skipped + count, detail = "오래된 대기 문장 생략"))
+                    if (!closed && activeSession == job.id) {
+                        publish(state.copy(skipped = state.skipped + count, detail = "오래된 대기 문장 생략"))
+                        for (dropped in expiredWithoutNextFinal) {
+                            if (!closed && activeSession == dropped.id)
+                                dropped.callback(Result.failure(MediaCaptionWaitExpired()))
+                        }
+                    }
                 }
             }
             val started = SystemClock.elapsedRealtime()

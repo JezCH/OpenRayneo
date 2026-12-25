@@ -1062,8 +1062,13 @@ internal class LiveTranslator(
                     markMediaTranslation()
                     emit("한국어 자막", clip(translated, TARGET_LIMIT), true)
                 } else {
-                    status = "한국어 번역 실패 · 내장 모델 확인"
-                    showOriginalFallback("번역 실패 · 원문")
+                    if (result.exceptionOrNull() is MediaCaptionWaitExpired) {
+                        status = "한국어 번역 대기 초과 · 최신 자막 우선"
+                        showOriginalFallback("번역 대기 초과 · 원문")
+                    } else {
+                        status = "한국어 번역 실패 · 내장 모델 확인"
+                        showOriginalFallback("번역 실패 · 원문")
+                    }
                 }
                 changed()
             }
