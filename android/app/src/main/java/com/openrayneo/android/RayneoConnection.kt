@@ -902,22 +902,29 @@ internal class RayneoConnection(private val context: Context, private val listen
         }, 750L)
     }
 
-    private fun requireAutomaticContinuation(session: Int): Boolean {
+    private fun requireAutomaticContinuation(target: BluetoothDevice, session: Int): Boolean {
         if (session != generation) return false
-        if (!automaticConnection || runCatching(listener::automaticContinuationAllowed).getOrDefault(false)) return true
-        fail("자동 감지 권한 변경 · 데이터 연결 중단", "automatic-consent")
+        if (!automaticConnection) return true
+        if (!runCatching(listener::automaticContinuationAllowed).getOrDefault(false)) {
+            fail("자동 감지 권한 변경 · 데이터 연결 중단", "automatic-consent")
+            return false
+        }
+        // A bond-removal broadcast can arrive after the SPP completion callback.
+        // Re-read the actual system bond before allocating a socket or publishing FULL.
+        if (runCatching { target.bondState == BluetoothDevice.BOND_BONDED }.getOrDefault(false)) return true
+        fail("기존 페어링을 확인할 수 없어 자동 데이터 연결 중단", "automatic-bond")
         return false
     }
 
     private fun connectRfcomm(target: BluetoothDevice, session: Int) {
-        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(session)) return
+        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(target, session)) return
         state("BLE  인증됨, 연결 중: SPP…", busy = true)
         if (!canStartRfcomm(target, session)) return
         log("클래식 블루투스 페어링 상태=${target.bondState}; RFCOMM 서비스 UUID=$SPP")
         if (!canStartRfcomm(target, session)) return
         sppAttempt++
         evidence("link-spp", "event=connect-start bond=${target.bondState}")
-        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(session)) return
+        if (!canStartRfcomm(target, session) || !requireAutomaticContinuation(target, session)) return
         // Socket creation can fail before a socket exists. Route only IO failures
         // through the same bounded recovery as connect(), retaining authenticated BLE
         // for an existing registration. Permission and other exceptions keep the
@@ -942,14 +949,21 @@ internal class RayneoConnection(private val context: Context, private val listen
         sppConnectDeadline?.let(main::removeCallbacks)
         sppConnectDeadline = deadline
         main.postDelayed(deadline, 20_000)
+        val automaticAttempt = automaticConnection
         io.execute {
             // The connection may have been cancelled while this attempt was queued.
             if (session != generation || socket !== pending) return@execute
             try {
                 adapter.cancelDiscovery()
+                // Do not ask Android to connect a now-unbonded peer while the
+                // main-thread bond-removal notification is still queued.
+                if (automaticAttempt) check(target.bondState == BluetoothDevice.BOND_BONDED) {
+                    "기존 페어링을 확인할 수 없어 자동 데이터 연결 중단"
+                }
+                if (session != generation || socket !== pending) return@execute
                 pending.connect()
                 main.post {
-                    if (session != generation || socket !== pending || !requireAutomaticContinuation(session)) return@post
+                    if (session != generation || socket !== pending || !requireAutomaticContinuation(target, session)) return@post
                     sppConnectDeadline?.let(main::removeCallbacks); sppConnectDeadline = null
                     ready = true
                     pairingStarted = false
