@@ -506,6 +506,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                             if (row.transcriptOnly) Note(if (row.transcriptIncomplete) "전사만 보존 · 누락 구간 복구 불가" else "전사만 보존 · 원본 음성 없음")
                             else if (row.audioPending) Note("원본 음성 저장 또는 복구 확인 중")
                             else if (row.processingPending) Note("음성 저장됨 · 전사 대기")
+                            if (!row.transcriptOnly && row.transcriptIncomplete) Note("전사 누락 구간 있음")
                             if (row.audioIncomplete) Note("원본 음성 일부가 누락되었을 수 있음")
                             if (searchQuery.isNotBlank()) {
                                 Note("검색 일치 내용")
@@ -716,6 +717,7 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
             if (record.transcriptOnly) Note(if (record.transcriptIncomplete) "완료된 전사만 보존했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다." else "원본 음성을 저장하지 않은 기록입니다. WAV 내보내기와 보충 전사를 사용할 수 없습니다.")
             else if (record.audioPending) Note(if (record.endedAt != null) "원본 음성 복구 대기 중입니다. 저장된 분량이 확인될 때까지 내보내기와 보충 전사를 사용할 수 없습니다." else "원본 음성 저장 또는 복구 확인 중입니다.")
             else if (record.processingPending) Note("원본 오디오가 저장되었습니다. 전사와 화자 분석은 보충 대기 중이며 완료되면 함께 표시됩니다.")
+            if (!record.transcriptOnly && record.transcriptIncomplete) Note("전사 누락 구간 있음")
             if (record.audioIncomplete) Note("수신·디코딩 또는 저장 오류로 원본 음성 일부가 누락되었을 수 있습니다. 확보되지 않은 음성은 보충 전사로 복구할 수 없습니다.")
             ToolButton(onClick = { model.service().conversations.summarize(record.id) }, enabled = !state.summarizing && record.segments.isNotEmpty()) {
                 Text(if (state.summarizing) (state.summaryProgress?.label ?: "정리 중…") else "요약 및 기억 정리")
