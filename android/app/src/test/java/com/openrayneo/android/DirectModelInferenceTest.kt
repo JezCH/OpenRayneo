@@ -1150,4 +1150,76 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    @Test fun explicitSeparateRequestUsesNormalToolExecutorWithoutMemory() {
+        assertEquals("안경 배터리 확인해줘", ChatContinuity.withoutMemoryQuestion("기억 없이 안경 배터리 확인해줘"))
+        assertEquals("할 일 조회", ChatContinuity.withoutMemoryQuestion(" 기억없이, 할 일 조회"))
+        assertNull(ChatContinuity.withoutMemoryQuestion("그때 기억 없이 설명했어"))
+        assertNull(ChatContinuity.withoutMemoryQuestion("기억 없이"))
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"device_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"배터리 73%"}"""))
+        val inference = DirectModelInference()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("clean-tool", profile, "기억 없이 안경 배터리 확인해줘", "", JSONObject()
+                .put("purpose", "explicit_question").put("history", org.json.JSONArray()), null, { true },
+                toolExecutor = { name, _, _, completion ->
+                    assertEquals("device_read", name)
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject().put("battery", 73)))
+                    val cancel: () -> Unit = {}; cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(result.get().isSuccess)
+            assertEquals(1, calls.get())
+            assertFalse(result.get().getOrThrow().containsMemory)
+            val rejected = CountDownLatch(1)
+            val failure = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("clean-tool-contaminated", profile, "기억 없이 안경 배터리 확인해줘", "",
+                JSONObject().put("purpose", "explicit_question").put("history", org.json.JSONArray()
+                    .put(JSONObject().put("answer", "private value"))), null, { true }) {
+                failure.set(it); rejected.countDown()
+            }
+            assertTrue(rejected.await(10, TimeUnit.SECONDS))
+            assertTrue(failure.get().isFailure)
+            assertEquals(2, server.requestCount)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun explicitSeparateRequestCannotCallPrivateMemoryTool() {
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"about_you_read","arguments":{}}"""))
+        val inference = DirectModelInference()
+        val calls = java.util.concurrent.atomic.AtomicInteger()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("clean-no-memory-tool", profile, "기억 없이 내 프로필 알려줘", "", JSONObject()
+                .put("purpose", "explicit_question").put("history", org.json.JSONArray()), null, { true },
+                toolExecutor = { _, _, _, completion ->
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject()))
+                    val cancel: () -> Unit = {}; cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(result.get().isFailure)
+            assertEquals(0, calls.get())
+            assertEquals(1, server.requestCount)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

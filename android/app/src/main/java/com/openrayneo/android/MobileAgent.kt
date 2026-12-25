@@ -66,8 +66,10 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         check(memoryAllowed == null || memoryAllowed()) { "기억 전송 동의 또는 원본 상태가 변경되었습니다" }
         val directTools = allowTools && retainHistory && !AiModelSelection.legacy(settings.read())
         val ordinaryChat = (!allowTools || directTools) && retainHistory
-        val continuityTicket = if (ordinaryChat) continuity.ticket(text, includeMemory = true) else null
-        val auto = if (ordinaryChat) ordinaryContext(text) else null
+        val withoutMemory = ChatContinuity.withoutMemoryQuestion(text) != null
+        require(!withoutMemory || references == null) { "기억 없이 요청할 때는 기억 자료를 첨부하지 마세요" }
+        val continuityTicket = if (ordinaryChat && !withoutMemory) continuity.ticket(text, includeMemory = true) else null
+        val auto = if (ordinaryChat && !withoutMemory) ordinaryContext(text) else null
         val recipientEpoch = continuity.recipientGeneration()
         var responseMemoryGuard = memoryAllowed?.let { guard ->
             { continuity.recipientGeneration() == recipientEpoch && guard() &&
@@ -97,7 +99,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
         val kind = if (allowTools && !directTools) "task" else "hint"
         val input = if (kind == "task") null else JSONObject().put("purpose", "explicit_question").put("question", text).apply {
             if (references != null) put("references", references)
-            if (ordinaryChat) put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: JSONArray((if (continuity.state.enabled || continuity.error.isNotEmpty()) emptyList() else chatHistory).map { (q, a) ->
+            if (ordinaryChat) put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: JSONArray((if (withoutMemory || continuity.state.enabled || continuity.error.isNotEmpty()) emptyList() else chatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
         }
@@ -143,7 +145,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
                         changed(); finalAnswer(text, ""); return@fold
                     }
                     var retained = false
-                    if (ChatContinuity.reusable(ordinaryChat, input?.optBoolean("directUsedTools") == true,
+                    if (ChatContinuity.reusable(ordinaryChat && !withoutMemory, input?.optBoolean("directUsedTools") == true,
                             privateReply && (memory.dependencies == null || !memory.included))) {
                         val saved = continuity.remember(continuityTicket, "phone", text, reply, memory.dependencies)
                         retained = saved != null

@@ -6270,10 +6270,12 @@ internal class BridgeService : Service() {
         // Do not persist automatic context or ordinary chat history in a task.
         // Only the original current utterance can become an execution request.
         val taskInput = if (routeTools) JSONObject(input.toString()) else null
-        val continuityTicket = if (unmixed) chatContinuity.ticket(request.text, wearable = true, includeMemory = true) else null
-        val auto = if (unmixed) ordinaryContextProvider(request.text, true) else null
+        val withoutMemory = ChatContinuity.withoutMemoryQuestion(request.text) != null
+        val continuityTicket = if (unmixed && !withoutMemory)
+            chatContinuity.ticket(request.text, wearable = true, includeMemory = true) else null
+        val auto = if (unmixed && !withoutMemory) ordinaryContextProvider(request.text, true) else null
         input.put("purpose", "explicit_question").put("question", request.text).put("nativeChat", true)
-            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (!unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
+            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (withoutMemory || !unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
         val recipientEpoch = chatContinuity.recipientGeneration()
@@ -6288,7 +6290,7 @@ internal class BridgeService : Service() {
                 respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다")
                 return
             }
-            if (ChatContinuity.reusable(unmixed, usedTools,
+            if (ChatContinuity.reusable(unmixed && !withoutMemory, usedTools,
                     privateReply && (memory.dependencies == null || !memory.included))) {
                 chatContinuity.remember(continuityTicket, "glasses", request.text, reply, memory.dependencies)
                 if (!privateReply && !chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
@@ -6429,7 +6431,7 @@ internal class BridgeService : Service() {
                     NativeExplicitVoicePolicy.Decision.Agent -> {
                         // Private dialogue is not authority for a durable task.
                         if (memory.included) {
-                            respond("기억을 참조한 답변은 업무 실행 승인으로 사용하지 않습니다. 실행할 작업을 별도로 요청하세요.")
+                            respond(ChatContinuity.SEPARATE_TOOL_REQUEST)
                             return@submit
                         }
                         // Model chooses whether the explicit utterance needs tools.

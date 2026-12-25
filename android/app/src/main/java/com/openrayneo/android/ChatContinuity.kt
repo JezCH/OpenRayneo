@@ -6,6 +6,12 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
     companion object {
         const val MAX_TURNS = 30
         const val CONTEXT_TURNS = 4
+        const val SEPARATE_TOOL_REQUEST = "기억을 참조한 답변에서는 도구를 추가 실행하지 않습니다. 실행할 작업은 '기억 없이 작업 내용'으로 별도 요청하세요."
+        // Explicit, leading per-turn opt-out; neither a model proposal nor a
+        // remembered sentence can grant this permission.
+        fun withoutMemoryQuestion(text: String): String? =
+            Regex("^\\s*기억\\s*없이(?:\\s*[,，:：]\\s*|\\s+)(.+)$", RegexOption.DOT_MATCHES_ALL)
+                .matchEntire(text)?.groupValues?.get(1)?.trim()?.takeIf { it.isNotBlank() }
         // Display history and reusable AI context are distinct. A reply
         // materialized with automatic memory may quote that memory verbatim.
         fun reusable(ordinary: Boolean, usedTools: Boolean, automaticMemory: Boolean): Boolean =

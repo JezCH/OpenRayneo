@@ -311,6 +311,7 @@ internal fun AssistantScreen(model: AppModel, actions: UiActions, keyboardVisibl
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Note("켜면 이후 성공한 일반 AI 질문과 답변을 최대 30턴까지 휴대폰에 암호화 저장합니다. 앱 재시작 후에도 두 기기가 공유하며, 질문마다 최근 3턴과 관련 과거 1턴(없으면 직전 1턴)을 설정된 AI로 전송할 수 있습니다.")
                 Note("자동 기억을 참조한 답변과 그 후속 대화는 동의·원본·수신처가 유효한 동안에만 이번 앱 실행 중 이어갑니다. 디스크에 보존하거나 일반 알림으로 재표시하지 않습니다. 업무 실행·주변 녹음·별도 수동 기억 첨부 질문은 공유 맥락에서 제외합니다. 기존 저장 맥락에 민감한 내용이 있었다면 직접 초기화하세요.")
+                Note("기억을 참고한 대화는 업무 도구로 이어서 실행하지 않습니다. 별도 실행은 휴대폰 또는 안경에서 '기억 없이 작업 내용'으로 요청하세요. 해당 요청에는 이전 대화와 자동 기억을 보내지 않습니다.")
                 Note("안경 호출과 화자 구분은 본인 인증이 아닙니다. 민감한 질문은 공유하지 마세요. 새 대화 또는 공유 해제 시 이 저장 맥락을 초기화합니다. 기존 녹음 기록에는 영향이 없습니다.")
                 if (s.chatContinuity.enabled) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
