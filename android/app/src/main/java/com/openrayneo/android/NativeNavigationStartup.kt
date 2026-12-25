@@ -250,6 +250,11 @@ internal object NativeNavigationStartup {
         }
         var rejectionCode: Int? = null
             private set
+        /** First confirmed reason of a correlated peer END, latched when the
+         * session transitions to ENDED by receiving it. A local close frame
+         * alone leaves this null, so no unconfirmed reason is ever implied. */
+        var confirmedPeerEndReason: Int? = null
+            private set
 
         /** Caller must verify actual negotiated capabilities and source availability
          * for live navigation. The bounded start-only probe sends no guidance.
@@ -336,7 +341,9 @@ internal object NativeNavigationStartup {
                 return
             }
             if (message.type == 3) {
-                if (peerEndReason(message) != null) {
+                val reason = peerEndReason(message)
+                if (reason != null) {
+                    if (confirmedPeerEndReason == null) confirmedPeerEndReason = reason
                     phase = Phase.ENDED
                     scene = null
                     route = null

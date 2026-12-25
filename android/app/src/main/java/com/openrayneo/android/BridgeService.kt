@@ -1769,7 +1769,8 @@ internal class BridgeService : Service() {
                 closeNativeStartTest(probe, "시작 거부/확인 요구(${probe.session.rejectionCode}) · 자동 승인하지 않음")
             NativeNavigationStartup.Session.Phase.ENDED ->
                 finishNativeStartTest(probe, "안경 종료 요청 확인" +
-                    if (probe.live == null) " · 지도/길 안내 미시험" else "", false, peerEndConfirmed = true)
+                    if (probe.live == null) " · 지도/길 안내 미시험" else "", false,
+                    peerEndConfirmed = true, peerEndReason = probe.session.confirmedPeerEndReason)
             NativeNavigationStartup.Session.Phase.STARTING -> {
                 val after = probe.session.startupEvidence
                 if (before != after) {
@@ -2182,7 +2183,11 @@ internal class BridgeService : Service() {
             closeTicket.session.peerEndReason(message) != null) {
             val reason = checkNotNull(closeTicket.session.peerEndReason(message))
             settleVoiceNavigationEnd(closeTicket.session, reason)
-            closeTicket.rerouteEndReason = reason
+            // Pin the first confirmed correlated END reason: a duplicate END
+            // for the same SID that arrives before the deferred release must
+            // not overwrite it (release gates and the one-shot reroute budget
+            // are unchanged).
+            if (closeTicket.rerouteEndReason == null) closeTicket.rerouteEndReason = reason
             closeTicket.peerEnded = true
             diagnosticEvent("navigation-action", "late correlated native END after close timeout")
             nativeStartTestStatus = "이전 순정 내비 종료 회신 확인"
