@@ -63,6 +63,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         var answerRetained: Boolean = true, private val restoredRow: Boolean = false,
         private val wakeEntry: RelayDiagnosticExport.WakeEntry? = null,
         var diagnosticTextAllowed: Boolean = true) {
+        val privateMemory: Boolean get() = memoryAllowed != null || inheritedMemoryAllowed != null
         fun memoryResponseCurrent(): Boolean =
             inheritedMemoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
                 memoryAllowed?.let { runCatching(it).getOrDefault(false) } != false &&
@@ -595,7 +596,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         return JSONObject().put("request", JSONObject.NULL)
     }
 
-    fun next(authorized: () -> Boolean): JSONObject {
+    fun next(memoryFenceClient: Boolean = false, authorized: () -> Boolean): JSONObject {
         if (!current() || !AiModelSelection.legacy(selectedConfig())) return JSONObject().put("request", JSONObject.NULL)
         val deadline = System.currentTimeMillis() + 20_000
         val selected = synchronized(lock) {
@@ -674,7 +675,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 }
                 // Keep the exact manual grant until the answer reaches the caller.
                 if (request.memoryAllowed != null || request.inheritedMemoryAllowed != null) request.answerRetained = false
-                return response(request, hintRemaining)
+                return response(request, hintRemaining, memoryFenceClient = memoryFenceClient)
             }
             request to provider
         }
@@ -715,12 +716,22 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
                 request.memoryAllowed = checkNotNull(prepared)::isCurrent
                 request.answerRetained = false
             }
-            response(request, finalRemaining, automatic)
+            response(request, finalRemaining, automatic, memoryFenceClient)
         }
     }
-    private fun response(request: Request, hintRemaining: Long, automatic: JSONObject? = null): JSONObject {
+    private fun response(request: Request, hintRemaining: Long, automatic: JSONObject? = null,
+                         memoryFenceClient: Boolean): JSONObject {
+        // The authenticated local receiver must implement the pre-model-send
+        // check. A capability flag is not proof of its external account.
+        if (request.hintDeadline > 0L && (request.privateMemory || request.input?.has("references") == true)) {
+            if (!request.privateMemory || !memoryFenceClient) {
+                cancelHint(request, "기억 참조 자료를 전달하지 않았습니다 · DSH 플러그인의 기억 전송 검증 지원을 확인하거나 기억 없이 요청하세요")
+                return JSONObject().put("request", JSONObject.NULL)
+            }
+        }
         val seconds = if (request.hintDeadline > 0L) (hintRemaining + 999L) / 1000L else if (request.kind == "task") 600L else 90L
         val payload = request.json().put("createdFor", "openrayneo").put("expiresInSeconds", seconds)
+        if (request.privateMemory) payload.put("memoryFenceRequired", true)
         if (automatic != null) {
             val input = JSONObject(checkNotNull(request.input).toString()).put("automaticContext", automatic)
             payload.put("input", input)
@@ -738,6 +749,7 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         if (request.hintDeadline == 0L) return@synchronized true
         val allowed = runCatching {
             current() && authorized() && AiModelSelection.legacy(selectedConfig()) &&
+                (!request.privateMemory || payload.optJSONObject("request")?.optBoolean("memoryFenceRequired") == true) &&
                 !request.direct && request.state == "running" &&
                 ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), request.hintDeadline) > 0L &&
                 request.memoryResponseCurrent()
@@ -754,11 +766,26 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
     fun status(id: String): JSONObject = synchronized(lock) {
         expireHints()
         val request = requests[id]
+        // A private hint can already be in the local client's hands but not
+        // yet at its provider. Existing authenticated status readback is the
+        // last cooperative pre-send fence and also stops the existing monitor.
+        val privateRunning = request != null && !request.direct && request.hintDeadline > 0L &&
+            request.state == "running" && request.privateMemory
+        val memorySendAllowed = if (privateRunning) {
+            val pending = checkNotNull(request)
+            runCatching {
+                current() && AiModelSelection.legacy(selectedConfig()) &&
+                    ProactiveHintPolicy.remaining(SystemClock.elapsedRealtime(), pending.hintDeadline) > 0L &&
+                    pending.memoryResponseCurrent()
+            }.getOrDefault(false)
+        } else false
+        if (privateRunning && !memorySendAllowed) cancelHint(checkNotNull(request), MEMORY_RESPONSE_CHANGED)
         // B4: a row this process no longer holds is answered from its durable receipt. The task may
         // have finished after the outbox forgot it, so "cancelled" would claim the phone knows it
         // never ran; an id with no record at all is unknown, not cancelled either.
         val state = request?.state ?: receipts().outboxState(id) ?: RelayOutboxPolicy.UNKNOWN
         JSONObject().put("id", id).put("state", state).put("sessionId", request?.session.orEmpty())
+            .apply { if (memorySendAllowed) put("memorySendAllowed", true) }
     }
     fun update(id: String, body: JSONObject): JSONObject = synchronized(lock) {
         check(current()) { "이전 AI 작업 세션이 종료되었습니다" }

@@ -71,3 +71,18 @@ export function createScopeReservations() {
     }
   }
 }
+
+/** The phone has already disclosed the payload to the authenticated local
+ * plugin. Recheck immediately before forwarding it to the selected provider.
+ * This is cooperative liveness/consent, not provider-account authentication. */
+export async function requireMemoryHintSend(request, api, signal) {
+  const privateInput = request.input?.references != null || request.input?.automaticContext != null
+  if (request.memoryFenceRequired !== true && !privateInput) return
+  if (request.kind !== 'hint' || request.memoryFenceRequired !== true)
+    throw new Error('기억 전송 검증을 지원하는 OpenRayneo 앱을 확인하세요')
+  signal.throwIfAborted()
+  const state = await api(`/v1/harness/requests/${request.id}`, {signal, timeoutMs: 3_000})
+  signal.throwIfAborted()
+  if (state.id !== request.id || state.state !== 'running' || state.memorySendAllowed !== true || state.sessionId)
+    throw new Error('기억 참조 범위 또는 요청 상태가 변경되어 모델에 전달하지 않았습니다')
+}

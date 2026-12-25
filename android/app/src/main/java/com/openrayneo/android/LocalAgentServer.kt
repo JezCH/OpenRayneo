@@ -822,7 +822,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                     val relay = harness()
                     val stillAuthorized = { socket === owner && !owner.isClosed && authorized == "Bearer $token" }
                     authorizeHarnessHandoff = { payload -> relay.authorizeHandoff(payload, stillAuthorized) }
-                    relay.next(stillAuthorized)
+                    relay.next(memoryFenceClient = headers["x-openrayneo-memory-fence"] == "1", authorized = stillAuthorized)
                 } else mainResult {
                     check(socket === owner && !owner.isClosed && authorized == "Bearer $token") { "Agent 엔드포인트가 닫혔거나 토큰이 변경됨" }
                     tasks.values.toList().forEach(::expire)
