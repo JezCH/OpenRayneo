@@ -395,7 +395,11 @@ internal object LocalModels {
         executor.execute {
             resident = target
             senseVoiceExecutor.execute { senseVoice.settle(context.applicationContext, senseVoice === target) }
-            listOf(zipformer, nemotron, zipformer72, zipformer174).forEach { it.settle(context.applicationContext, it === target) }
+            val streaming = listOf(zipformer, nemotron, zipformer72, zipformer174)
+            // Release unused previous streaming models before loading the new
+            // resident model. Active users and the chosen resident are preserved.
+            streaming.filter { it !== target }.forEach { it.settle(context.applicationContext, false) }
+            streaming.firstOrNull { it === target }?.settle(context.applicationContext, true)
         }
     }
     /** Copy official model folders here (e.g. from a PC over USB): /sdcard/OpenRayneo/models/<archive folder>/ */
@@ -425,7 +429,8 @@ internal object LocalModels {
     val senseVoice = deviceModel("sensevoice",
         // Model first, so progress tracks the large file.
         listOf("model.int8.onnx" to 0.99f, "tokens.txt" to 0.01f), { dir ->
-            val threads = minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+            val threads = BuildConfig.ASR_SENSEVOICE_THREADS.takeIf { it > 0 }
+                ?: minOf(4, maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
             OfflineRecognizer(null, OfflineRecognizerConfig(
                 featConfig = FeatureConfig(sampleRate = 16000, featureDim = 80),
                 modelConfig = OfflineModelConfig(
@@ -475,7 +480,8 @@ internal object LocalModels {
                             joiner = File(dir, joiner).absolutePath),
                         tokens = File(dir, "tokens.txt").absolutePath, numThreads = 2, modelingUnit = "cjkchar"),
                     endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
-                    enableEndpoint = true, decodingMethod = "modified_beam_search", maxActivePaths = 8)).also { model ->
+                    enableEndpoint = true, decodingMethod = "modified_beam_search",
+                    maxActivePaths = BuildConfig.ASR_ZIPFORMER_BEAM_PATHS)).also { model ->
                     val tokens = File(dir, "tokens.txt")
                     // Invalid/missing vocabulary disables biasing, not ordinary recognition.
                     trialVocabularies[model] = runCatching {
@@ -516,7 +522,7 @@ internal object LocalModels {
                         encoder = File(dir, "encoder.int8.onnx").absolutePath,
                         decoder = File(dir, "decoder.int8.onnx").absolutePath,
                         joiner = File(dir, "joiner.int8.onnx").absolutePath),
-                    tokens = File(dir, "tokens.txt").absolutePath, numThreads = 4),
+                    tokens = File(dir, "tokens.txt").absolutePath, numThreads = BuildConfig.ASR_NEMOTRON_THREADS),
                 endpointConfig = EndpointConfig(rule2 = EndpointRule(true, 0.8f, 0.0f), rule3 = EndpointRule(false, 0.0f, 15.0f)),
                 enableEndpoint = true))
         }, { it.release() })
