@@ -183,12 +183,13 @@ internal class LiveTranslator(
     private val nativeTranslationFinals = linkedMapOf<NativeCaptionSegment, String>()
     private var autoKoreanSession: String? = null
     val automaticKoreanCaptions get() = active && autoKoreanSession != null
-    private var autoKoreanPartial = false
+    // Highest tagged utterance seen in this automatic caption session.
+    private var autoCurrentOrdinal = 0L
     private var autoDraftLanguage = ""
     private var autoDraftText = ""
     private var autoDraftSubmitted = ""
     private var autoDraftShownFor = 0L
-    /** 원문 확정 접두(LocalAgreement-2)와 번역 확정 접두(SimulStreaming)를 이어 붙이는 초안 상태. */
+    /** A revisable translation belongs to a single utterance and language revision. */
     private var autoDraftRevision = 0L
     private var autoDraftRendered = ""
     private var mediaTranslate = false
@@ -490,7 +491,7 @@ internal class LiveTranslator(
         nativeSegmentedTranslation = nativeSegmented
         conversationTranslationId = if (bundledBilingual) java.util.UUID.randomUUID().toString() else null
         autoKoreanSession = if (autoKorean) mediaId ?: java.util.UUID.randomUUID().toString() else null
-        autoKoreanPartial = false
+        autoCurrentOrdinal = 0L
         resetAutoDraft(); autoDraftShownFor = 0L
         mediaTranslate = translateMedia && !autoKorean
         mediaLanguage = mediaSourceLanguage
@@ -614,7 +615,7 @@ internal class LiveTranslator(
         offline.cancel()
         autoKoreanSession?.let(mediaTranslation::end)
         autoKoreanSession = null
-        autoKoreanPartial = false
+        autoCurrentOrdinal = 0L
         resetAutoDraft(); autoDraftShownFor = 0L
         if (oldMedia != null) mediaTranslation.end(oldMedia)
         conversationTranslationId?.let(mediaTranslation::end)
@@ -639,7 +640,7 @@ internal class LiveTranslator(
             if (paused) {
                 nativePauseEpoch++
                 roundEpoch++
-                latestFinal++
+                latestFinal = maxOf(latestFinal, autoCurrentOrdinal) + 1
                 asr?.cancel(); asr = null
                 retireNativeLanes()
                 inputGapRound = null; captionProgress = null
@@ -657,7 +658,7 @@ internal class LiveTranslator(
             // microphone page. Pause retires its pending work too, without
             // releasing the prepared model or the accepted peer SID.
             autoKoreanSession?.let(mediaTranslation::discardPending)
-            autoKoreanPartial = false
+            autoCurrentOrdinal = latestFinal
             autoDraftShownFor = 0L
             nativeDisplaySegment = null
             nativePendingFinal = null
@@ -809,21 +810,27 @@ internal class LiveTranslator(
                     { deliver { asrEnded(token, epoch, null) } },
                     { text -> deliver(partial = plainCaption) { if (epoch == roundEpoch) interim(token, text, lane = primaryLane) } })
                 if (next is LocalASR && autoKoreanSession != null) {
-                    next.detectedSentence = { text, lang ->
-                        deliver { if (epoch == roundEpoch) finished(token, text, lang) }; Unit
+                    val ordinalBase = maxOf(latestFinal, autoCurrentOrdinal)
+                    next.detectedSentence = { text, lang, ordinal ->
+                        deliver { if (epoch == roundEpoch) finished(token, text, lang, autoOrdinal = ordinalBase + ordinal) }; Unit
                     }
-                    next.detectedInterim = { text, lang ->
+                    next.detectedInterim = { text, lang, ordinal ->
+                        val utterance = ordinalBase + ordinal
                         deliver(partial = lang == "ko") {
-                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null) {
-                                if (text.isNotBlank()) markMediaPartial()
+                            if (epoch == roundEpoch && token == generation && active && autoKoreanSession != null &&
+                                text.isNotBlank() && utterance > latestFinal && utterance >= autoCurrentOrdinal) {
+                                if (utterance > autoCurrentOrdinal) {
+                                    autoCurrentOrdinal = utterance
+                                    resetAutoDraft()
+                                }
+                                markMediaPartial()
                                 if (lang == "ko") {
                                     resetAutoDraft()
                                     markDiagnosticPartial()
-                                    autoKoreanPartial = true
                                     heard()
                                     emit("한국어 자막", clip(text, TARGET_LIMIT), false)
                                 } else {
-                                    if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang)
+                                    if (lang in setOf("en", "ja", "zh")) offerAutoDraft(token, epoch, text, lang, utterance)
                                     else resetAutoDraft()
                                 }
                             }
@@ -854,11 +861,12 @@ internal class LiveTranslator(
                 // Do not let the next round reuse its utterance number, or an
                 // ambient commitment can reject new speech as a rewrite. Keep
                 // already completed finals eligible if no unfinished text was shown.
-                CaptionDraftBoundary.abandonedOrdinal(latestFinal, autoDraftShownFor, autoKoreanPartial)?.let { retired ->
+                val abandoned = if (autoKoreanSession != null) autoCurrentOrdinal.takeIf { it > latestFinal }
+                    else CaptionDraftBoundary.abandonedOrdinal(latestFinal, autoDraftShownFor, false)
+                abandoned?.let { retired ->
                     latestFinal = retired
                     mediaRenderedSequence = maxOf(mediaRenderedSequence, retired)
                     autoDraftShownFor = 0L
-                    autoKoreanPartial = false
                     // Do not replay an older translated pair over the abandoned draft.
                     mediaFinalSource = ""; mediaFinalTarget = ""
                     // Every queued job belongs to this old round and is now
@@ -961,7 +969,8 @@ internal class LiveTranslator(
 
     /** Translate the actual current hypothesis immediately. Agreement is not
      * a prerequisite for provisional output; final recognition stays authoritative. */
-    private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String) {
+    private fun offerAutoDraft(token: Int, epoch: Int, text: String, language: String,
+                               utterance: Long = latestFinal + 1L) {
         val automatic = autoKoreanSession != null
         val id = autoKoreanSession ?: mediaSessionId?.takeIf { mediaTranslate } ?: return
         val route = if (automatic) MediaTranslationRoute.AUTO else mediaLanguage
@@ -970,12 +979,13 @@ internal class LiveTranslator(
         autoDraftLanguage = language
         autoDraftText = current
         if (current == autoDraftSubmitted || !CaptionText.readyMediaDraft(current, language)) return
-        val utterance = latestFinal + 1
         val revision = autoDraftRevision
         if (mediaTranslation.submitDraft(id, route, language, current) { result ->
                 val sameSession = if (automatic) autoKoreanSession == id else mediaTranslate && mediaSessionId == id && mediaLanguage == route
+                val ownsUtterance = if (automatic) autoCurrentOrdinal == utterance && latestFinal < utterance
+                    else latestFinal + 1L == utterance
                 if (!active || token != generation || epoch != roundEpoch || !sameSession ||
-                    latestFinal + 1 != utterance || autoDraftRevision != revision || autoDraftLanguage != language ||
+                    !ownsUtterance || autoDraftRevision != revision || autoDraftLanguage != language ||
                     !CaptionText.draftStillSupported(autoDraftText, current, language)) return@submitDraft
                 val translated = result.getOrNull()?.trim()?.takeIf { it.isNotBlank() } ?: return@submitDraft
                 // A supported earlier hypothesis may be the first readable translation.
@@ -998,7 +1008,8 @@ internal class LiveTranslator(
         conversationFinalOwnsDisplay(active, generation, token, latestFinal, sequence, sourceFinal, sourceLine, text)
 
     private fun finished(token: Int, text: String, detectedLanguage: String? = null, lane: Int = 0,
-                         finalId: String = "", beginMS: Long = 0L, endMS: Long = 0L) {
+                         finalId: String = "", beginMS: Long = 0L, endMS: Long = 0L,
+                         autoOrdinal: Long? = null) {
         if (token != generation || !active || (lane != 0 && text.isBlank())) return
         if (mediaSessionId != null && text.isNotBlank()) { markMediaFinal(); mediaFinalCount++; changed() }
         if (keywordWakeOptions == null) heard()
@@ -1007,9 +1018,14 @@ internal class LiveTranslator(
         if (autoId != null) {
             if (text.isBlank()) return
             markDiagnosticFinal()
-            autoKoreanPartial = false
+            val sequence = autoOrdinal ?: return
+            if (sequence <= latestFinal) return
+            latestFinal = sequence
+            // The previous utterance still completed ASR, but legacy HUD type 5
+            // has no historical target. Never replace newer text or retire its draft.
+            if (sequence < autoCurrentOrdinal) return
+            autoCurrentOrdinal = sequence
             resetAutoDraft()
-            val sequence = ++latestFinal
             val language = detectedLanguage.orEmpty()
             if (language == "ko" || (language.isBlank() && isKorean(text))) {
                 mediaRenderedSequence = sequence
@@ -1019,8 +1035,7 @@ internal class LiveTranslator(
             }
             fun showOriginalFallback(label: String) {
                 // Never overwrite a newer displayed partial/final with a late translation error.
-                if (sequence <= mediaRenderedSequence ||
-                    autoKoreanPartial || autoDraftShownFor > sequence) return
+                if (sequence <= mediaRenderedSequence || sequence != autoCurrentOrdinal) return
                 mediaRenderedSequence = sequence
                 emit(label, clip(text, TARGET_LIMIT), true)
             }
@@ -1035,7 +1050,7 @@ internal class LiveTranslator(
                 // The same autoKoreanSession survives peer pause/resume.
                 // Session ID alone cannot authorize an old in-flight final.
                 if (token != generation || !active || nativeAudioPaused || pauseEpoch != nativePauseEpoch ||
-                    autoKoreanSession != autoId || sequence <= mediaRenderedSequence || autoKoreanPartial || autoDraftShownFor > sequence) return@submitAuto
+                    autoKoreanSession != autoId || sequence <= mediaRenderedSequence || sequence != autoCurrentOrdinal) return@submitAuto
                 val translated = result.getOrNull()?.takeIf { it.isNotBlank() }
                 if (translated != null) {
                     mediaRenderedSequence = sequence
