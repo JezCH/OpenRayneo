@@ -1073,4 +1073,81 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    @Test fun memoryBearingInputCannotDispatchModelToolArguments() {
+        for (inherited in listOf(true, false)) {
+            val server = MockWebServer()
+            server.enqueue(MockResponse().setBody("""{"model":"test-model","choices":[{"finish_reason":"stop","message":{"content":"{\"tool\":\"device_read\",\"arguments\":{}}"}}]}"""))
+            val inference = DirectModelInference()
+            server.start()
+            try {
+                val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                    "Local", server.url("/v1").toString(), "test-model", "")
+                val input = JSONObject().put("purpose", "explicit_question")
+                    .put("history", if (inherited) org.json.JSONArray().put(JSONObject()
+                        .put("question", "first").put("answer", "private prior")) else org.json.JSONArray())
+                val prepare: (() -> OrdinaryContextPolicy.Prepared<JSONObject>?)? =
+                    if (inherited) null else ({ OrdinaryContextPolicy.Prepared(JSONObject().put("private", "private prior")) { true } })
+                val calls = java.util.concurrent.atomic.AtomicInteger()
+                val done = CountDownLatch(1)
+                val result = AtomicReference<Result<DirectModelInference.Answer>>()
+                inference.submit("memory-tool-$inherited", profile, "안경 배터리 확인해줘", "", input, prepare, { true },
+                    toolExecutor = { _, _, _, completion ->
+                        calls.incrementAndGet()
+                        completion(Result.success(JSONObject()))
+                        val cancel: () -> Unit = {}
+                        cancel
+                    }, inheritedMemoryCurrent = if (inherited) ({ true }) else null) {
+                    result.set(it); done.countDown()
+                }
+                assertTrue(done.await(10, TimeUnit.SECONDS))
+                val answer = requireNotNull(result.get()).getOrThrow()
+                assertTrue(answer.containsMemory)
+                assertFalse(answer.usedTools)
+                assertTrue(answer.text.contains("도구를 추가 실행하지 않습니다"))
+                assertEquals(0, calls.get())
+                assertEquals(1, server.requestCount)
+                assertTrue(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8().contains("private prior"))
+            } finally {
+                inference.close()
+                server.shutdown()
+            }
+        }
+    }
+
+    @Test fun privateReadResultCannotBecomeAnotherToolInvocation() {
+        val server = MockWebServer()
+        fun response(content: String) = MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message", JSONObject().put("content", content)))).toString())
+        server.enqueue(response("""{"tool":"about_you_read","arguments":{}}"""))
+        server.enqueue(response("""{"tool":"device_read","arguments":{}}"""))
+        val inference = DirectModelInference(toolMemoryCurrent = { _, _ -> true })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-model", "")
+            val calls = mutableListOf<String>()
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("private-read-then-tool", profile, "내 프로필과 안경 배터리 확인해줘", "",
+                null, null, { true }, toolExecutor = { name, _, _, completion ->
+                    calls.add(name)
+                    completion(Result.success(JSONObject().put("profile", "private-profile")))
+                    val cancel: () -> Unit = {}
+                    cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val answer = requireNotNull(result.get()).getOrThrow()
+            assertTrue(answer.containsMemory)
+            assertTrue(answer.usedTools)
+            assertTrue(answer.text.contains("도구를 추가 실행하지 않습니다"))
+            assertEquals(listOf("about_you_read"), calls)
+            assertEquals(2, server.requestCount)
+            assertNotNull(server.takeRequest(2, TimeUnit.SECONDS))
+            assertTrue(requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8().contains("private-profile"))
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }
