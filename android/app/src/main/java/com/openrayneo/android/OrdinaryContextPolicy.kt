@@ -17,11 +17,44 @@ internal object OrdinaryContextPolicy {
         fun allows(wearable: Boolean) = enabled && (!wearable || glasses)
     }
 
+    /** Local metadata for the exact materialized selection. No reference text or
+     * model prompt is kept here. The validator is tied to the original recipient
+     * and consent epoch; a failed check cannot revive this dependency. */
+    data class RecordVersion(val recordId: String, val revision: Int, val segmentId: String,
+                             val textHash: String)
+    class Dependency(val grantRevision: String, profileHashes: Map<String, String>,
+                     records: Set<RecordVersion>, ruleRevisions: Map<String, String>,
+                     val glasses: Boolean, private val allowed: () -> Boolean) {
+        val profileHashes = profileHashes.toMap()
+        val records = records.toSet()
+        val ruleRevisions = ruleRevisions.toMap()
+        private val invalidated = java.util.concurrent.atomic.AtomicBoolean(false)
+        init {
+            require(grantRevision.isNotBlank())
+            require(this.profileHashes.isNotEmpty() || this.records.isNotEmpty() || this.ruleRevisions.isNotEmpty())
+        }
+        fun isCurrent(wearable: Boolean): Boolean {
+            // A phone-only grant is not revoked by a glasses access attempt.
+            if (wearable && !glasses) return false
+            if (invalidated.get()) return false
+            if (!runCatching(allowed).getOrDefault(false)) invalidated.set(true)
+            return !invalidated.get()
+        }
+        override fun toString() = "AutomaticMemoryDependency"
+    }
+
     /** A per-request snapshot, not a renewed grant. A revoked or unreadable
      * scope must never widen or resurrect the already prepared attachment. */
     class Prepared<T>(private val payload: T, private val onMaterialized: () -> Unit = {},
                       private val allowed: () -> Boolean) {
         private val invalidated = java.util.concurrent.atomic.AtomicBoolean(false)
+        internal var dependency: Dependency? = null
+            private set
+        internal fun withDependency(value: Dependency): Prepared<T> {
+            check(dependency == null)
+            dependency = value
+            return this
+        }
         fun isCurrent(): Boolean {
             if (invalidated.get()) return false
             if (!runCatching(allowed).getOrDefault(false)) invalidated.set(true)
@@ -46,8 +79,22 @@ internal object OrdinaryContextPolicy {
      * even when we cannot prove delivery or model use. Never retain its bytes here. */
     class Turn<T>(private val prepare: (() -> Unit) -> Prepared<T>?) : () -> Prepared<T>? {
         private val materialized = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val unverified = java.util.concurrent.atomic.AtomicBoolean(false)
+        private val selected = java.util.concurrent.CopyOnWriteArraySet<Dependency>()
         val mayIncludeMemory: Boolean get() = materialized.get()
-        override fun invoke(): Prepared<T>? = prepare { materialized.set(true) }
+        // Null means a materialized attachment had no verifiable provenance.
+        fun dependencies(): Set<Dependency>? =
+            if (!mayIncludeMemory) emptySet() else if (unverified.get() || selected.isEmpty()) null else selected.toSet()
+        override fun invoke(): Prepared<T>? {
+            val dependency = java.util.concurrent.atomic.AtomicReference<Dependency?>()
+            val prepared = prepare {
+                val value = dependency.get()
+                if (value == null) unverified.set(true) else selected.add(value)
+                materialized.set(true)
+            }
+            dependency.set(prepared?.dependency)
+            return prepared
+        }
     }
 
     fun hash(value: String): String = MessageDigest.getInstance("SHA-256")

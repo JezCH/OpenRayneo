@@ -100,13 +100,40 @@ internal class OrdinaryContextStore(context: Context) {
                 put("moreUserRules", selected.more)
             }
         }
-        // No second search: validate only these exact selected fields and source
-        // versions. New records or expanded topics cannot enter this payload.
-        return OrdinaryContextPolicy.Prepared(payload, onMaterialized = onMaterialized) {
-            grantCurrent() && rulesCurrent() &&
-                (checkedFields.isEmpty() || profile().let { now -> checkedFields.all { (key, value) -> now[key] == value } }) &&
-                (verified.hits.isEmpty() || MemoryReferenceSearch.current(verified, eligibleRecords(linkedRecords()))) &&
-                grantCurrent()
+        // The JSON adapter may drop hits at its byte ceiling. Track only what
+        // was actually materialized, never all search candidates or source text.
+        val items = payload.getJSONArray("items")
+        val records = (0 until items.length()).map { index ->
+            val item = items.getJSONObject(index)
+            val source = verified.hits.first { hit ->
+                hit.source.recordId == item.getString("recordId") &&
+                    hit.source.recordRevision == item.getInt("recordRevision") &&
+                    hit.source.segmentId == item.getString("segmentId")
+            }.source
+            OrdinaryContextPolicy.RecordVersion(source.recordId, source.recordRevision, source.segmentId,
+                OrdinaryContextPolicy.hash(source.text))
+        }.toSet()
+        val profileVersions = checkedFields.keys.associateWith { lease.profileHashes.getValue(it) }
+        val ruleVersions = selected.rules.associate { it.id to it.revision }
+        fun ruleHash(rule: ScopedRulePolicy.Rule) =
+            OrdinaryContextPolicy.hash(rule.trigger + "\u0000" + rule.instruction)
+        val ruleHashes = selected.rules.associate { it.id to ruleHash(it) }
+        if (records.isEmpty() && profileVersions.isEmpty() && ruleVersions.isEmpty()) return null
+        val dependency = OrdinaryContextPolicy.Dependency(lease.revision, profileVersions, records, ruleVersions, lease.glasses) {
+            grantCurrent() &&
+                (profileVersions.isEmpty() || profile().keys.containsAll(profileVersions.keys)) &&
+                (ruleVersions.isEmpty() || ScopedRulePolicy.approved(ruleStore.readRules(), ruleVersions)
+                    .associate { it.id to ruleHash(it) } == ruleHashes) &&
+                (records.isEmpty() || eligibleRecords(linkedRecords()).let { current ->
+                    records.all { version -> current.any { row ->
+                        row.id == version.recordId && row.revision == version.revision &&
+                            row.segments.any { segment -> segment.id == version.segmentId &&
+                                OrdinaryContextPolicy.hash(segment.text) == version.textHash }
+                    } }
+                }) && grantCurrent()
         }
+        return OrdinaryContextPolicy.Prepared(payload, onMaterialized = onMaterialized) {
+            dependency.isCurrent(wearable)
+        }.withDependency(dependency)
     }
 }
