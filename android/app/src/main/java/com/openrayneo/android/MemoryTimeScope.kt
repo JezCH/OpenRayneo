@@ -36,14 +36,21 @@ internal object MemoryTimeScope {
         + isoDate.pattern + "|말고|제외|비교|이후|이전|부터|까지|[\"'“”‘’「」『』]")
     private val unsupportedSuffixes = setOf("부터의", "까지의", "이후의", "이전의", "부터", "까지", "이후", "이전", "말고", "하고", "와", "과", "랑")
 
+    private fun hasLeadingDateCore(text: String): Boolean =
+        leading.matches(text) || leadingRange.containsMatchIn(text) ||
+            invalidDateBoundary.containsMatchIn(text) || unsupportedLeadingCue.containsMatchIn(text)
+
     /** A recognized date request must not turn into an unrestricted search when it is ambiguous. */
-    fun hasLeadingDate(question: String): Boolean = question.trim().let {
-        leading.matches(it) || leadingRange.containsMatchIn(it) ||
-            invalidDateBoundary.containsMatchIn(it) || unsupportedLeadingCue.containsMatchIn(it)
+    fun hasLeadingDate(question: String): Boolean = question.trim().let { text ->
+        hasLeadingDateCore(text) || MemoryRecencyPolicy.leadingTopic(text)?.let(::hasLeadingDateCore) == true
     }
 
     fun resolve(question: String, now: Long, zone: ZoneId = ZoneId.systemDefault()): Window? {
-        val text = question.trim()
+        // A leading recency cue must not hide a recognized calendar restriction.
+        // Parse the date first, then preserve recency ranking within that window.
+        val input = question.trim()
+        val latestDate = MemoryRecencyPolicy.leadingTopic(input)?.takeIf(::hasLeadingDateCore)
+        val text = latestDate ?: input
         val range = tildeRange.matchEntire(text) ?: fromToRange.matchEntire(text)
         if (range == null && invalidDateBoundary.containsMatchIn(text)) return null
         val match = range ?: leading.matchEntire(text) ?: return null
@@ -55,7 +62,7 @@ internal object MemoryTimeScope {
         val last = if (range != null) bounds(range.groupValues[2], today) ?: return null else first
         if (first.unit != last.unit || first.start > last.start) return null
         fun millis(date: LocalDate) = date.atStartOfDay(zone).toInstant().toEpochMilli()
-        return Window(query, millis(first.start), minOf(millis(last.end), now))
+        return Window(if (latestDate != null) "최신 $query" else query, millis(first.start), minOf(millis(last.end), now))
     }
 
     private enum class Granularity { DAY, WEEK, MONTH }
