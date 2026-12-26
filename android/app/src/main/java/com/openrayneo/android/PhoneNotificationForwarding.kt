@@ -12,12 +12,20 @@ import android.service.notification.StatusBarNotification
 /** Only live notifications, explicit per-app opt-in. No content database, AI route or replay queue. */
 internal object PhoneNotificationForwarding {
     private fun prefs(context: Context) = context.getSharedPreferences("phone_notification_forwarding", Context.MODE_PRIVATE)
-    fun enabled(context: Context) = prefs(context).getBoolean("enabled", false)
+    // Choosing apps is explicit opt-in; no extra master switch is needed unless
+    // the user has explicitly set it to off. No selected apps means no forwarding.
+    fun enabled(context: Context) = prefs(context).getBoolean("enabled", allowed(context).isNotEmpty())
     fun allowed(context: Context): Set<String> = prefs(context).getStringSet("packages", emptySet()).orEmpty().toSet()
     fun lockedMetadata(context: Context) = prefs(context).getBoolean("lockedMetadata", false)
     fun setLockedMetadata(context: Context, value: Boolean) { prefs(context).edit().putBoolean("lockedMetadata", value).apply(); reset() }
     fun previews(context: Context): Set<String> = prefs(context).getStringSet("previews", emptySet()).orEmpty().toSet()
     fun setEnabled(context: Context, value: Boolean) { prefs(context).edit().putBoolean("enabled", value).apply(); reset() }
+    /** One explicit action, never changes app selection or preview consent. */
+    fun enableSelectedIncludingLocked(context: Context) {
+        if (allowed(context).isEmpty()) return
+        prefs(context).edit().putBoolean("enabled", true).putBoolean("lockedMetadata", true).apply()
+        reset()
+    }
     fun setAllowed(context: Context, packages: Set<String>) {
         prefs(context).edit().putStringSet("packages", packages).putStringSet("previews", previews(context).intersect(packages)).apply()
         reset()
