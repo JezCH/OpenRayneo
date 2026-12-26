@@ -25,6 +25,24 @@ class NativeSpeechEndpointTest {
         assertEquals(61000L, NativeSpeechEndpoint.decide(60000,1000,59900,false,0,false,59900,0,continuationCue = true).readyAt)
         assertTrue(NativeSpeechEndpoint.decide(61000,1000,60000,false,0,true,60000,0,continuationCue = true).expired)
     }
+    @Test fun actualQuietAvoidsRestartingHoldAtLateFinal() {
+        assertEquals(14000L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0,verifiedQuietMs=1100).readyAt)
+        assertEquals(14300L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0,verifiedQuietMs=800).readyAt)
+        assertEquals(15100L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0).readyAt)
+        assertEquals(17500L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0,continuationCue=true,verifiedQuietMs=1100).readyAt)
+        assertEquals(16000L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,16000,verifiedQuietMs=1100).readyAt)
+        assertEquals(61000L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,true,14000,0,verifiedQuietMs=1100).readyAt)
+        assertEquals(61000L, NativeSpeechEndpoint.decide(14000,1000,14000,false,0,false,14000,0,attributionPending=true,verifiedQuietMs=1100).readyAt)
+    }
+    @Test fun quietEvidenceUsesOnlyProcessedRealFramesAndCurrentFinal() {
+        val evidence = NativeSpeechEndpoint.QuietEvidence(16000, 48000)
+        assertEquals(1100L, evidence.confirmedMillis(48000, 8000, 32000))
+        assertEquals(0L, evidence.confirmedMillis(24000, 8000, 32000))
+        assertEquals(1000L, evidence.confirmedMillis(32000, 8000, 32000))
+        assertEquals(0L, evidence.confirmedMillis(48000, 32000, 40000))
+        assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(0, 48000).confirmedMillis(48000,0,32000))
+        assertEquals(1100L, NativeSpeechEndpoint.QuietEvidence(0, 48000).confirmedMillis(48000,null,null))
+    }
     @Test fun unresolvedInterimFailsClosed() {
         val d=NativeSpeechEndpoint.decide(22000,1000,14000,true,14000,false,13000,0)
         assertEquals(22000L,d.readyAt); assertTrue(d.expired)

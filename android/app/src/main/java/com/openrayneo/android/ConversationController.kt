@@ -777,6 +777,25 @@ internal class ConversationController(private val context: Context, private val 
         !timing.initialized || timing.processedSamples < (throughFrame - info.baseFrame).coerceAtLeast(0L)
     }
 
+    // Credit only silence that every current lane actually observed in its
+    // own real PCM clock. In particular a late final or an ASR queue is not a
+    // clock for the end of speech. Missing/stale/cloud evidence gets zero.
+    private fun nativeVerifiedQuietMs(wake: String): Long {
+        var quiet = 1_100L
+        for (channel in lanes()) {
+            val round = activeASR[channel] ?: return 0L
+            val info = rounds[round]?.takeIf { it.wake == wake } ?: return 0L
+            val timing = round.timing()?.takeIf { it.initialized } ?: return 0L
+            val evidence = round.nativeQuietEvidence() ?: return 0L
+            val last = pendingAgent.filter { it.sourceChannel == channel }.maxByOrNull { it.endMS }
+            if (last != null && last.endMS * 16L <= info.baseFrame) return 0L
+            quiet = minOf(quiet, evidence.confirmedMillis(timing.processedSamples,
+                last?.let { (it.beginMS * 16L - info.baseFrame).coerceAtLeast(0L) },
+                last?.let { it.endMS * 16L - info.baseFrame }))
+        }
+        return quiet
+    }
+
     private fun nativeDrainReady(wake: String): Boolean {
         val token = generation; val contextToken = agentContextGeneration
         val drain = nativeDrain ?: NativeDrain().also { candidate ->
@@ -839,7 +858,8 @@ internal class ConversationController(private val context: Context, private val 
                 nativeSpeechChangedAt, nativeFinalHoldUntil,
                 attributionPending = pendingSentences.any { it.roundId == wake },
                 continuationCue = NativeSpeechEndpoint.hasContinuationCue(
-                    NativeSpeechEndpoint.questionText(pendingAgent.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), record?.id)))
+                    NativeSpeechEndpoint.questionText(pendingAgent.sortedWith(compareBy({ it.beginMS }, { it.sourceChannel })), record?.id)),
+                verifiedQuietMs = nativeVerifiedQuietMs(wake))
             if (decision.expired) {
                 pauseLive("음성 질문의 마지막 문장 인식이 완료되지 않았습니다. 다시 질문해 주세요")
                 return
@@ -854,7 +874,12 @@ internal class ConversationController(private val context: Context, private val 
                 pauseLive("음성 질문의 마지막 입력 처리가 완료되지 않았습니다. 다시 질문해 주세요")
                 return
             }
-            val readyAt = if (inputPending) minOf(now + 100L, nativeBatchStart + 60_000L) else decision.readyAt
+            // The writer barrier and confirmation already call drainAgent().
+            // Poll only for outstanding ASR progress (which has no completion
+            // callback for a silent chunk); keep the same timeout watchdog.
+            val awaitingCallback = nativeDrain?.let { it.throughFrame == null || it.confirmationQueued } == true
+            val readyAt = if (!inputPending) decision.readyAt else if (awaitingCallback) nativeBatchStart + 60_000L
+                else minOf(now + 100L, nativeBatchStart + 60_000L)
             val delay = readyAt - now
             if (delay > 0L) {
                 nativeBatchTimer?.let(worker::removeCallbacks)
