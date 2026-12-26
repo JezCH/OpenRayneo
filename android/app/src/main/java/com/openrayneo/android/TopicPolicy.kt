@@ -12,6 +12,33 @@ internal object TopicPolicy {
     const val MAX_SYNONYMS = 16
     data class Topic(val id: String, val title: String, val recordIds: Set<String> = emptySet(), val favourite: Boolean = false,
                      val synonyms: List<String> = emptyList())
+
+    /** Local identity of an active user-managed record link, not its text.
+     * Legacy links have no revision until removed/re-added. A new link cannot
+     * resurrect an old dependency, even if no guard ran during the gap. */
+    data class LinkVersion(val topicId: String, val revision: String?)
+    data class LinkSnapshot(val topics: List<Topic>, val revisions: Map<String, Map<String, String>> = emptyMap()) {
+        fun linkedRecords(topicIds: Set<String>): Set<String> =
+            topics.asSequence().filter { it.id in topicIds }.flatMap { it.recordIds.asSequence() }.toSet()
+        fun linkVersions(recordId: String, topicIds: Set<String>): Set<LinkVersion> =
+            topics.asSequence().filter { it.id in topicIds && recordId in it.recordIds }
+                .map { LinkVersion(it.id, revisions[it.id]?.get(recordId)) }.toSet()
+        fun retains(recordId: String, topicIds: Set<String>, expected: Set<LinkVersion>): Boolean =
+            linkVersions(recordId, topicIds).any { it in expected }
+
+        fun updated(next: List<Topic>, newRevision: () -> String): LinkSnapshot {
+            val previous = topics.associateBy { it.id }
+            val changed = next.mapNotNull { topic ->
+                val before = previous[topic.id]?.recordIds.orEmpty()
+                val versions = topic.recordIds.mapNotNull { id ->
+                    val revision = if (id in before) revisions[topic.id]?.get(id) else newRevision()
+                    revision?.let { id to it }
+                }.toMap()
+                if (versions.isEmpty()) null else topic.id to versions
+            }.toMap()
+            return LinkSnapshot(next, changed)
+        }
+    }
     private fun key(title: String) = Normalizer.normalize(title.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
     private fun validId(id: String) = id.isNotBlank() && id.length <= 128
     private fun title(value: String): String = value.trim().also { require(it.length in 1..MAX_TITLE && it.none(Char::isISOControl)) { "주제 이름을 1~80자로 입력하세요" } }

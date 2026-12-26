@@ -42,14 +42,15 @@ internal fun bindInheritedMemoryHistory(ticket: ChatContinuity.Ticket?, text: St
 internal class DshRelay(private val main: Handler, private val repository: ConversationRepository,
     private val restored: (String, String, JSONObject) -> Unit, private val selectedConfig: () -> JSONObject, private val selectedTool: SelectedToolExecutor,
     private val receipts: () -> RelayTaskReceipts = { AgentRelayReceipts.current() },
-    private val profileCurrent: (JSONObject) -> Boolean = { false }, private val progress: (String) -> Unit) {
+    private val profileCurrent: (JSONObject) -> Boolean = { false },
+    private val profileRevision: () -> String? = { null }, private val progress: (String) -> Unit) {
     private val directInference = DirectModelInference(toolMemoryCurrent = { name, payload ->
         when (name) {
             "memory_reference" -> MemoryReferenceSearch.currentPayload(payload, repository.referenceSnapshot())
             "about_you_read" -> profileCurrent(payload)
             else -> false
         }
-    })
+    }, toolMemoryRevision = { name -> if (name == "about_you_read") profileRevision() else null })
     private data class Request(val id: String, val text: String, val context: String,
         val complete: (Result<String>) -> Unit, val kind: String, val input: JSONObject?,
         var state: String = "queued", var session: String = "", var claimedAt: Long = 0L, var answer: String? = null, var delivered: Boolean = false, val createdAt: Long = System.currentTimeMillis(), val hintDeadline: Long = 0L,

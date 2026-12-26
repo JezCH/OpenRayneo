@@ -14,6 +14,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     private val restored: (String, String, JSONObject) -> Unit, private val changed: () -> Unit,
     private val tool: SelectedToolExecutor,
     profileCurrent: (JSONObject) -> Boolean = { false },
+    profileRevision: () -> String? = { null },
     private val finalAnswer: (String, String) -> Unit) {
     companion object { const val CHAT_TIMEOUT_MS = 180_000L }
     private val main = Handler(Looper.getMainLooper())
@@ -55,7 +56,7 @@ internal class MobileAgent(private val settings: AppSettings, private val reposi
     var memoryAttachmentTrace: MemoryAttachmentTrace? = null; private set
     // Only set after the ordinary, consented turn was actually committed to ChatContinuity.
     var sharedTurn: ChatContinuity.Turn? = null; private set
-    val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent) { message -> if (running) { status = message; changed() } }
+    val harness = DshRelay(main, repository, restored, settings::read, tool, profileCurrent = profileCurrent, profileRevision = profileRevision) { message -> if (running) { status = message; changed() } }
     fun submit(text: String, context: String = "", allowTools: Boolean = true, retainHistory: Boolean = true, forceDsh: Boolean = true, references: JSONObject? = null,
         memoryAllowed: (() -> Boolean)? = null,
         observeNavigation: ((Int, JSONObject) -> Boolean)? = null) {

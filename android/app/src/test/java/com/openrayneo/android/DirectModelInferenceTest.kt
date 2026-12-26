@@ -1222,4 +1222,66 @@ class DirectModelInferenceTest {
             server.shutdown()
         }
     }
+
+    @Test fun privateProfileReadCannotForwardAfterSourceRevisionChanges() {
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"about_you_read","arguments":{}}"""))
+        val revision = AtomicReference("legacy")
+        val inference = DirectModelInference(toolMemoryCurrent = { _, _ -> true },
+            toolMemoryRevision = { name -> if (name == "about_you_read") revision.get() else null })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-model", "")
+            val calls = java.util.concurrent.atomic.AtomicInteger()
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("profile-revision-before-send", profile, "내 프로필과 안경 배터리 확인해줘", "",
+                null, null, { true }, toolExecutor = { _, _, _, completion ->
+                    calls.incrementAndGet()
+                    // Same content restored after a revoke/edit: the saved revision is different.
+                    revision.set("new-revision")
+                    completion(Result.success(JSONObject().put("profile", "same-text")))
+                    val cancel: () -> Unit = {}; cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            assertTrue(requireNotNull(result.get()).isFailure)
+            assertEquals(1, calls.get())
+            assertEquals(1, server.requestCount)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
+
+    @Test fun completedPrivateProfileReplyRetiresWhenTheSourceRevisionChanges() {
+        val server = MockWebServer()
+        server.enqueue(modelReply("""{"tool":"about_you_read","arguments":{}}"""))
+        server.enqueue(modelReply("""{"answer":"profile answer"}"""))
+        val revision = AtomicReference("original")
+        val inference = DirectModelInference(toolMemoryCurrent = { _, _ -> true },
+            toolMemoryRevision = { name -> if (name == "about_you_read") revision.get() else null })
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc",
+                "Local", server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            inference.submit("profile-revision-after-answer", profile, "내 프로필과 안경 배터리 확인해줘", "",
+                null, null, { true }, toolExecutor = { _, _, _, completion ->
+                    completion(Result.success(JSONObject().put("profile", "same-text")))
+                    val cancel: () -> Unit = {}; cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val answer = requireNotNull(result.get()).getOrThrow()
+            val guard = checkNotNull(answer.responseMemoryGuard())
+            assertTrue(guard())
+            revision.set("new-revision")
+            assertFalse(guard())
+            assertEquals(2, server.requestCount)
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
+    }
 }

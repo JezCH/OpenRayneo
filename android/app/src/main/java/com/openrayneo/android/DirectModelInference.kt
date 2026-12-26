@@ -19,6 +19,8 @@ internal class DirectModelInference(
     /** The input one request may carry for the selected model; null when the endpoint is unmanaged. */
     private val inputBudget: (AiModelSelection.Profile, Int) -> Int? = SelectedModelTransport::inputBudget,
     private val toolMemoryCurrent: (String, JSONObject) -> Boolean = { _, _ -> false },
+    // Local revision sampled before the private read. It is never a model payload.
+    private val toolMemoryRevision: (String) -> String? = { null },
 ) {
     private val http = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .retryOnConnectionFailure(false).connectTimeout(15, TimeUnit.SECONDS)
@@ -118,9 +120,11 @@ internal class DirectModelInference(
                 // proposals can prove that their arguments come only from the current utterance.
                 fun memoryMaterialized() = inheritedMemoryCurrent != null || automatic != null ||
                     data.has("references") || toolReferences.isNotEmpty()
-                fun trackMemory(name: String, value: JSONObject) {
+                fun trackMemory(name: String, value: JSONObject, revision: String?) {
                     val snapshot = JSONObject(value.toString())
-                    val reference = OrdinaryContextPolicy.Prepared(Unit) { toolMemoryCurrent(name, snapshot) }
+                    val reference = OrdinaryContextPolicy.Prepared(Unit) {
+                        toolMemoryCurrent(name, snapshot) && (revision == null || toolMemoryRevision(name) == revision)
+                    }
                     toolReferences.add(reference)
                 }
                 check(data.toString().length <= 400_000 && text.length <= 60_000) { "AI 요청 문맥 길이 초과" }
@@ -527,7 +531,7 @@ internal class DirectModelInference(
                         initialPlan: ToolCatalogIndex.Plan, work: Work,
                         valid: () -> Boolean, executor: SelectedToolExecutor, allowAlternate: Boolean,
                         memoryCurrent: () -> Boolean, memoryMaterialized: () -> Boolean,
-                        trackMemory: (String, JSONObject) -> Unit, withoutMemory: Boolean, context: TurnContext,
+                        trackMemory: (String, JSONObject, String?) -> Unit, withoutMemory: Boolean, context: TurnContext,
                         onResultTrimmed: (String) -> Unit): Answer {
         fun allowed() = !work.cancelled && valid()
         // Preserve the main memory-send boundary for every model call, including plan repair.
@@ -649,6 +653,7 @@ internal class DirectModelInference(
                 // The server strips the internal marker before storing/executing arguments.
                 val localArgs = SelectedToolApproval.authorizedArguments(tool.name, question, args)
                 OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
+                val privateRevision = if (MemoryConsentPolicy.privateRead(tool.name)) toolMemoryRevision(tool.name) else null
                 val outcome = awaitTool(tool.name, localArgs, work,
                     { sendAllowed() && !memoryMaterialized() }, executor,
                     "도구 요청 취소 또는 만료 · 실제 변경 여부를 확인하세요")
@@ -664,7 +669,7 @@ internal class DirectModelInference(
                 } else outcome.getOrThrow()
                 usedTools = true
                 if (MemoryConsentPolicy.privateRead(tool.name)) {
-                    trackMemory(tool.name, value)
+                    trackMemory(tool.name, value, privateRevision)
                     OrdinaryContextPolicy.requireResponseCurrent(memoryCurrent, usedTools)
                     messages.getJSONObject(0).put("content", messages.getJSONObject(0).getString("content") + PRIVATE_ANSWER_ONLY)
                 }

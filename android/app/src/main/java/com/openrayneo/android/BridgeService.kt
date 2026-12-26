@@ -3733,7 +3733,11 @@ internal class BridgeService : Service() {
         // deferred launch. The notification HUD requires an explicit selection.
         NaverVoiceLaunch.onOpened = null
         agent = MobileAgent(settings, conversations.repository, chatContinuity, { question -> ordinaryContextProvider(question, false) }, { question, answer, input -> deliverExternalVoice(question, answer, input) }, ::notifyUI, { name, args, allowed, completion -> agentServer.selectedTool(name, args, allowed, completion) },
-            profileCurrent = { payload -> !destroyed && !migration.state.busy && AboutYouStore(this).currentAgentView(payload) }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
+            profileCurrent = { payload -> !destroyed && !migration.state.busy && AboutYouStore(this).currentAgentView(payload) },
+            profileRevision = {
+                check(!destroyed && !migration.state.busy)
+                ToolTaskReceipts.canonical(JSONObject(AboutYouStore(this).readSnapshot().revisions))
+            }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
         agent.harness.diagnostic = { stage -> diagnosticEvent("agent-request", stage) }
         if (AiModelSelection.legacy(settings.read()) && settings.read().optBoolean("localAgentEnabled")) {
             runCatching { agentServer.start() }.onFailure { onLog("AI 연결 초기화 실패 · 나머지 기능은 계속 사용 가능") }
@@ -8794,25 +8798,41 @@ internal class BridgeService : Service() {
     fun memoryConsentTarget(): MemoryConsentPolicy.Target {
         check(!destroyed) { "연결 서비스를 다시 확인하세요" }
         val cfg = settings.read()
+        val recipientEpoch = chatContinuity.recipientGeneration()
         if (AiModelSelection.legacy(cfg)) {
             val receiver = checkNotNull(agentServer.memoryReceiverIdentity()) { "로컬 Agent 연결을 확인하세요" }
             return MemoryConsentPolicy.Target(
                 TaskReceiptBook.fingerprint(AiModelSelection.LEGACY, cfg.optString("mobileAgentBackend"), cfg.optString("localAgentPort")),
-                "로컬 Agent 연결 (외부 모델·계정은 앱에서 확인 불가)", receiver)
+                "로컬 Agent 연결 (외부 모델·계정은 앱에서 확인 불가)", receiver, recipientEpoch = recipientEpoch)
         }
         val profile = checkNotNull(AiModelSelection.direct(cfg)) { "선택 AI 연결을 확인하세요" }
         val epoch = if (profile.id == AiModelSelection.CHATGPT_PLAN) ChatGptSubscription.memoryConsentEpoch() else 0L
         return MemoryConsentPolicy.Target(
             if (profile.usesResponses) TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key, profile.apiProtocol.wire)
             else TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key),
-            AiModelSelection.label(cfg) + " · " + profile.model, accountEpoch = epoch)
+            AiModelSelection.label(cfg) + " · " + profile.model, accountEpoch = epoch, recipientEpoch = recipientEpoch)
     }
+    private data class MemoryAttachment(val references: JSONObject, val digest: String)
+
     private fun memoryReferences(question: String, selected: MemoryReferencePolicy.Result,
-        profile: Map<String, String>, topicId: String?): JSONObject {
+        profile: Map<String, String>, topicId: String?): MemoryAttachment {
         require(question.isNotBlank() && question.length <= 2000 && selected.hits.size <= MemoryReferencePolicy.MAX_RESULTS &&
             (selected.hits.isNotEmpty() || profile.isNotEmpty()))
-        val verifiedProfile = if (profile.isEmpty()) emptyMap() else AboutYouPolicy.validateSelection(AboutYouStore(this).read(), profile)
-        check(!destroyed && !migration.state.busy && MemoryReferenceSearch.current(selected, questionMemorySnapshot(topicId), topicId, memoryPersonRevisions())) {
+        check(!destroyed && !migration.state.busy) { "기록 이전 또는 연결 상태를 먼저 확인하세요" }
+        val profileSnapshot = if (profile.isEmpty()) null else AboutYouStore(this).readSnapshot()
+        val verifiedProfile = profileSnapshot?.let { AboutYouPolicy.validateSelection(it.profile, profile) }.orEmpty()
+        val topicSnapshot = topicId?.let { id ->
+            TopicStore(this).readSnapshot().also { snapshot ->
+                check(snapshot.topics.any { it.id == id }) { "선택한 주제가 변경되었습니다" }
+            }
+        }
+        val rows = conversations.repository.referenceSnapshot().let { records ->
+            if (topicId == null) records else {
+                val linked = checkNotNull(topicSnapshot).linkedRecords(setOf(topicId))
+                records.filter { it.id in linked }
+            }
+        }
+        check(!destroyed && !migration.state.busy && MemoryReferenceSearch.current(selected, rows, topicId, memoryPersonRevisions())) {
             "원본 기록 또는 주제 범위가 변경되었습니다. 다시 검색하고 선택하세요"
         }
         val references = MemoryReferenceSearch.json(selected)
@@ -8820,17 +8840,33 @@ internal class BridgeService : Service() {
         if (verifiedProfile.isNotEmpty()) references.put("userProfile", JSONObject().apply {
             verifiedProfile.forEach { (key, value) -> put(key, value) }
         }).put("profileSource", "user_entered")
-        return references
+        // Bind the local one-shot consent to identities, not merely equal text.
+        // These revision tokens remain in the local digest, never in references.
+        val linkRevisions = JSONObject()
+        if (topicId != null) {
+            val selectedIds = selected.hits.flatMap { hit ->
+                listOfNotNull(hit.source.recordId, hit.topicLink?.anchorRecordId)
+            }.toSet()
+            for (id in selectedIds) {
+                val link = checkNotNull(checkNotNull(topicSnapshot).linkVersions(id, setOf(topicId)).singleOrNull()) {
+                    "선택한 주제 연결이 변경되었습니다"
+                }
+                linkRevisions.put(id, link.revision ?: JSONObject.NULL)
+            }
+        }
+        val localRevisions = JSONObject()
+            .put("profile", JSONObject(verifiedProfile.keys.associateWith { profileSnapshot?.revisions?.get(it).orEmpty() }))
+            .put("links", linkRevisions)
+        return MemoryAttachment(references, TaskReceiptBook.fingerprint(question, ToolTaskReceipts.canonical(references),
+            ToolTaskReceipts.canonical(localRevisions)))
     }
-    private fun memoryDigest(question: String, references: JSONObject) =
-        TaskReceiptBook.fingerprint(question, ToolTaskReceipts.canonical(references))
 
     fun prepareMemoryConsent(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, shownTarget: MemoryConsentPolicy.Target): MemoryConsentPolicy.Consent {
         val target = memoryConsentTarget()
         check(target == shownTarget && target.receiver === shownTarget.receiver) { "전송 대상이 바뀌었습니다. 다시 확인하세요" }
         return MemoryConsentPolicy.Consent(this, target, topicId,
-            memoryDigest(question, memoryReferences(question, selected, profile, topicId)))
+            memoryReferences(question, selected, profile, topicId).digest)
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
@@ -8850,15 +8886,16 @@ internal class BridgeService : Service() {
         check(localKind != NativeStatusQuestion.Kind.SELF_STATUS) {
             "시스템 상태는 기억 첨부 없이 직접 조회하세요."
         }
-        val references = memoryReferences(question, selected, profile, topicId)
+        val attachment = memoryReferences(question, selected, profile, topicId)
+        val references = attachment.references
         val recipientEpoch = chatContinuity.recipientGeneration()
         fun authorized(): Boolean = runCatching {
             chatContinuity.recipientGeneration() == recipientEpoch &&
                 MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,
-                    memoryDigest(question, memoryReferences(question, selected, profile, topicId))) &&
+                    memoryReferences(question, selected, profile, topicId).digest) &&
                 chatContinuity.recipientGeneration() == recipientEpoch
         }.getOrDefault(false)
-        check(MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId, memoryDigest(question, references))) {
+        check(MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId, attachment.digest)) {
             "전송 대상 또는 선택 자료가 바뀌었습니다. 다시 동의하세요"
         }
         // Do not consume a one-time memory attachment consent for a turn that cannot be admitted.
