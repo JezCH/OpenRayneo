@@ -317,14 +317,19 @@ internal class GlassesDisplay(
                     else -> return
                 }
             }
-            // The matching SID, protocol and accepted start were checked above.
+            // The matching SID and protocol were checked above. A peer reason-1
+            // terminal for this exact SID is authoritative even when it races our
+            // START_REPLY write completion: reset() below fences that outstanding
+            // write by generation, so its late callback cannot resurrect the page.
+            // Requiring local acceptance here made the lease release depend on
+            // callback timing and left explicit rerun blocked after a normal end.
             // Only the observed subtitle reason-1 close gets local lease release;
             // other terminal reasons and non-subtitle pages keep conservative yield.
-            val peerSubtitleClosed = active.nativeSubtitle != null && accepted && reason == 1
-            // A matching terminal close of an accepted native hint is normal.
+            val peerSubtitleClosed = active.nativeSubtitle != null && reason == 1
+            // A matching terminal close of a native hint is normal.
             // Keep conservative YIELDED ownership and the existing reselect gate;
             // do not treat the close as a failed display write or reopen a page.
-            val peerHintClosed = active.nativeHint != null && accepted && reason == 1
+            val peerHintClosed = active.nativeHint != null && reason == 1
             // Upstream DisplayController: reason 3 is terminal, not pause.
             // Its cause is unknown. For an accepted phone playback subtitle,
             // report the actual peer interruption separately from capture error;
