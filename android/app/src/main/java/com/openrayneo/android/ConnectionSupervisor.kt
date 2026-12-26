@@ -162,14 +162,21 @@ internal class ConnectionSupervisor(
         if (!BluetoothAdapter.checkBluetoothAddress(classic) || !BluetoothAdapter.checkBluetoothAddress(ble)) {
             restoreAttempted = true; return false
         }
-        val adapter = context.getSystemService(BluetoothManager::class.java).adapter ?: return false
-        if (!adapter.isEnabled) return false
-        restoreAttempted = true
+        val adapter = runCatching { context.getSystemService(BluetoothManager::class.java).adapter }.getOrNull() ?: return false
+        if (!adapterEnabled()) return false
+        val bond = runCatching { adapter.getRemoteDevice(classic).bondState }.getOrNull() ?: return false
+        // A transient adapter/permission/Binder failure is not a completed restore.
+        // Keep the existing visible-host retry available without starting a scan.
+        if (!adapterEnabled()) return false
+        if (bond != BluetoothDevice.BOND_BONDED) {
+            if (bond == BluetoothDevice.BOND_NONE) restoreAttempted = true
+            return false
+        }
         val device = runCatching {
-            val paired = adapter.getRemoteDevice(classic)
-            if (paired.bondState != android.bluetooth.BluetoothDevice.BOND_BONDED) null
-            else RayneoConnection.Device(saved.optString("name", "RayNeo iO"), adapter.getRemoteDevice(ble), classic)
+            RayneoConnection.Device(saved.optString("name", "RayNeo iO"), adapter.getRemoteDevice(ble), classic)
         }.getOrNull() ?: return false
+        if (!adapterEnabled()) return false
+        restoreAttempted = true
         target = device; bleOnly = false; failures = 0; companionOrigin = companion
         scheduleWatch(1_000)
         return true
