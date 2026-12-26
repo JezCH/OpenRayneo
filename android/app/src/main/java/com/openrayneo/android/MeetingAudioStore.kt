@@ -247,7 +247,19 @@ internal class MeetingAudioStore(context: Context) {
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(size.toInt() + 36).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(count.toShort())
             .putInt(16000).putInt(32000 * count).putShort((2 * count).toShort()).putShort(16).put("data".toByteArray()).putInt(size.toInt()).array()
-        destination.write(header); open(id).use { check(it.copyTo(destination) == size) { "오디오 길이가 기록과 일치하지 않음" } }
+        open(id).use { input ->
+            destination.write(header)
+            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+            var remaining = size
+            while (remaining > 0) {
+                val read = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                check(read > 0) { "오디오 길이가 기록과 일치하지 않음" }
+                destination.write(buffer, 0, read)
+                remaining -= read
+            }
+            // Check for a mismatched tail without writing outside the RIFF data size.
+            check(input.read() == -1) { "오디오 길이가 기록과 일치하지 않음" }
+        }
     }
     /** Import only the canonical 16 kHz PCM WAV exported by the older companion.
      * The destination has a new random ID; plaintext is streamed into encrypted blocks.
