@@ -1767,10 +1767,18 @@ def check_notifications(root, size, out, case):
     tap_node(node)
     try:
         _, root = tree()
-        _, root = seek_label(root, "알림 전달 사용 안 함", size)
+        # Fresh install has neither an enabled master nor selected apps. The
+        # screen now prioritizes the actionable empty-selection state over OFF;
+        # verify both, never accept the new label as proof that forwarding is off.
+        _, root = seek_label(root, "휴대폰 알림 전달", size)
+        assert not selected_label(root, "휴대폰 알림 전달"), "notification master unexpectedly on"
+        _, root = seek_label(root, "전달 중지 · 앱 선택 유지", size)
+        _, root = seek_label(root, "전달할 앱 선택 필요", size)
+        save_check(out, case + "-notification-default-audit", tree()[0])
         root = action(root, "전달 조건 및 개인정보 안내", size)
         _, root = seek_label(root, "외부 AI 전송", size)
         root = action(root, "전달 조건 및 개인정보 안내 접기", size, direction=-1)
+        _, root = seek_label(root, "선택한 앱 0", size)
         node, root = seek_label(root, "본문 허용 0", size)
         # Distinguish the filter chip from the earlier status count.
         if node.get("text") != "본문 허용 0":
@@ -1780,7 +1788,8 @@ def check_notifications(root, size, out, case):
         _, root = seek_label(root, "본문 미리보기를 허용한 앱이 없습니다.", size)
         save_check(out, case + "-notification-preview-audit", tree()[0])
         root = action(root, "전체 앱 보기", size)
-        return {"default_delivery_off": True, "privacy_disclosure": True, "preview_filter_empty": True}
+        return {"default_delivery_off": True, "selection_empty": True, "app_selection_required": True,
+                "privacy_disclosure": True, "preview_filter_empty": True}
     finally:
         back_to_root(out, case, "notifications")
 
