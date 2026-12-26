@@ -44,13 +44,14 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
     val previewCount = previews.intersect(allowed).size
     val deliveryCondition = when {
+        allowed.isEmpty() -> "전달할 앱 선택 필요" to OpticalStatusTone.ACTION
         !enabled -> "알림 전달 사용 안 함" to OpticalStatusTone.NEUTRAL
         !model.notificationAllowed -> "알림 접근 권한 필요" to OpticalStatusTone.ACTION
         !model.state.notificationConnected -> "알림 리스너 연결 대기" to OpticalStatusTone.WAITING
         !model.state.available -> "서비스 상태 미확인" to OpticalStatusTone.WAITING
         model.state.glasses.link.phase != LinkPhase.FULL || model.state.glasses.disconnecting -> "안경 통신 연결 필요" to OpticalStatusTone.ACTION
         model.state.focusMode -> "집중 모드 · 전달 제한" to OpticalStatusTone.NEUTRAL
-        allowed.isEmpty() -> "전달할 앱 선택 필요" to OpticalStatusTone.ACTION
+        !lockedMetadata -> "화면 꺼짐·잠금 중 알림 미전달" to OpticalStatusTone.ACTION
         else -> "기본 전달 조건 확인" to OpticalStatusTone.READY
     }
     LazyColumn(
@@ -79,6 +80,14 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                 else if (!model.state.notificationConnected) ToolOutlinedButton(onClick = {
                     model.attempt { NavigationNotifications.requestConnection(context) }
                 }, modifier = Modifier.fillMaxWidth()) { Text("알림 연결 복구") }
+                if (allowed.isNotEmpty() && (!enabled || !lockedMetadata)) {
+                    ToolButton(onClick = {
+                        PhoneNotificationForwarding.enableSelectedIncludingLocked(context)
+                        enabled = PhoneNotificationForwarding.enabled(context)
+                        lockedMetadata = PhoneNotificationForwarding.lockedMetadata(context)
+                    }, modifier = Modifier.fillMaxWidth()) { Text("선택한 앱 알림 켜기 · 잠금 포함") }
+                    Note("잠금 중에는 선택한 앱 이름만 표시합니다. 본문은 전달하지 않습니다.")
+                }
             }
         }
         item {
@@ -129,6 +138,7 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                     onCheckedChange = { selected ->
                         allowed = if (selected) allowed + pkg else allowed - pkg
                         PhoneNotificationForwarding.setAllowed(context, allowed)
+                        enabled = PhoneNotificationForwarding.enabled(context)
                         previews = PhoneNotificationForwarding.previews(context)
                     },
                 ) {

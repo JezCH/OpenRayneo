@@ -333,8 +333,14 @@ internal fun AppUpdateScreen(model: AppModel) {
             OpticalSwitchRow(checked = updates.automatic, enabled = automaticEnabled,
                 onCheckedChange = updates::changeAutomatic) {
                 Text("자동 업데이트 확인", style = MaterialTheme.typography.titleSmall)
-                Note("앱 실행·복귀 시, 6시간 간격")
+                Note("앱 실행·복귀 시, 6시간 간격 · 새 버전 확인 시 휴대폰 알림")
             }
+        }
+        if (updates.automatic && !model.backgroundNotifications) {
+            ToolOutlinedButton(onClick = {
+                context.startActivity(Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                    .putExtra(Settings.EXTRA_APP_PACKAGE, app.packageName))
+            }, modifier = Modifier.fillMaxWidth()) { Text("업데이트 알림 허용 설정") }
         }
         ToolOutlinedButton(onClick = { technicalDetails = !technicalDetails }, modifier = Modifier.fillMaxWidth()) {
             Text(if (technicalDetails) "개발자 정보 접기" else "개발자 정보")
