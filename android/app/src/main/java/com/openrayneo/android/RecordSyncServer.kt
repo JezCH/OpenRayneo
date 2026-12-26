@@ -189,6 +189,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val client = lease.socket
         val owner = socket
         var operation: String? = null
+        var responseStarted = false
         // Only current, authorized work may update its own outcome. Normal
         // authentication denials, retired listeners and missing audio are not server faults.
         fun noteTransfer(exchange: Boolean, failed: Boolean) {
@@ -204,6 +205,7 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
         val output = try { client.soTimeout = 10_000; lease.output() } catch (error: Exception) { runCatching { client.close() }; return }
         fun json(code: Int, data: JSONObject) {
             val bytes = data.toString().toByteArray()
+            responseStarted = true
             output.write("HTTP/1.1 $code Result\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
             output.write(bytes); output.flush()
         }
@@ -252,13 +254,16 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 if (record.audioPending) { json(409, JSONObject().put("error", "오디오 기록 중")); return }
                 if (record.transcriptOnly || record.audioSamples == 0L) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
                 operation = "audio"
+                responseStarted = true
                 output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${44 + record.audioSamples * 2 * record.audioChannels}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
                 audio.exportWav(record.audioId ?: record.id, record.audioSamples, output); output.flush()
                 noteTransfer(exchange = false, failed = false)
             } else json(404, JSONObject().put("error", "해당 동기화 엔드포인트가 없음"))
         } catch (error: Exception) {
             operation?.let { noteTransfer(exchange = it == "exchange", failed = true) }
-            if (!client.isClosed) runCatching { json(400, JSONObject().put("error", error.message ?: "동기화가 완료되지 않음")) }
+            // A failed write may have sent part of the response. Let the
+            // connection close instead of writing JSON into an existing body.
+            if (!responseStarted && !client.isClosed) runCatching { json(400, JSONObject().put("error", error.message ?: "동기화가 완료되지 않음")) }
         }
     }
 }
