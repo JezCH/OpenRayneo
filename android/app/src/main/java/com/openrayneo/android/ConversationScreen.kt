@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +73,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var personMenu by remember { mutableStateOf(false) }
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var monthly by rememberSaveable { mutableStateOf(false) }
+    var monthDistributionExpanded by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val openAudio = state.records.any { it.audioPending && it.endedAt == null }
     LaunchedEffect(state.running, openAudio) {
@@ -466,6 +468,49 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             // The count/empty result is part of the selected period, not a second card.
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (monthly && days.isNotEmpty()) {
+                TextButton(onClick = { monthDistributionExpanded = !monthDistributionExpanded },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (monthDistributionExpanded) "날짜별 기록 분포 닫기" else "날짜별 기록 분포")
+                    Icon(if (monthDistributionExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                }
+                if (monthDistributionExpanded) {
+                    // Use the exact existing day groups. One long record can
+                    // overlap multiple dates; these are not counts of activity.
+                    val maxDayCount = days.maxOf { recordsByDay[it].orEmpty().size }
+                    val colors = MaterialTheme.colorScheme
+                    Note("현재 검색 조건의 보존된 기록·요약 날짜만 표시합니다. 여러 날에 걸친 기록은 날짜별로 중복될 수 있습니다.")
+                    if (maxDayCount > 0) Note("막대: 이 달의 날짜별 최대 기록 수 대비 · 최대 ${maxDayCount}개")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        days.forEach { day ->
+                            val count = recordsByDay[day].orEmpty().size
+                            TextButton(
+                                onClick = {
+                                    dateText = day.toString()
+                                    monthly = false
+                                    recordListState.requestScrollToItem(0)
+                                },
+                                modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.Start,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("${day.dayOfMonth}일", style = MaterialTheme.typography.labelLarge)
+                                    Text(if (count == 0) "요약만" else "${count}개 기록",
+                                        style = MaterialTheme.typography.labelMedium)
+                                    if (maxDayCount > 0) {
+                                        Box(Modifier.width(48.dp).height(4.dp).background(colors.surfaceVariant)) {
+                                            if (count > 0) Box(Modifier.fillMaxWidth(count.toFloat() / maxDayCount)
+                                                .fillMaxHeight().background(colors.primary))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
             else {
