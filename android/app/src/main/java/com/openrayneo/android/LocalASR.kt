@@ -34,7 +34,8 @@ internal interface SpeechRound : StreamingAsrPort {
 internal data class AsrWorkTiming(val queuedSamples: Int, val peakQueuedSamples: Int,
                                   val processedSamples: Long, val workNanos: Long,
                                   val backgroundWorkNanos: Long = 0L, val previewModel: String? = null,
-                                  val initialized: Boolean = false) {
+                                  val initialized: Boolean = false,
+                                  val precisionFinal: String? = null) {
     val rtfPermille: Long? get() = if (processedSamples > 0) (workNanos.toDouble() * 16_000_000.0 / 1_000_000_000.0 / processedSamples).toLong() else null
 }
 internal class AsrWorkMeter(private val queued: AtomicInteger) {
@@ -567,7 +568,15 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private val workMeter = AsrWorkMeter(queued)
     private val backgroundWork = AtomicLong()
     @Volatile private var previewStatus: String? = null
-    override fun timing() = workMeter.snapshot().copy(backgroundWorkNanos = backgroundWork.get(), previewModel = previewStatus)
+    // Content-free final latency samples, owned by the existing precision worker.
+    private val finalLatencies = LongArray(128)
+    private var finalCount = 0L
+    private var htpCount = 0L
+    private var qnnTrial: QnnFinalTrial? = null
+    private var qnnWarmRequested = false
+    @Volatile private var finalTiming: String? = null
+    override fun timing() = workMeter.snapshot().copy(backgroundWorkNanos = backgroundWork.get(),
+        previewModel = previewStatus, precisionFinal = finalTiming)
     @Volatile private var ended = false
     @Volatile private var finishing = false
     // Executor-thread state.
@@ -726,6 +735,8 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             // The queued acquire (if still running) completes before this release.
             // A failed acquire never increments the model's user count.
             LocalModels.senseVoiceExecutor.execute {
+                qnnTrial?.close()
+                qnnTrial = null
                 if (runCatching { lease.get() }.isSuccess) LocalModels.senseVoice.releaseUser()
             }
         }
@@ -1085,6 +1096,19 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         // repeated evidence for a stable prefix. Preserve the fresh-decode gate.
         if ((adaptiveMediaInterim || ambientKoreanPreview) && !interimGate.offer(result, false, freshDecode)) return
         deliverCaptionInterim(result, segmentOrdinal)
+        // Only after a genuine first partial has been handed to its existing
+        // callback. Binding/preparing the optional HTP service must not block
+        // the PCM worker or the CPU precision recognizer's initial acquisition.
+        if (taggedCaptions && BuildConfig.ASR_QNN_FINAL_TRIAL && !qnnWarmRequested &&
+            QnnFinalTrial.supportedDevice() && result.first.isNotBlank()) {
+            qnnWarmRequested = true
+            LocalModels.senseVoiceExecutor.execute {
+                if (!ended) {
+                    val trial = qnnTrial ?: QnnFinalTrial(context.applicationContext).also { qnnTrial = it }
+                    trial.warm()
+                }
+            }
+        }
     }
 
     // Reject stale callbacks before the main-thread mailbox can coalesce
@@ -1177,7 +1201,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             } else {
                 val overlap = finalOverlap(work.start)
                 val audio = if (overlap.isEmpty()) work.samples else overlap + work.samples
-                emitFinal(decode(audio), work.start, work.samples, overlap.isNotEmpty(), work.evidenceAt, work.ordinal)
+                emitFinal(decodeFinal(audio), work.start, work.samples, overlap.isNotEmpty(), work.evidenceAt, work.ordinal)
             }
         }
     }
@@ -1196,7 +1220,7 @@ internal class LocalASR(private val context: Context, config: JSONObject,
         val lease = checkNotNull(recognizerTask)
         val task = FutureTask<Pair<String, String>?> {
             val started = System.nanoTime()
-            try { if (ended) null else decodeOnOwner(lease.get(), audio) }
+            try { if (ended) null else decodeFinalOnOwner(lease.get(), audio) }
             finally { backgroundWork.addAndGet((System.nanoTime() - started).coerceAtLeast(0L)) }
         }
         val work = FinalWork(task, segment, overlap.isNotEmpty())
@@ -1258,6 +1282,53 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private fun decode(samples: FloatArray): Pair<String, String>? {
         val lease = checkNotNull(recognizerTask)
         return LocalModels.senseVoiceExecutor.submit<Pair<String, String>?> { decodeOnOwner(lease.get(), samples) }.get()
+    }
+
+    private fun decodeFinal(samples: FloatArray): Pair<String, String>? {
+        val lease = checkNotNull(recognizerTask)
+        return LocalModels.senseVoiceExecutor.submit<Pair<String, String>?> {
+            decodeFinalOnOwner(lease.get(), samples)
+        }.get()
+    }
+
+    /** Only authoritative final work may use HTP; partials and language
+     * checks still use the existing CPU recognizer and worker. */
+    private fun decodeFinalOnOwner(recognizer: OfflineRecognizer, samples: FloatArray): Pair<String, String>? {
+        val started = System.nanoTime()
+        var backend = "cpu"
+        try {
+            if (taggedCaptions && BuildConfig.ASR_QNN_FINAL_TRIAL) {
+                if (!QnnFinalTrial.supportedDevice()) backend = "cpu-device"
+                else if (!QnnFinalTrial.accepts(samples.size)) backend = "cpu-length"
+                else {
+                    val trial = qnnTrial ?: QnnFinalTrial(context.applicationContext).also { qnnTrial = it }
+                    val result = trial.decode(samples)
+                    val usable = result?.takeIf { (text, lang) ->
+                        text.isNotBlank() && lang in MEDIA_LANGUAGES &&
+                            (allowed.isEmpty() || lang in allowed || ("ko" in allowed && text.any { it in '가'..'힣' }))
+                    }
+                    if (usable != null) {
+                        backend = "htp-v73"
+                        htpCount++
+                        return usable
+                    }
+                    backend = if (result != null) "cpu-qnn-result" else trial.status
+                }
+            }
+            // The original array includes overlap. Never truncate or substitute
+            // a padded copy when the experiment cannot produce a valid final.
+            return decodeOnOwner(recognizer, samples)
+        } finally {
+            if (taggedCaptions) {
+                val elapsed = (System.nanoTime() - started).coerceAtLeast(0L) / 1_000_000
+                finalLatencies[(finalCount % finalLatencies.size).toInt()] = elapsed
+                finalCount++
+                val n = minOf(finalCount, finalLatencies.size.toLong()).toInt()
+                val ordered = finalLatencies.copyOf(n).sortedArray()
+                val p95 = ordered[((95 * n + 99) / 100 - 1).coerceAtLeast(0)]
+                finalTiming = "$backend · final=$elapsed ms · P95(last $n)=$p95 ms · HTP=$htpCount/$finalCount"
+            }
+        }
     }
 
     /** Called only on senseVoiceExecutor, including final decode and language checks. */
