@@ -35,7 +35,10 @@ internal object OfflineWalkingRoute {
                 val pointTimesSeconds: List<Double>?, val estimatedSeconds: Double?,
                 val provider: String = "brouter",
                 val requestedEnd: NaverWalkingCourse.Point? = null,
-                val expiresAtElapsedMs: Long? = null) {
+                val expiresAtElapsedMs: Long? = null,
+                // One provider-supplied name per actual route segment, or empty
+                // when the source supplies no road names. No reverse geocoding.
+                val segmentRoadNames: List<String> = emptyList()) {
         fun usableAt(nowMs: Long): Boolean = expiresAtElapsedMs?.let { nowMs < it } ?: true
         override fun toString() = "OfflineWalkingRoute(points=${course.points.size})"
     }

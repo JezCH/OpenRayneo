@@ -12,7 +12,8 @@ internal object OfflineRouteProgress {
     data class Progress(val observedAtMs: Long, val remainingMeters: Int,
                         val nextTurn: OfflineWalkingRoute.Turn?, val nextTurnMeters: Int?,
                         val remainingEstimateSeconds: Int?, val lateralMeters: Int,
-                        val followingTurn: OfflineWalkingRoute.Turn? = null)
+                        val followingTurn: OfflineWalkingRoute.Turn? = null,
+                        val currentRoadName: String = "", val nextRoadName: String = "")
     private data class Candidate(val segment: Int, val fraction: Double, val lateral: Double, val along: Double)
     private const val R = 6_371_000.0
     private fun longitudeDelta(a: Double, b: Double): Double {
@@ -152,6 +153,13 @@ internal object OfflineRouteProgress {
                 it.pointIndex>next.pointIndex
             } else null
             val nextDistance=next?.let { (prefix[it.pointIndex]-best.along).coerceAtLeast(0.0).roundToInt() }
+            // A road label is optional display evidence. Never select a name
+            // from an ambiguous GPS corridor or propagate a name across a gap.
+            val roads = route.segmentRoadNames.takeIf { route.provider == "tmap" && it.size == lengths.size }
+            val currentRoad = if (roads == null) "" else
+                plausible.map { roads[it.segment] }.distinct().singleOrNull().orEmpty()
+            val nextRoad = if (roads == null || next == null) "" else
+                roads.getOrNull(next.pointIndex).orEmpty()
             val times=route.pointTimesSeconds
             val estimate=if(times!=null && times.size==points.size && times.last()>times.first()) {
                 val elapsed=times[best.segment]+best.fraction*(times[best.segment+1]-times[best.segment])
@@ -162,7 +170,7 @@ internal object OfflineRouteProgress {
             val nearDestination = !incomplete && end != null && fix.accuracyMeters <= 10.0 &&
                 remaining <= 20.0 && distance(fix.point, end)+fix.accuracyMeters <= 25.0 &&
                 distance(fix.point, points.last())+fix.accuracyMeters <= 25.0
-            return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following),
+            return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following,currentRoad,nextRoad),
                 arrivalCandidate = nearDestination,
                 anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters))
         }

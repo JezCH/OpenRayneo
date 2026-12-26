@@ -5,7 +5,7 @@ package com.openrayneo.android
  * The opaque digest is not a credential or a transport destination. */
 internal object MemoryConsentPolicy {
     data class Target(val routeDigest: String, val label: String, val receiver: Any? = null,
-                      val accountEpoch: Long = 0) {
+                      val accountEpoch: Long = 0, val recipientEpoch: Long = 0) {
         override fun toString() = "MemoryTarget"
     }
     class Consent(val owner: Any, val target: Target, val topicId: String?, val payloadDigest: String) {

@@ -272,7 +272,7 @@ internal object CompanionRecoveryAccess {
             if (live != null || error !in setOf(ScanCallback.SCAN_FAILED_APPLICATION_REGISTRATION_FAILED,
                     ScanCallback.SCAN_FAILED_INTERNAL_ERROR)) return
             val w = watch(c) ?: return
-            val t = target(c) ?: return
+            val t = target(c) ?: run { invalidateUnavailableScan(c); return }
             if (!allowed(c, w)) return
             val now = SystemClock.elapsedRealtime()
             val key = w to t
@@ -283,7 +283,7 @@ internal object CompanionRecoveryAccess {
             return
         }
         val w = watch(c) ?: return
-        val t = target(c) ?: return
+        val t = target(c) ?: run { invalidateUnavailableScan(c); return }
         if (!allowed(c, w)) return
         val results = intent.getParcelableArrayListExtra(BluetoothLeScanner.EXTRA_LIST_SCAN_RESULT, ScanResult::class.java) ?: return
         val expected = identityBytes(t.classic)
@@ -337,8 +337,9 @@ internal object CompanionRecoveryAccess {
             return
         }
         if (intent.action != BluetoothDevice.ACTION_ACL_CONNECTED) return
+        if (!d.address.equals(remembered(c)?.classic, true)) return
         val w = watch(c) ?: return
-        val t = target(c) ?: return
+        val t = target(c) ?: run { invalidateUnavailableScan(c); return }
         if (!d.address.equals(t.classic, true)) return
         if (!aclPresent) aclEpoch++
         aclPresent = true

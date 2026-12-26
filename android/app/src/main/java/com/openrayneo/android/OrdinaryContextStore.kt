@@ -65,7 +65,9 @@ internal class OrdinaryContextStore(context: Context) {
             val snapshot = AboutYouStore(app).readSnapshot()
             return OrdinaryContextPolicy.profile(lease, AboutYouPolicy.shareableFields(snapshot.profile), snapshot.revisions)
         }
-        fun linkedRecords() = TopicStore(app).read().filter { it.id in lease.topicIds }.flatMap { it.recordIds }.toSet()
+        val topicStore = TopicStore(app)
+        val initialTopics = if (lease.topicIds.isNotEmpty()) topicStore.readSnapshot() else null
+        fun linkedRecords() = topicStore.readSnapshot().linkedRecords(lease.topicIds)
         fun eligibleRecords(ids: Set<String>) = repository.referenceSnapshot().filter { it.id in ids &&
             it.endedAt != null && !it.processingPending && !it.audioPending && it.mode != ConversationMode.ENROLL }
         val ruleStore = AboutYouStore(app)
@@ -74,7 +76,7 @@ internal class OrdinaryContextStore(context: Context) {
         fun rulesCurrent() = selected.rules.isEmpty() ||
             ScopedRulePolicy.approved(ruleStore.readRules(), lease.ruleRevisions).containsAll(selected.rules)
         val fields = if (lease.profileHashes.isNotEmpty()) profile() else emptyMap()
-        val linked = if (lease.topicIds.isNotEmpty()) linkedRecords() else emptySet()
+        val linked = initialTopics?.linkedRecords(lease.topicIds).orEmpty()
         val found = if (linked.isEmpty()) MemoryReferencePolicy.Result(emptyList(), false) else {
             val now = System.currentTimeMillis()
             val records = eligibleRecords(linked)
@@ -113,6 +115,10 @@ internal class OrdinaryContextStore(context: Context) {
             OrdinaryContextPolicy.RecordVersion(source.recordId, source.recordRevision, source.segmentId,
                 OrdinaryContextPolicy.hash(source.text))
         }.toSet()
+        val sourceLinks = records.map { it.recordId }.distinct().associateWith { recordId ->
+            checkNotNull(initialTopics).linkVersions(recordId, lease.topicIds)
+        }
+        if (sourceLinks.values.any { it.isEmpty() }) return null
         val profileVersions = checkedFields.keys.associateWith { lease.profileHashes.getValue(it) }
         val ruleVersions = selected.rules.associate { it.id to it.revision }
         fun ruleHash(rule: ScopedRulePolicy.Rule) =
@@ -124,12 +130,15 @@ internal class OrdinaryContextStore(context: Context) {
                 (profileVersions.isEmpty() || profile().keys.containsAll(profileVersions.keys)) &&
                 (ruleVersions.isEmpty() || ScopedRulePolicy.approved(ruleStore.readRules(), ruleVersions)
                     .associate { it.id to ruleHash(it) } == ruleHashes) &&
-                (records.isEmpty() || eligibleRecords(linkedRecords()).let { current ->
-                    records.all { version -> current.any { row ->
-                        row.id == version.recordId && row.revision == version.revision &&
-                            row.segments.any { segment -> segment.id == version.segmentId &&
-                                OrdinaryContextPolicy.hash(segment.text) == version.textHash }
-                    } }
+                (records.isEmpty() || topicStore.readSnapshot().let { currentTopics ->
+                    sourceLinks.all { (id, versions) -> currentTopics.retains(id, lease.topicIds, versions) } &&
+                        eligibleRecords(currentTopics.linkedRecords(lease.topicIds)).let { current ->
+                            records.all { version -> current.any { row ->
+                                row.id == version.recordId && row.revision == version.revision &&
+                                    row.segments.any { segment -> segment.id == version.segmentId &&
+                                        OrdinaryContextPolicy.hash(segment.text) == version.textHash }
+                            } }
+                        }
                 }) && grantCurrent()
         }
         return OrdinaryContextPolicy.Prepared(payload, onMaterialized = onMaterialized) {

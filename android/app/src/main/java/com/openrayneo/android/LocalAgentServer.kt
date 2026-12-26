@@ -797,6 +797,7 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         // only once the bytes were written: a GET that built a body the caller never received, or a
         // readback of a task that has not finished, is not a delivery.
         var handedOver: String? = null
+        var authorizeHarnessHandoff: ((JSONObject) -> Boolean)? = null
         val response: JSONObject = try {
             val input = BufferedInputStream(connection.getInputStream())
             fun line(): String {
@@ -818,7 +819,10 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 val authorized = headers["authorization"]
                 if (request[0] == "GET" && request[1] == "/v1/harness/next") {
                     noteReceiverPoll(owner, authorized)
-                    harness().next { socket === owner && !owner.isClosed && authorized == "Bearer $token" }
+                    val relay = harness()
+                    val stillAuthorized = { socket === owner && !owner.isClosed && authorized == "Bearer $token" }
+                    authorizeHarnessHandoff = { payload -> relay.authorizeHandoff(payload, stillAuthorized) }
+                    relay.next(memoryFenceClient = headers["x-openrayneo-memory-fence"] == "1", authorized = stillAuthorized)
                 } else mainResult {
                     check(socket === owner && !owner.isClosed && authorized == "Bearer $token") { "Agent 엔드포인트가 닫혔거나 토큰이 변경됨" }
                     tasks.values.toList().forEach(::expire)
@@ -891,11 +895,16 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
                 }
             }
         } catch (error: Exception) { code = 400; JSONObject().put("error", error.message ?: "요청이 완료되지 않음") }
-        val bytes = if (code == 202) byteArrayOf() else response.toString().toByteArray(Charsets.UTF_8)
+        var bytes = if (code == 202) byteArrayOf() else response.toString().toByteArray(Charsets.UTF_8)
         try { connection.getOutputStream().apply {
+            val admitted = authorizeHarnessHandoff?.invoke(response) != false
+            if (!admitted) bytes = JSONObject().put("request", JSONObject.NULL).toString().toByteArray(Charsets.UTF_8)
             val reason = when (code) { 200 -> "OK"; 202 -> "Accepted"; 405 -> "Method Not Allowed"; else -> "Error" }
             val allow = if (code == 405) "Allow: POST\r\n" else ""
-            write("HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n${allow}\r\n".toByteArray(Charsets.US_ASCII)); write(bytes); flush()
+            write("HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nCache-Control: no-store\r\nConnection: close\r\n${allow}\r\n".toByteArray(Charsets.US_ASCII))
+            // Header has no private data. Close without a body if revoked.
+            if (admitted && authorizeHarnessHandoff?.invoke(response) == false) return@use
+            write(bytes); flush()
             // The answer left the app: the delivery axis can now say the caller has it.
             handedOver?.let { taskReceipts.noteDelivered(it) }
         } } catch (_: java.io.IOException) { /* Client closed its own request: nothing was delivered. */ }

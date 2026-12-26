@@ -508,7 +508,8 @@ internal class GlassesVoiceTransport(
         send(0x0d, 5, JSONObject().put("text", text).put("final", false))
     }
     fun reply(text: String, query: String, expectedWake: String,
-              navigationHandoff: (() -> Boolean)? = null): Boolean {
+              navigationHandoff: (() -> Boolean)? = null, responseAllowed: (() -> Boolean)? = null): Boolean {
+        if (responseAllowed?.let { runCatching(it).getOrDefault(false) } == false) return false
         if (!nativeActive || wakeId != expectedWake || navigationExit.sent(expectedWake) ||
             (navigationExit.owns(expectedWake) &&
                 (navigationHandoff == null || !ownsCurrentNativeCapture())) ||
@@ -541,7 +542,8 @@ internal class GlassesVoiceTransport(
                 !nativeActive || !peerVoiceOpen || wakeId != expectedWake ||
                 navigationExit.sent(expectedWake)) return
             val (type, payload) = frames[index]
-            send(0x0d, type, payload, onWriteClaim = if (type == 32) completion::answerWriteClaimed else null) { success ->
+            send(0x0d, type, payload, onWriteClaim = if (type == 32) completion::answerWriteClaimed else null,
+                payloadAllowed = if (type == 32) responseAllowed else null) { success ->
                 if (replyCompletion !== completion || wakeId != expectedWake || index != nextIndex) return@send
                 nextIndex++
                 val advance = completion.written(type, success)
@@ -566,7 +568,8 @@ internal class GlassesVoiceTransport(
         return !completion.failed
     }
     private fun send(protocol: Int, type: Int, body: JSONObject,
-                     onWriteClaim: (() -> Unit)? = null, completed: ((Boolean) -> Unit)? = null) {
+                     onWriteClaim: (() -> Unit)? = null, payloadAllowed: (() -> Boolean)? = null,
+                     completed: ((Boolean) -> Unit)? = null) {
         val control = !(protocol == 0x0d && type == 5 && !body.optBoolean("final"))
         val life = when {
             protocol == 0x0f && type == 20 && body.optString("cmd") == "life_log_switch" ->
@@ -585,8 +588,10 @@ internal class GlassesVoiceTransport(
         } else current
         val meta = "0x${protocol.toString(16)} type=$type rc=${body.optInt("rc", -1)}"
         if (control) { trace("음성 이벤트 송신 $meta"); diagnostic("tx $meta") }
-        val claim: () -> Boolean = if (onWriteClaim == null) beforeWrite else {
-            { if (beforeWrite()) { onWriteClaim.invoke(); true } else false }
+        val claim: () -> Boolean = if (onWriteClaim == null && payloadAllowed == null) beforeWrite else {
+            { if (beforeWrite() && payloadAllowed?.let { runCatching(it).getOrDefault(false) } != false) {
+                onWriteClaim?.invoke(); true
+            } else false }
         }
         try { write(ProtocolCodec.display(protocol, sequence++ and 65535, type, body.toString()), claim) { result ->
             if (!current()) {

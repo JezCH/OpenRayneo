@@ -24,6 +24,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
@@ -494,7 +495,8 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                                     monthly = false
                                     recordListState.requestScrollToItem(0)
                                 },
-                                modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp),
+                                modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp)
+                                    .testTag("archive-month-day-$day"),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Column(horizontalAlignment = Alignment.Start,

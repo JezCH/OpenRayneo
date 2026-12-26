@@ -2,7 +2,7 @@
 
 OpenRayneo owns the glasses connection, audio storage, ASR, local speaker processing and record summaries.
 The phone's external Agent decides whether to wait, answer, call tools or run a workflow.
-This revision uses plugin **0.1.10**. Update the companion APK and plugin together for historical-input rejection and review-queue isolation.
+This revision uses plugin **0.1.13**. Update the companion APK and plugin together for historical-input rejection, review-queue isolation, and the private-memory pre-send consent check.
 Architecture and current limitations live in the workspace `.arch/`; operations live in `docs/runbook.md`.
 
 ## Install and connect
@@ -15,10 +15,12 @@ dsh plugin --profile web add /absolute/path/openrayneo-dsh
 
 For builds with the installation-bundle workflow, download the `openrayneo-android-<commit>` artifact from a successful main-branch Android APK run. It contains `app-release.apk`, `openrayneo-validation.apk`, the matching `openrayneo-dsh-*.tgz` and `install-manifest.json` with package, version, SHA-256 hashes and verified certificate fingerprints. `openrayneo-validation.apk` has its own Android package name (`com.openrayneo.android.validation`) so it can be installed beside an older differently signed trial APK **without uninstalling it or deleting its data**. It starts with separate app settings and records; stop the older OpenRayneo bridge before connecting glasses, and grant the validation app its own Bluetooth/notification permissions. It is a test install, not an automatic data migration. Compare the certificate with the installed APK before updating. A fixed CI signing key does not guarantee a match with an older install; do not uninstall to bypass a mismatch. PR builds validate the bundle but do not publish an installation artifact.
 
-For a packaged update, replace the installed plugin directory with `openrayneo-dsh-0.1.10.tgz` contents.
+For a packaged update, replace the installed plugin directory with the matching release's `openrayneo-dsh-0.1.13.tgz` contents. The APK's in-app updater installs only the APK, not the DSH plugin.
 The npm archive has a top-level `package/`; use `--strip-components=1` when extracting into that directory.
 Update the companion APK and restart the DSH engine after replacing plugin code.
 Existing connection credentials and saved phone records remain.
+
+Private-memory questions require the matching companion and a plugin implementing the pre-send check (0.1.13 or later compatible versions). An older plugin can still receive ordinary requests, but the companion does not disclose private memory to it. The check revalidates the authenticated request and current consent immediately before the plugin starts its tool-free model stream. It does not authenticate the provider account or recall information already sent to a provider. If a memory question is refused, check both installed versions and restart the DSH engine; do not disable consent or delete app records to work around the refusal.
 
 In OpenRayneo enable **DSH Go 与外部 Agent → 本机 Agent 入口**, then copy its address and token.
 In DSH Go tap **Connect / 连接眼镜** and allow clipboard access.

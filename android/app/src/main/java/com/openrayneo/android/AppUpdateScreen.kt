@@ -230,6 +230,7 @@ internal fun AppUpdateScreen(model: AppModel) {
             if (updates.checking) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
             if (updates.error.isNotBlank()) Text(updates.error, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             Note("최근 성공: " + updates.lastCheckedLabel())
+            Note("DSH Go를 사용한다면 같은 배포의 DSH 플러그인도 별도로 업데이트한 뒤 DSH 엔진을 재시작하세요. 앱 업데이트는 APK만 설치합니다. 기억 전송 보호는 호환 플러그인(0.1.13 이상)이 필요하며, 구형 플러그인에는 개인 기억을 전달하지 않습니다.")
             if (job == null && status.isNotBlank()) Text(status)
             if (job == null && AppUpdateInstall.sessionId == null && AppUpdateInstall.status.isNotBlank()) Text(AppUpdateInstall.status)
             if (updates.downloading) Note("화면을 나가도 앱이 실행되는 동안 다운로드를 계속합니다.")
