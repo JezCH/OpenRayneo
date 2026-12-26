@@ -258,8 +258,8 @@ internal class ConnectionSupervisor(
     private fun onSelectedReachable(addressForEvent: () -> String, associationStillCurrent: (() -> Boolean)?, source: String = "acl-live", ble: String? = null) {
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly ||
-            state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting ||
-            !adapterEnabled()) return
+            state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting) return
+        if (!observeRecoveryAvailable()) return
         val address = addressForEvent()
         if (!address.equals(expected.classicAddress, true) &&
             !address.equals(expected.bluetooth.address, true)) return
@@ -336,11 +336,12 @@ internal class ConnectionSupervisor(
         if (closed || target?.classicAddress == null || !requireCompanionRecovery()) return
         clearWatchDeadline()
         waiting = true; automatic = false
-        val detail = if (adapterEnabled()) "안경 미연결 · 자동 재연결 대기" else "안경 미연결 · 블루투스 또는 근처 기기 권한 확인"
+        val available = observeRecoveryAvailable()
+        val detail = if (available) "안경 미연결 · 자동 재연결 대기" else "안경 미연결 · 블루투스 또는 근처 기기 권한 확인"
         publish(LinkState(LinkPhase.DISCONNECTED, detail, reason, reconnectWaiting = true))
         main.removeCallbacks(retry)
         watchScheduled = false; watching = false
-        if (adapterEnabled()) { watchScheduled = true; main.postDelayed(retry, delay) }
+        if (observeRecoveryAvailable()) { watchScheduled = true; main.postDelayed(retry, delay) }
     }
     // A revoked permission or unavailable adapter is not evidence of an unpaired device.
     private fun bondRemoved(): Boolean {
@@ -386,14 +387,19 @@ internal class ConnectionSupervisor(
         deferredWakes.remove("acl")
     }
 
+    // Every observed unavailable interval retires ACL evidence, even when
+    // the permission refresh/broadcast is coalesced before the delayed retry.
+    private fun observeRecoveryAvailable(): Boolean {
+        if (adapterEnabled()) return true
+        retireUnavailableAclWake()
+        CompanionRecoveryAccess.invalidateUnavailableScan(context)
+        return false
+    }
+
     private fun startWatch(rearm: Boolean = false) {
         val expected = target ?: return
         if (closed || !waiting || automatic) return
-        if (!adapterEnabled()) {
-            retireUnavailableAclWake()
-            CompanionRecoveryAccess.invalidateUnavailableScan(context)
-            return
-        }
+        if (!observeRecoveryAvailable()) return
         clearWatchDeadline()
         if (bondRemoved()) { stopForRemovedBond(); return }
         // Reuse the existing bounded watch cadence to recover an OS scan error.
@@ -493,8 +499,8 @@ internal class ConnectionSupervisor(
      * No repeated background probe, no parallel scan/GATT, no new pairing. */
     fun foregroundResumed() {
         val expected = target ?: return
-        if (closed || !waiting || automatic || bleOnly || !adapterEnabled() ||
-            state.phase != LinkPhase.DISCONNECTED || !confirmedBond(expected)) return
+        if (closed || !waiting || automatic || bleOnly || state.phase != LinkPhase.DISCONNECTED) return
+        if (!observeRecoveryAvailable() || !confirmedBond(expected)) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - maxOf(lastAutomaticAttemptAt, lastCompanionAttemptAt) < 300_000L) return
         // A partial window is not additional silence, but actual observed
@@ -518,11 +524,9 @@ internal class ConnectionSupervisor(
     }
     fun permissionsChanged() {
         if (closed) return
-        val available = adapterEnabled()
-        if (!available) CompanionRecoveryAccess.invalidateUnavailableScan(context)
+        val available = observeRecoveryAvailable()
         if (!waiting || automatic || target == null) return
         if (!available) {
-            retireUnavailableAclWake()
             clearWatchDeadline()
             main.removeCallbacks(retry); watchScheduled = false; watching = false; transport.stopPresenceWatch()
         } else if (!watchScheduled && !watching) scheduleWatch(1_000)
