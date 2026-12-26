@@ -16,6 +16,22 @@ val asrCpuProfile = providers.gradleProperty("openrayneo.asrCpuProfile").orNull?
     parts.map { requireNotNull(it) }
 }
 
+// A same-source CPU baseline and explicit CPU profiles must use the local
+// experiment package, never the separately signed distribution validation app.
+val cpuTrialRequested = providers.gradleProperty("openrayneo.asrTrial").orNull?.let {
+    require(it == "true") { "openrayneo.asrTrial accepts true only" }
+    true
+} ?: false
+val cpuTrial = cpuTrialRequested || asrCpuProfile != null
+if (cpuTrial) {
+    require(System.getenv("OPENRAYNEO_QNN_LOCAL_ONLY") == "1" &&
+        System.getenv("CI").isNullOrEmpty() && System.getenv("GITHUB_ACTIONS").isNullOrEmpty() &&
+        System.getenv("OPENRAYNEO_SIGNING_KEYSTORE").isNullOrEmpty() &&
+        System.getenv("OPENRAYNEO_FIXED_SIGNING") != "true") {
+        "CPU ASR comparison is local only; CI/distribution is forbidden"
+    }
+}
+
 // An official alternate Nemotron archive is materialized and metadata-checked
 // by the existing speech asset script, then overlays only the validation variant.
 val nemotronTrialMs = providers.gradleProperty("openrayneo.nemotronTrialMs").orNull?.also {
@@ -92,13 +108,18 @@ android {
             initWith(getByName("release"))
             applicationIdSuffix = ".validation"
             versionNameSuffix = "-validation"
+            manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
+            if (cpuTrial) {
+                applicationIdSuffix = ".validation.asrtrial"
+                versionNameSuffix = "-validation-asrtrial-baseline"
+                manifestPlaceholders["appLabel"] = "OpenRayneo (ASR 실험)"
+            }
             asrCpuProfile?.let { (nemotron, senseVoice, beam) ->
                 buildConfigField("int", "ASR_NEMOTRON_THREADS", nemotron.toString())
                 buildConfigField("int", "ASR_SENSEVOICE_THREADS", senseVoice.toString())
                 buildConfigField("int", "ASR_ZIPFORMER_BEAM_PATHS", beam.toString())
-                versionNameSuffix = "-validation-cpu-n${nemotron}-s${senseVoice}-b${beam}"
+                versionNameSuffix = "-validation-asrtrial-cpu-n${nemotron}-s${senseVoice}-b${beam}"
             }
-            manifestPlaceholders["appLabel"] = "OpenRayneo (검증용)"
             manifestPlaceholders["qnnTrialEnabled"] = "false"
             nemotronTrialMs?.let { ms ->
                 applicationIdSuffix = ".validation.asrtrial"
