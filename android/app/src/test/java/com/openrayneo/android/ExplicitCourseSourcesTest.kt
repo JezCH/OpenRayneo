@@ -124,6 +124,29 @@ class ExplicitCourseSourcesTest {
         assertEquals(listOf(true, false), calls)
     }
 
+    @Test fun measuredHeadingMiniMapShowsMoreAheadAndKeepsLookupRotationSafe() {
+        for (bearing in listOf(0f, 90f, 180f, 270f, 359f)) {
+            val v = NativeCourseRaster.viewport(184, 90, true, bearing)
+            assertEquals(92f, v.anchorX, 0f)
+            assertEquals(60f, v.anchorY, 0f)
+            assertEquals(-bearing, v.rotation, 0f)
+            assertTrue(v.anchorY > 90 - v.anchorY)
+            for (x in listOf(0.0, 184.0)) for (y in listOf(0.0, 90.0)) {
+                assertTrue(v.radiusPixels(184, 90) + 1e-9 >=
+                    kotlin.math.hypot(x - v.anchorX, y - v.anchorY))
+            }
+        }
+        for (bearing in listOf(null, Float.NaN, Float.POSITIVE_INFINITY, -1f, 360f)) {
+            val v = NativeCourseRaster.viewport(184, 90, true, bearing)
+            assertEquals(45f, v.anchorY, 0f)
+            assertEquals(0f, v.rotation, 0f)
+        }
+        val overview = NativeCourseRaster.viewport(540, 220, false, 90f)
+        assertEquals(270f, overview.anchorX, 0f)
+        assertEquals(110f, overview.anchorY, 0f)
+        assertEquals(0f, overview.rotation, 0f)
+    }
+
     @Test fun importedCourseFollowsGeometryWithoutInventedGuidance() {
         val course=NaverWalkingCourse.Course(listOf(start,middle,end))
         val r=checkNotNull(GpxCourseRoute.from(course))
