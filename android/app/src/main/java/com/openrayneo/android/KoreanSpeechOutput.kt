@@ -26,9 +26,56 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
     private val audio = context.getSystemService(AudioManager::class.java)
     private val attributes = AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build()
     private var playback: Playback? = null
+    // A silent, text-free engine lease, never an audio owner. Main-thread only.
+    private var preparation: Preparation? = null
+
+    private inner class Preparation {
+        var engine: TextToSpeech? = null
+        var ready = false
+        var claimed: Playback? = null
+        val expiry = Runnable { if (preparation === this) cancelPreparation() }
+    }
+
+    /** Called only for an admitted, explicitly configured future voice turn.
+     * No text, synthesis, audio focus, route override or playback is started here. */
+    fun prepare() {
+        if (closed || playback != null || preparation != null) return
+        val warm = Preparation()
+        preparation = warm
+        main.postDelayed(warm.expiry, 20_000L)
+        try {
+            warm.engine = TextToSpeech(context) { result -> main.post { prepared(warm, result) } }
+        } catch (_: Exception) {
+            cancelPreparation()
+        }
+    }
+
+    fun cancelPreparation() {
+        val warm = preparation ?: return
+        preparation = null
+        main.removeCallbacks(warm.expiry)
+        val engine = warm.engine
+        warm.engine = null
+        runCatching { engine?.shutdown() }
+    }
+
+    private fun prepared(warm: Preparation, result: Int) {
+        // If speak claimed the still-starting engine, only the playback
+        // owner may use it. Late or duplicate callbacks cannot start sound.
+        warm.claimed?.let { p -> initialize(p, result); return }
+        if (closed || preparation !== warm || warm.ready) return
+        val engine = warm.engine ?: return
+        if (result != TextToSpeech.SUCCESS || !selectOfflineVoice(engine)) {
+            cancelPreparation()
+            return
+        }
+        warm.ready = true
+        main.removeCallbacks(warm.expiry)
+        main.postDelayed(warm.expiry, 30_000L)
+    }
 
     private inner class Playback(val token: Long, val parts: List<String>, val rate: Float,
-                                 val pitch: Float, val headphonesOnly: Boolean) {
+                                 val pitch: Float, val headphonesOnly: Boolean, val requestCurrent: () -> Boolean) {
         var engine: TextToSpeech? = null
         var timeout: Runnable? = null
         var partIndex = 0
@@ -69,24 +116,28 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
 
     private fun verifyRoute(p: Playback): Boolean {
         if (!owns(p)) return false
-        if (!allowed()) finish(p, "다른 음성·기록 기능이 시작되어 재생을 중지했습니다")
+        if (!runCatching { p.requestCurrent() }.getOrDefault(false))
+            finish(p, "현재 응답의 재생 권한이 만료되어 음성을 중지했습니다")
+        else if (!allowed()) finish(p, "다른 음성·기록 기능이 시작되어 재생을 중지했습니다")
         else if (p.headphonesOnly && !safeRoute()) finish(p, "이어폰 출력 경로가 변경되어 음성을 중지했습니다")
         return owns(p)
     }
 
-    fun speak(text: String, rate: Float = 1f, pitch: Float = 1f, headphonesOnly: Boolean = true) {
-        check(!closed && allowed()) { "현재 음성 출력 권한을 확인하세요" }
+    fun speak(text: String, rate: Float = 1f, pitch: Float = 1f, headphonesOnly: Boolean = true,
+              requestCurrent: () -> Boolean = { true }) {
+        check(!closed && allowed() && runCatching { requestCurrent() }.getOrDefault(false)) { "현재 음성 출력 권한을 확인하세요" }
         val parts = SpeechOutputPlan.chunks(text, TextToSpeech.getMaxSpeechInputLength())
         require(rate.isFinite() && pitch.isFinite()) { "음성 속도와 높이를 확인하세요" }
         // Validate the new request before replacing a current playback. Retire its
         // resources silently, then publish the new state once.
         playback?.let { finish(it, "음성 재생 교체", notify = false) }
         if (headphonesOnly && !safeRoute()) {
+            cancelPreparation()
             status = "이어폰 미디어 출력을 확인하세요. 스피커로 자동 재생하지 않습니다"
             changed(); return
         }
         val p = Playback(++generation, parts, rate.coerceIn(0.75f, 1.5f),
-            pitch.coerceIn(0.75f, 1.25f), headphonesOnly)
+            pitch.coerceIn(0.75f, 1.25f), headphonesOnly, requestCurrent)
         playback = p
         status = "한국어 오프라인 음성 준비 중"
         changed()
@@ -100,6 +151,19 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         }
         main.post(p.routeWatch)
         armTimeout(p, 20_000L, null)
+        val warm = preparation
+        if (warm != null && warm.engine != null) {
+            // Move the single engine into the existing playback owner.
+            // No second initialization when the answer arrives during warm-up.
+            preparation = null
+            main.removeCallbacks(warm.expiry)
+            p.engine = warm.engine
+            warm.engine = null
+            warm.claimed = p
+            if (warm.ready) initialize(p, TextToSpeech.SUCCESS)
+            return
+        }
+        cancelPreparation()
         try {
             p.engine = TextToSpeech(context) { result -> main.post { initialize(p, result) } }
         } catch (_: Exception) {
@@ -120,6 +184,13 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         main.postDelayed(timer, delay)
     }
 
+    private fun selectOfflineVoice(tts: TextToSpeech): Boolean {
+        val voice = runCatching { tts.voices.orEmpty().filter { it.locale.language == "ko" && !it.isNetworkConnectionRequired &&
+            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }
+            .sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "KR" }.thenByDescending { it.quality }).firstOrNull() }.getOrNull()
+        return voice != null && runCatching { tts.setVoice(voice) }.getOrDefault(TextToSpeech.ERROR) == TextToSpeech.SUCCESS
+    }
+
     private fun initialize(p: Playback, result: Int) {
         // A second or delayed init callback cannot restart an utterance.
         if (!owns(p) || !p.initializing) return
@@ -127,10 +198,7 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         p.initializing = false
         if (result != TextToSpeech.SUCCESS) { finish(p, "휴대폰 TTS 엔진을 초기화하지 못했습니다"); return }
         if (!verifyRoute(p)) return
-        val voice = runCatching { tts.voices.orEmpty().filter { it.locale.language == "ko" && !it.isNetworkConnectionRequired &&
-            TextToSpeech.Engine.KEY_FEATURE_NOT_INSTALLED !in it.features.orEmpty() }
-            .sortedWith(compareByDescending<android.speech.tts.Voice> { it.locale.country == "KR" }.thenByDescending { it.quality }).firstOrNull() }.getOrNull()
-        if (voice == null || runCatching { tts.setVoice(voice) }.getOrDefault(TextToSpeech.ERROR) != TextToSpeech.SUCCESS) {
+        if (!selectOfflineVoice(tts)) {
             finish(p, "설치된 오프라인 한국어 음성이 없습니다. 휴대폰 TTS 설정에서 한국어 음성을 설치하세요."); return
         }
         if (runCatching { tts.setSpeechRate(p.rate) == TextToSpeech.SUCCESS &&
@@ -205,6 +273,6 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         status = message
         if (notify) changed()
     }
-    fun stop() { playback?.let { finish(it, "음성 재생을 중지했습니다") } }
-    fun close() { closed = true; playback?.let { finish(it, "음성 출력 종료", notify = false) } }
+    fun stop() { cancelPreparation(); playback?.let { finish(it, "음성 재생을 중지했습니다") } }
+    fun close() { closed = true; cancelPreparation(); playback?.let { finish(it, "음성 출력 종료", notify = false) } }
 }
