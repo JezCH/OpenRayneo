@@ -3733,7 +3733,11 @@ internal class BridgeService : Service() {
         // deferred launch. The notification HUD requires an explicit selection.
         NaverVoiceLaunch.onOpened = null
         agent = MobileAgent(settings, conversations.repository, chatContinuity, { question -> ordinaryContextProvider(question, false) }, { question, answer, input -> deliverExternalVoice(question, answer, input) }, ::notifyUI, { name, args, allowed, completion -> agentServer.selectedTool(name, args, allowed, completion) },
-            profileCurrent = { payload -> !destroyed && !migration.state.busy && AboutYouStore(this).currentAgentView(payload) }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
+            profileCurrent = { payload -> !destroyed && !migration.state.busy && AboutYouStore(this).currentAgentView(payload) },
+            profileRevision = {
+                check(!destroyed && !migration.state.busy)
+                ToolTaskReceipts.canonical(JSONObject(AboutYouStore(this).readSnapshot().revisions))
+            }) { question, answer -> completed(AnswerSource.MOBILE_AGENT, question, answer) }
         agent.harness.diagnostic = { stage -> diagnosticEvent("agent-request", stage) }
         if (AiModelSelection.legacy(settings.read()) && settings.read().optBoolean("localAgentEnabled")) {
             runCatching { agentServer.start() }.onFailure { onLog("AI 연결 초기화 실패 · 나머지 기능은 계속 사용 가능") }
@@ -5663,6 +5667,8 @@ internal class BridgeService : Service() {
         !voiceTransport.nativeActive && !state.disconnecting && !migration.state.busy &&
         !teleprompter.state.smartFollow && followUpExtraction == null
     fun aiModelChanged() {
+        chatContinuity.retireMemoryContextForRecipientChange()
+        agent.retireMemoryAnswer()
         clearNativeRouteCorrection()
         cancelNativeChat(); resetAmbientWake(); cancelKoreanWake(); clearReplyCoachContext()
         resetAgentProbe()
@@ -5981,6 +5987,8 @@ internal class BridgeService : Service() {
                 active.activeRecord?.id == request.recordId && !destroyed && foreground &&
                 state.link.phase == LinkPhase.FULL && !state.disconnecting) {
                 diagnosticEvent("ai-tool", "local-read=$statusQuestion")
+                val sharedReplay = if (statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER)
+                    chatContinuity.latestReplay(wearable = true) else null
                 val answer = when (statusQuestion) {
                     NativeStatusQuestion.Kind.DEVELOPMENT_REPORT -> requestDevelopmentReport()
                     NativeStatusQuestion.Kind.SELF_STATUS -> selfStatusAnswer()
@@ -5995,7 +6003,7 @@ internal class BridgeService : Service() {
                     NativeStatusQuestion.Kind.PHONE_BATTERY -> readPhoneBatteryStatus()
                     NativeStatusQuestion.Kind.PHONE_STATUS -> readPhoneStatus().answer()
                     NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER -> codex.delegationAnswer()
-                    NativeStatusQuestion.Kind.SHARED_ANSWER -> chatContinuity.latestAnswer()
+                    NativeStatusQuestion.Kind.SHARED_ANSWER -> checkNotNull(sharedReplay).text
                 }
                 if (statusQuestion == NativeStatusQuestion.Kind.PC_DELEGATION_ANSWER ||
                     statusQuestion == NativeStatusQuestion.Kind.SHARED_ANSWER || statusQuestion == NativeStatusQuestion.Kind.PHONE_STATUS ||
@@ -6004,7 +6012,7 @@ internal class BridgeService : Service() {
                     (statusQuestion == NativeStatusQuestion.Kind.WORK && NativeStatusQuestion.decisionBrief(request.text))) {
                     // Explicit read in the current native wake only; no derived
                     // record, shared memory, provider context or delayed notification.
-                    val accepted = voiceTransport.reply(answer, request.text, wake)
+                    val accepted = voiceTransport.reply(answer, request.text, wake, responseAllowed = sharedReplay?.allowed)
                     diagnosticEvent("ai-routing", "explicit-replay=$statusQuestion accepted=$accepted peerHudUnknown=true")
                 } else {
                     input.put("derivedId", java.util.UUID.randomUUID().toString())
@@ -6266,12 +6274,42 @@ internal class BridgeService : Service() {
         // Do not persist automatic context or ordinary chat history in a task.
         // Only the original current utterance can become an execution request.
         val taskInput = if (routeTools) JSONObject(input.toString()) else null
-        val continuityTicket = if (unmixed) chatContinuity.ticket(request.text) else null
-        val auto = if (unmixed) ordinaryContextProvider(request.text, true) else null
+        val withoutMemory = ChatContinuity.withoutMemoryQuestion(request.text) != null
+        val continuityTicket = if (unmixed && !withoutMemory)
+            chatContinuity.ticket(request.text, wearable = true, includeMemory = true) else null
+        val auto = if (unmixed && !withoutMemory) ordinaryContextProvider(request.text, true) else null
         input.put("purpose", "explicit_question").put("question", request.text).put("nativeChat", true)
-            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (!unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
+            .put("history", continuityTicket?.let { ChatContinuityStore.json(it.turns) } ?: org.json.JSONArray((if (withoutMemory || !unmixed || chatContinuity.state.enabled || chatContinuity.error.isNotEmpty()) emptyList() else nativeChatHistory).map { (q, a) ->
                 JSONObject().put("question", q).put("answer", a)
             }))
+        val recipientEpoch = chatContinuity.recipientGeneration()
+        var responseMemoryGuard: (() -> Boolean)? = null
+        fun finishOrdinary(reply: String, usedTools: Boolean) {
+            val memory = ChatContinuity.memoryUse(continuityTicket, auto, true)
+            val responseGuard = responseMemoryGuard
+            val privateReply = memory.included || responseGuard != null
+            fun replyCurrent() = memory.current() &&
+                responseGuard?.let { runCatching(it).getOrDefault(false) } != false && memory.current()
+            if (!replyCurrent()) {
+                respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다")
+                return
+            }
+            if (ChatContinuity.reusable(unmixed && !withoutMemory, usedTools,
+                    privateReply && (memory.dependencies == null || !memory.included))) {
+                chatContinuity.remember(continuityTicket, "glasses", request.text, reply, memory.dependencies)
+                if (!privateReply && !chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
+                    nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
+                    while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
+                }
+            }
+            if (privateReply) {
+                // Never write private output as RecordDerived, previousReply,
+                // a notification or a disconnected generic HUD fallback.
+                if (token == nativeChatGeneration && current() && replyCurrent())
+                    voiceTransport.reply(reply, request.text, wake, responseAllowed = ::replyCurrent)
+                else respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다")
+            } else deliverExternalVoice(request.text, reply, input)
+        }
         if (directTools) {
             // Tool permission is also read by the selected-model worker.
             val acceptedVoiceRoute = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -6281,13 +6319,18 @@ internal class BridgeService : Service() {
             var routeReplyDelivered = false // main-thread owned
             // No automatic attachment or work proposal may survive merely because
             // ordinary dialogue sharing was enabled. Never retry the inference.
-            nativeChatTryDetach = if (continuityTicket != null && auto == null)
+            nativeChatTryDetach = if (continuityTicket != null && !continuityTicket.hasMemory && auto == null)
                 ({ !acceptedVoiceRoute.get() && toolAuthority.compareAndSet(0, 2) }) else null
             try {
                 nativeChatRequest = agent.harness.submit(request.text, KoreanLanguage.withAnswerPolicy(
                     "현재 명시적 요청에만 답하거나 필요한 앱 기능을 실행하세요. 이전 대화는 참고일 뿐입니다. 현재 안경 내비의 연결, 오류 원인, 실행 가능 여부를 묻는다면 navigation_status로 실제 상태를 조회하고 그 결과에 근거해 답하세요. 설정 누락을 펌웨어 고장으로 단정하지 마세요." +
                         limit + (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                     kind = "hint", input = input, hintLifetimeMs = MobileAgent.CHAT_TIMEOUT_MS, automaticContext = auto,
+                    inheritedHistory = continuityTicket?.takeIf { it.hasMemory },
+                    onResponseMemory = { guard ->
+                        responseMemoryGuard = { chatContinuity.recipientGeneration() == recipientEpoch &&
+                            guard() && chatContinuity.recipientGeneration() == recipientEpoch }
+                    },
                     toolPermission = {
                         val allowed = !nativeChatDetached && !acceptedVoiceRoute.get() &&
                             token == nativeChatGeneration && current() &&
@@ -6322,7 +6365,8 @@ internal class BridgeService : Service() {
                         // still-consented shared chat turn may be committed.
                         val reply = result.getOrNull()?.trim()
                         val saved = if (!destroyed && foreground && toolAuthority.get() == 2 &&
-                            !acceptedVoiceRoute.get() && auto == null &&
+                            !acceptedVoiceRoute.get() && auto == null && continuityTicket?.hasMemory != true &&
+                            responseMemoryGuard == null &&
                             settings.read().optString("nativeConversationKey") == contextKey &&
                             ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), false) &&
                             !reply.isNullOrBlank() && reply != "[PASS]")
@@ -6352,14 +6396,7 @@ internal class BridgeService : Service() {
                         respond(result.exceptionOrNull()?.message?.take(180) ?: "AI 요청 실패 또는 만료")
                         return@submit
                     }
-                    if (ChatContinuity.reusable(unmixed, input.optBoolean("directUsedTools"), auto?.mayIncludeMemory == true)) {
-                        chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
-                        if (!chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
-                            nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
-                            while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
-                        }
-                    }
-                    deliverExternalVoice(request.text, reply, input)
+                    finishOrdinary(reply, input.optBoolean("directUsedTools"))
                     notifyUI()
                 }
                 notifyUI()
@@ -6376,6 +6413,7 @@ internal class BridgeService : Service() {
                 KoreanLanguage.withAnswerPolicy(NativeExplicitVoicePolicy.prompt(routeTools) + limit +
                     (if (auto != null) "\n" + OrdinaryContextPolicy.INSTRUCTION else ""), cfg.optString("answerLanguage")),
                 kind = "hint", input = input, hintLifetimeMs = ProactiveHintPolicy.MAX_AGE_MS, automaticContext = auto,
+                inheritedHistory = continuityTicket?.takeIf { it.hasMemory },
                 diagnosticTextAllowed = unmixed) { result ->
                 if (token != nativeChatGeneration) { diagnosticEvent("ai-routing", "native callback superseded"); return@submit }
                 nativeChatRequest = null
@@ -6387,10 +6425,19 @@ internal class BridgeService : Service() {
                     respond(if (failure is AssistantQuestionCancelled) failure.message.orEmpty() else "AI 응답 실패 또는 만료")
                     return@submit
                 }
+                val memory = ChatContinuity.memoryUse(continuityTicket, auto, true)
+                if (!memory.current()) {
+                    respond("기억 참조 범위가 변경되어 AI 응답을 표시하지 않습니다"); return@submit
+                }
                 val decision = NativeExplicitVoicePolicy.decode(raw, routeTools)
                 if (decision == null) { respond("AI 응답 형식을 확인하지 못했습니다. 다시 질문해 주세요."); return@submit }
                 val reply = when (decision) {
                     NativeExplicitVoicePolicy.Decision.Agent -> {
+                        // Private dialogue is not authority for a durable task.
+                        if (memory.included) {
+                            respond(ChatContinuity.SEPARATE_TOOL_REQUEST)
+                            return@submit
+                        }
                         // Model chooses whether the explicit utterance needs tools.
                         // Recheck live authorization and current model before any task.
                         if (!routeTools || taskInput == null || !current() ||
@@ -6420,14 +6467,7 @@ internal class BridgeService : Service() {
                     }
                     is NativeExplicitVoicePolicy.Decision.Answer -> decision.text
                 }
-                if (ChatContinuity.reusable(unmixed, false, auto?.mayIncludeMemory == true)) {
-                    chatContinuity.remember(continuityTicket, "glasses", request.text, reply)
-                    if (!chatContinuity.state.enabled && chatContinuity.error.isEmpty()) {
-                        nativeChatHistory.add(request.text.take(1000) to reply.take(1800))
-                        while (nativeChatHistory.size > 4) nativeChatHistory.removeAt(0)
-                    }
-                }
-                deliverExternalVoice(request.text, reply, input)
+                finishOrdinary(reply, usedTools = false)
                 notifyUI()
             }
             notifyUI()
@@ -8522,7 +8562,8 @@ internal class BridgeService : Service() {
             check(!agent.running) { "현재 AI 답변을 기다리거나 작업 목록을 확인하세요" }
             phoneNavigationContext?.let { it.phoneTurn = null; it.presentedCandidateToken = null }
             invalidateAnswer(source); voiceReply = null
-            agent.completeLocal(text, chatContinuity.latestAnswer(), retainHistory = false)
+            val replay = chatContinuity.latestReplay(wearable = false)
+            agent.completeLocal(text, replay.text, retainHistory = false, answerGuard = replay.allowed)
             return
         }
         if (source == AnswerSource.MOBILE_AGENT && references == null && memoryAllowed == null &&
@@ -8682,13 +8723,14 @@ internal class BridgeService : Service() {
         val store = OrdinaryContextStore(this)
         val grant = runCatching { store.read() }.getOrNull() ?: return null
         if (!grant.allows(wearable)) return null
+        val recipientEpoch = chatContinuity.recipientGeneration()
         val target = runCatching { memoryConsentTarget() }.getOrNull() ?: return null
         val repository = conversations.repository
         return OrdinaryContextPolicy.Turn { materialized ->
             store.prepare(grant, question, wearable, repository, onMaterialized = materialized) {
-                !destroyed && !migration.state.busy && runCatching {
+                !destroyed && !migration.state.busy && chatContinuity.recipientGeneration() == recipientEpoch && runCatching {
                     val current = memoryConsentTarget()
-                    current == target && current.receiver === target.receiver
+                    current == target && current.receiver === target.receiver && chatContinuity.recipientGeneration() == recipientEpoch
                 }.getOrDefault(false)
             }
         }
@@ -8756,25 +8798,41 @@ internal class BridgeService : Service() {
     fun memoryConsentTarget(): MemoryConsentPolicy.Target {
         check(!destroyed) { "연결 서비스를 다시 확인하세요" }
         val cfg = settings.read()
+        val recipientEpoch = chatContinuity.recipientGeneration()
         if (AiModelSelection.legacy(cfg)) {
             val receiver = checkNotNull(agentServer.memoryReceiverIdentity()) { "로컬 Agent 연결을 확인하세요" }
             return MemoryConsentPolicy.Target(
                 TaskReceiptBook.fingerprint(AiModelSelection.LEGACY, cfg.optString("mobileAgentBackend"), cfg.optString("localAgentPort")),
-                "로컬 Agent 연결 (외부 모델·계정은 앱에서 확인 불가)", receiver)
+                "로컬 Agent 연결 (외부 모델·계정은 앱에서 확인 불가)", receiver, recipientEpoch = recipientEpoch)
         }
         val profile = checkNotNull(AiModelSelection.direct(cfg)) { "선택 AI 연결을 확인하세요" }
         val epoch = if (profile.id == AiModelSelection.CHATGPT_PLAN) ChatGptSubscription.memoryConsentEpoch() else 0L
         return MemoryConsentPolicy.Target(
             if (profile.usesResponses) TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key, profile.apiProtocol.wire)
             else TaskReceiptBook.fingerprint(profile.id, profile.url, profile.model, profile.key),
-            AiModelSelection.label(cfg) + " · " + profile.model, accountEpoch = epoch)
+            AiModelSelection.label(cfg) + " · " + profile.model, accountEpoch = epoch, recipientEpoch = recipientEpoch)
     }
+    private data class MemoryAttachment(val references: JSONObject, val digest: String)
+
     private fun memoryReferences(question: String, selected: MemoryReferencePolicy.Result,
-        profile: Map<String, String>, topicId: String?): JSONObject {
+        profile: Map<String, String>, topicId: String?): MemoryAttachment {
         require(question.isNotBlank() && question.length <= 2000 && selected.hits.size <= MemoryReferencePolicy.MAX_RESULTS &&
             (selected.hits.isNotEmpty() || profile.isNotEmpty()))
-        val verifiedProfile = if (profile.isEmpty()) emptyMap() else AboutYouPolicy.validateSelection(AboutYouStore(this).read(), profile)
-        check(!destroyed && !migration.state.busy && MemoryReferenceSearch.current(selected, questionMemorySnapshot(topicId), topicId, memoryPersonRevisions())) {
+        check(!destroyed && !migration.state.busy) { "기록 이전 또는 연결 상태를 먼저 확인하세요" }
+        val profileSnapshot = if (profile.isEmpty()) null else AboutYouStore(this).readSnapshot()
+        val verifiedProfile = profileSnapshot?.let { AboutYouPolicy.validateSelection(it.profile, profile) }.orEmpty()
+        val topicSnapshot = topicId?.let { id ->
+            TopicStore(this).readSnapshot().also { snapshot ->
+                check(snapshot.topics.any { it.id == id }) { "선택한 주제가 변경되었습니다" }
+            }
+        }
+        val rows = conversations.repository.referenceSnapshot().let { records ->
+            if (topicId == null) records else {
+                val linked = checkNotNull(topicSnapshot).linkedRecords(setOf(topicId))
+                records.filter { it.id in linked }
+            }
+        }
+        check(!destroyed && !migration.state.busy && MemoryReferenceSearch.current(selected, rows, topicId, memoryPersonRevisions())) {
             "원본 기록 또는 주제 범위가 변경되었습니다. 다시 검색하고 선택하세요"
         }
         val references = MemoryReferenceSearch.json(selected)
@@ -8782,17 +8840,33 @@ internal class BridgeService : Service() {
         if (verifiedProfile.isNotEmpty()) references.put("userProfile", JSONObject().apply {
             verifiedProfile.forEach { (key, value) -> put(key, value) }
         }).put("profileSource", "user_entered")
-        return references
+        // Bind the local one-shot consent to identities, not merely equal text.
+        // These revision tokens remain in the local digest, never in references.
+        val linkRevisions = JSONObject()
+        if (topicId != null) {
+            val selectedIds = selected.hits.flatMap { hit ->
+                listOfNotNull(hit.source.recordId, hit.topicLink?.anchorRecordId)
+            }.toSet()
+            for (id in selectedIds) {
+                val link = checkNotNull(checkNotNull(topicSnapshot).linkVersions(id, setOf(topicId)).singleOrNull()) {
+                    "선택한 주제 연결이 변경되었습니다"
+                }
+                linkRevisions.put(id, link.revision ?: JSONObject.NULL)
+            }
+        }
+        val localRevisions = JSONObject()
+            .put("profile", JSONObject(verifiedProfile.keys.associateWith { profileSnapshot?.revisions?.get(it).orEmpty() }))
+            .put("links", linkRevisions)
+        return MemoryAttachment(references, TaskReceiptBook.fingerprint(question, ToolTaskReceipts.canonical(references),
+            ToolTaskReceipts.canonical(localRevisions)))
     }
-    private fun memoryDigest(question: String, references: JSONObject) =
-        TaskReceiptBook.fingerprint(question, ToolTaskReceipts.canonical(references))
 
     fun prepareMemoryConsent(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, shownTarget: MemoryConsentPolicy.Target): MemoryConsentPolicy.Consent {
         val target = memoryConsentTarget()
         check(target == shownTarget && target.receiver === shownTarget.receiver) { "전송 대상이 바뀌었습니다. 다시 확인하세요" }
         return MemoryConsentPolicy.Consent(this, target, topicId,
-            memoryDigest(question, memoryReferences(question, selected, profile, topicId)))
+            memoryReferences(question, selected, profile, topicId).digest)
     }
     fun submitMemoryQuestion(question: String, selected: MemoryReferencePolicy.Result, profile: Map<String, String>,
         topicId: String?, consent: MemoryConsentPolicy.Consent) {
@@ -8812,12 +8886,16 @@ internal class BridgeService : Service() {
         check(localKind != NativeStatusQuestion.Kind.SELF_STATUS) {
             "시스템 상태는 기억 첨부 없이 직접 조회하세요."
         }
-        val references = memoryReferences(question, selected, profile, topicId)
+        val attachment = memoryReferences(question, selected, profile, topicId)
+        val references = attachment.references
+        val recipientEpoch = chatContinuity.recipientGeneration()
         fun authorized(): Boolean = runCatching {
-            MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,
-                memoryDigest(question, memoryReferences(question, selected, profile, topicId)))
+            chatContinuity.recipientGeneration() == recipientEpoch &&
+                MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId,
+                    memoryReferences(question, selected, profile, topicId).digest) &&
+                chatContinuity.recipientGeneration() == recipientEpoch
         }.getOrDefault(false)
-        check(MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId, memoryDigest(question, references))) {
+        check(MemoryConsentPolicy.matches(consent, this, memoryConsentTarget(), topicId, attachment.digest)) {
             "전송 대상 또는 선택 자료가 바뀌었습니다. 다시 동의하세요"
         }
         // Do not consume a one-time memory attachment consent for a turn that cannot be admitted.
@@ -8901,6 +8979,13 @@ internal class BridgeService : Service() {
             if (permit != null && state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
             return
         }
+        if (source == AnswerSource.MOBILE_AGENT && agent.memoryBoundAnswer) {
+            // Generic AnswerContent and notification paths cannot recheck the
+            // source at their later write. Use the guarded native reply path.
+            if (delivery != null) voiceReply = null
+            if (permit != null && state.answerPermit == permit) dispatch(GlassesEvent.CancelAnswer(source))
+            return
+        }
         if (delivery != null) {
             voiceReply = null
             conversations.rememberReply(question, text)
@@ -8972,6 +9057,9 @@ internal class BridgeService : Service() {
     }
     fun speakSharedAnswer(turn: ChatContinuity.Turn) = speakKorean(sharedAnswer(turn).answer)
     fun revealAnswer(source: AnswerSource) {
+        check(source != AnswerSource.MOBILE_AGENT || !agent.memoryBoundAnswer) {
+            "기억 기반 답변은 안경에서 명시적으로 다시 질문하거나 공유 답변을 요청하세요"
+        }
         val (question, answer) = when (source) {
             AnswerSource.MOBILE_AGENT -> agent.question to agent.answer
             AnswerSource.COMPUTER_CODEX -> codex.question to codex.answer

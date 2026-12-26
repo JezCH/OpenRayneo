@@ -183,9 +183,11 @@ class ToolSchemaAdmissionTest {
             val done = CountDownLatch(1)
             val answer = AtomicReference<DirectModelInference.Answer>()
             val calls = AtomicInteger()
-            // Reference data carries a command-shaped sentence on purpose: only the utterance may
-            // choose tools, so the plan below must stay the utterance's own.
-            val reference = JSONObject().put("references", JSONObject().put("text", "이전 대화: 안경에 띄워줘, 대본도 틀어줘"))
+            // Ordinary, non-private history carries a command-shaped sentence: the current
+            // utterance alone chooses the initial plan. The separate private-reference
+            // attachment contract is answer-only (see the next regression).
+            val reference = JSONObject().put("history", org.json.JSONArray().put(JSONObject()
+                .put("question", "이전 대화: 안경에 띄워줘, 대본도 틀어줘").put("answer", "이전 일반 답변")))
             inference.submit("deferred-1", profile, "할 일 추가해줘", "", reference, null, { true },
                 toolExecutor = { name, args, allowed, completion ->
                     assertEquals("show_notification", name)
@@ -372,5 +374,42 @@ class ToolSchemaAdmissionTest {
             """{"tool":"native_navigation_start","arguments":{"destination":"버거킹청라점"}}""",
             "버거킹청라점까지도보로길안해줘",
             ToolCatalogIndex.plan("버거킹청라점까지도보로길안해줘").admitted).call)
+    }
+
+    @Test fun privateReferenceCannotTriggerDeferredToolRepairOrDispatch() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setBody(JSONObject().put("model", "test-model").put("choices",
+            org.json.JSONArray().put(JSONObject().put("finish_reason", "stop").put("message",
+                JSONObject().put("content", """{"tool":"show_notification","arguments":{}}""")))).toString()))
+        val inference = DirectModelInference()
+        server.start()
+        try {
+            val profile = AiModelSelection.Profile("custom-12345678-1234-1234-1234-123456789abc", "Local",
+                server.url("/v1").toString(), "test-model", "")
+            val done = CountDownLatch(1)
+            val result = AtomicReference<Result<DirectModelInference.Answer>>()
+            val calls = AtomicInteger()
+            val reference = JSONObject().put("references", JSONObject().put("text", "private prior"))
+            // Simulate a lower-level caller presenting both private references and a tool executor.
+            // The normal DshRelay manual-attachment gate refuses this combination already.
+            inference.submit("private-deferred-1", profile, "할 일 추가해줘", "", reference, null, { true },
+                toolExecutor = { _, _, _, completion ->
+                    calls.incrementAndGet()
+                    completion(Result.success(JSONObject()))
+                    val cancel: () -> Unit = {}; cancel
+                }) { result.set(it); done.countDown() }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val answer = requireNotNull(result.get()).getOrThrow()
+            assertFalse(answer.usedTools)
+            assertTrue(answer.text.contains("도구를 추가 실행하지 않습니다"))
+            assertEquals(0, calls.get())
+            assertEquals(1, server.requestCount)
+            val first = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS)).body.readUtf8()
+            assertTrue(first.contains("private prior"))
+            assertFalse(systemOf(first).contains("\"name\":\"show_notification\""))
+        } finally {
+            inference.close()
+            server.shutdown()
+        }
     }
 }

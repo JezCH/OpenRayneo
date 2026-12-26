@@ -6,7 +6,7 @@ import { createHintPreview } from './hint-preview.js'
 import { selectHintRoute, modelRouteMetadata } from './ambient-model.js'
 import { ApiError } from './api.js'
 import {nativeScope, nativeSession} from './native-sessions.js'
-import { abortable, awaitTurnOrAbort, drainAgentAfterFailure, waitForCancellationCleanup, createScopeReservations } from './harness-liveness.js'
+import { abortable, awaitTurnOrAbort, drainAgentAfterFailure, waitForCancellationCleanup, createScopeReservations, requireMemoryHintSend } from './harness-liveness.js'
 import modePrompts from './voice-modes.json' with {type: 'json'}
 
 const MAX_ACTIVE = 2
@@ -151,6 +151,8 @@ export function startHarness(ctx, config, api, lifetime, opening) {
             })
           : null
         ctx.logger?.info?.(`OpenRayneo ${request.kind} ${request.id}: ${route.provider}/${route.model}`)
+        await requireMemoryHintSend(request, api, signal)
+        signal.throwIfAborted()
         for await (const chunk of ctx.llm.stream({
           ...route, system: request.context || (request.kind === 'route' ? `${modePrompts.routing}\nJSON 객체만 반환: {"route":"wait 또는 hint 또는 agent"}` : modePrompts.hint),
           messages: [{role: 'user', content: [{type: 'text', text: JSON.stringify(request.input)}]}],
@@ -172,6 +174,9 @@ export function startHarness(ctx, config, api, lifetime, opening) {
         await settle(request.id, {state: 'completed', answer, ...(modelRoute ? {modelRoute} : {})})
         return
       }
+      // A private attachment must never enter the persistent tool session.
+      await requireMemoryHintSend(request, api, signal)
+      signal.throwIfAborted()
       const scope = nativeScope(ctx, config, request)
       if (scope) {
         reservation = reserve(scope.key)

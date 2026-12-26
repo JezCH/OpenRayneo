@@ -26,7 +26,7 @@ export function createApi(ctx, config, lifetime) {
       if (!token) throw new ApiError('연결 토큰이 없습니다. 설정을 복사한 뒤 안경 연결을 누르세요', 'auth', 401)
       const response = await fetch(new URL(path, base), {
         method: body === undefined ? 'GET' : 'POST', redirect: 'error',
-        headers: {Authorization: `Bearer ${token}`, ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
+        headers: {Authorization: `Bearer ${token}`, 'X-OpenRayneo-Memory-Fence': '1', ...(body === undefined ? {} : {'Content-Type': 'application/json'})},
         ...(body === undefined ? {} : {body: JSON.stringify(body)}), signal: requestSignal,
       })
       // Authentication failures also occur with empty/HTML bodies. Never parse them as JSON.
