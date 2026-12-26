@@ -183,7 +183,8 @@ internal class OfflineNativeRoute(
     private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
     private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
     private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix,
-                               val progress: OfflineRouteProgress.RasterProgress?)
+                               val progress: OfflineRouteProgress.RasterProgress?,
+                               val turnIndex: Int?)
     private class Rendered(val observedAtMs: Long, val mini: ByteArray?, val overview: ByteArray?)
     private var rasterLimits = initialRasterLimits
 
@@ -194,7 +195,9 @@ internal class OfflineNativeRoute(
         rasterLimits = limits
         invalidateRender()
     }
-    private var renderEpoch = 0L
+    @Volatile private var renderEpoch = 0L
+    override val rasterContentEpoch: Long get() = renderEpoch
+    private var currentTurnIndex: Int? = null
     private var renderBusy = false
     private var pendingRender: RenderTicket? = null
     private var rendered: Rendered? = null
@@ -230,6 +233,7 @@ internal class OfflineNativeRoute(
                         progressAnchor = null
                         latest = null
                         current = null
+                        currentTurnIndex = null
                         invalidateRender()
                         if (accepted == null) {
                             diagnostic("gps-fix-invalid-or-inaccurate")
@@ -315,12 +319,22 @@ internal class OfflineNativeRoute(
                         if ((matchIssue == null) != (nextIssue == null)) ++revision
                         matchIssue = nextIssue
                     }
+                    val nextTurnIndex = guidance?.takeIf { !it.arrival && !it.gpsSignalWeak }?.let {
+                        NativeRouteTurnMarker.acceptedIndex(assessment.rasterTurnIndex, course.course.points.lastIndex,
+                            it.maneuver, it.nextActionDistanceM, fix.observedAtMs, it.observedAtMs)
+                    }
+                    // A map containing a superseded turn marker must not be
+                    // submitted with the next maneuver. Retire only map pixels;
+                    // do not invalidate measured guidance/recovery evidence.
+                    val turnChanged = nextTurnIndex != currentTurnIndex
+                    currentTurnIndex = nextTurnIndex
                     if (guidance == null || guidance.arrival) {
                         invalidateRender()
                     } else {
+                        if (turnChanged) invalidateRender()
                         // Only the most recent accepted fix waits for rendering.
                         pendingRender = RenderTicket(renderEpoch, fix,
-                            assessment.rasterProgress?.takeIf { it.matches(course, fix) })
+                            assessment.rasterProgress?.takeIf { it.matches(course, fix) }, nextTurnIndex)
                     }
                     if (terminal) {
                         latest = null
@@ -359,7 +373,7 @@ internal class OfflineNativeRoute(
                     if (view == NativeRasterFrame.View.MINI) fix.travelBearingDegrees else null,
                     NativeCourseRaster.negotiatedBytes(limits, view),
                     if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview,
-                    ticket.progress)
+                    ticket.progress, ticket.turnIndex)
             }.onFailure {
                 diagnostic("raster-render-failure view=${view.name} reason=${it.javaClass.simpleName}")
             }.getOrNull()
