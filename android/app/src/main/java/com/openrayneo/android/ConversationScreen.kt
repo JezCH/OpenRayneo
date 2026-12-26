@@ -3,6 +3,7 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +73,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var personMenu by remember { mutableStateOf(false) }
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var monthly by rememberSaveable { mutableStateOf(false) }
+    var monthDistributionExpanded by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val openAudio = state.records.any { it.audioPending && it.endedAt == null }
     LaunchedEffect(state.running, openAudio) {
@@ -441,6 +443,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             .filter { (day, _) -> day >= localDate(begin) && day < localDate(end) }
             .groupBy({ it.first }, { it.second })
         val days = (recordsByDay.keys + summariesByDay.keys).sorted()
+        val visibleRecordCount = archiveVisibleRecordCount(recordsByDay)
         item(key = "memory-period") {
           Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             // Date navigation is a reading aid, not another card.
@@ -466,9 +469,52 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
             }
             // The count/empty result is part of the selected period, not a second card.
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${records.size}개" else "검색 결과 ${records.size}개",
+            if (days.isNotEmpty()) Text(if (!searchActive) "기록 ${visibleRecordCount}개" else "검색 결과 ${visibleRecordCount}개",
                 style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"))
-            else {
+            if (monthly && days.isNotEmpty()) {
+                TextButton(onClick = { monthDistributionExpanded = !monthDistributionExpanded },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text(if (monthDistributionExpanded) "날짜별 기록 분포 닫기" else "날짜별 기록 분포")
+                    Icon(if (monthDistributionExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                }
+                if (monthDistributionExpanded) {
+                    // Use the exact existing day groups. One long record can
+                    // overlap multiple dates; these are not counts of activity.
+                    val maxDayCount = days.maxOf { recordsByDay[it].orEmpty().size }
+                    val colors = MaterialTheme.colorScheme
+                    Note("현재 검색 조건의 보존된 기록·요약 날짜만 표시합니다. 위 기록 수는 고유 기록 기준이며 여러 날에 걸친 기록은 날짜별로 중복될 수 있습니다.")
+                    if (maxDayCount > 0) Note("막대: 이 달의 날짜별 최대 기록 수 대비 · 최대 ${maxDayCount}개")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        days.forEach { day ->
+                            val count = recordsByDay[day].orEmpty().size
+                            TextButton(
+                                onClick = {
+                                    dateText = day.toString()
+                                    monthly = false
+                                    recordListState.requestScrollToItem(0)
+                                },
+                                modifier = Modifier.widthIn(min = 72.dp).heightIn(min = 48.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Column(horizontalAlignment = Alignment.Start,
+                                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                    Text("${day.dayOfMonth}일", style = MaterialTheme.typography.labelLarge)
+                                    Text(if (count == 0) "요약만" else "${count}개 기록",
+                                        style = MaterialTheme.typography.labelMedium)
+                                    if (maxDayCount > 0) {
+                                        Box(Modifier.width(48.dp).height(4.dp).background(colors.surfaceVariant)) {
+                                            if (count > 0) Box(Modifier.fillMaxWidth(count.toFloat() / maxDayCount)
+                                                .fillMaxHeight().background(colors.primary))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (days.isEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OpticalFrameGlyph(2, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
@@ -956,13 +1002,17 @@ private fun formatOffset(milliseconds: Long): String = "%02d:%02d".format(millis
 private fun localDate(time: Long): LocalDate = Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).toLocalDate()
 private fun calendarRecordEnd(record: ConversationRecord, now: Long): Long = record.endedAt
     ?: if (record.audioPending) now else record.segments.maxOfOrNull { record.endTimeOf(it) } ?: record.createdAt
-private fun calendarRecordDays(record: ConversationRecord, begin: Long, end: Long, now: Long): List<LocalDate> {
+internal fun calendarRecordDays(record: ConversationRecord, begin: Long, end: Long, now: Long): List<LocalDate> {
     val start = record.createdAt.coerceAtLeast(begin)
     val until = calendarRecordEnd(record, now).coerceAtMost(end)
     if (until <= start) return emptyList()
     val lastDay = localDate(until - 1)
     return generateSequence(localDate(start)) { day -> day.plusDays(1).takeIf { it <= lastDay } }.toList()
 }
+/** Count only records that have a visible day row, once across the entire period. */
+internal fun archiveVisibleRecordCount(recordsByDay: Map<LocalDate, List<ConversationRecord>>): Int =
+    recordsByDay.values.asSequence().flatten().map { it.id }.distinct().count()
+
 private fun timePeriod(time: Long): String = when (Instant.ofEpochMilli(time).atZone(ZoneId.systemDefault()).hour) {
     in 0..5 -> "새벽 00:00–06:00"
     in 6..11 -> "오전 06:00–12:00"
