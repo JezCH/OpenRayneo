@@ -556,10 +556,34 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             }
         }
     }
-    fun crown(direction: Int, double: Int, longPress: Int) {
-        require(direction in 0..1 && double in 0..9 && longPress in 0..9 && longPress != 6)
-        apply("crown_config", 5, 6, payload(value = direction, data = JSONObject().put("double", double).put("longPress", longPress).toString()), "crownConfig") { s ->
-            settingIntsMatch(s.settings.optJSONObject("crownConfig"), mapOf("direction" to direction, "double" to double, "longPress" to longPress)) }
+    fun crown(reviewed: CrownShortcutPolicy.Values, requested: CrownShortcutPolicy.Values) {
+        check(state.loaded)
+        require(reviewed.validReported() && requested.validReported())
+        fun values(settings: JSONObject?): CrownShortcutPolicy.Values? {
+            val group = settings?.optJSONObject("crownConfig") ?: return null
+            return CrownShortcutPolicy.Values(
+                exactInt(group.opt("direction")) ?: return null,
+                exactInt(group.opt("double")) ?: return null,
+                exactInt(group.opt("longPress")) ?: return null
+            ).takeIf { it.validReported() }
+        }
+        fun readValues() = values(readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+            requirePreferred = true, prefer = { values(it) != null }))
+        perform {
+            val fresh = readValues() ?: error("다이얼 설정 전체 회신 미확인 · 변경하지 않았습니다.")
+            val target = CrownShortcutPolicy.target(reviewed, requested, fresh)
+                ?: error("다이얼 설정이 변경되었거나 지원되지 않는 동작입니다. 현재 값을 확인하세요.")
+            if (target == fresh) return@perform "다이얼 설정이 이미 요청값과 일치합니다."
+            val missing = sendSettingChange("crown_config", 5, 6, payload(value = target.direction,
+                data = JSONObject().put("double", target.double).put("longPress", target.longPress).toString()))
+            val actual = readValues()
+            when {
+                actual == target -> "다이얼 설정 재조회 일치 · 실제 동작은 별도 확인"
+                actual == null -> "다이얼 설정 전송 후 전체 재조회 미확인"
+                missing -> "변경 응답 미수신 · 재조회 값이 요청과 다릅니다."
+                else -> "다이얼 설정 재조회 값이 요청과 다릅니다."
+            }
+        }
     }
     fun language(value: String) {
         require(state.settings.optJSONArray("supportedLanguages")?.let { a -> (0 until a.length()).any { a.getString(it) == value } } == true)

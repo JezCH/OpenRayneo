@@ -311,12 +311,18 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                 val d = crown.deviceInt("direction"); val c = crown.deviceInt("double"); val l = crown.deviceInt("longPress")
                 if (d != null && c != null && l != null) {
                     var direction by remember(d) { mutableIntStateOf(d) }; var double by remember(c) { mutableIntStateOf(c) }; var long by remember(l) { mutableIntStateOf(l) }
-                    val choices = listOf(0 to "어시스턴트", 1 to "홈", 2 to "방해 금지", 3 to "녹음", 4 to "자막", 5 to "프롬프터", 6 to "종일 기록", 7 to "없음", 8 to "할 일", 9 to "실시간 힌트")
+                    val reviewed = CrownShortcutPolicy.Values(d, c, l)
+                    val requested = CrownShortcutPolicy.Values(direction, double, long)
                     SettingsSection("다이얼 조작") {
                         SettingsChoice("방향", direction, listOf(0 to "방향 0", 1 to "방향 1"), editable, reported = d) { direction = it }
-                        SettingsChoice("두 번 누르기", double, choices, editable, reported = c) { double = it }
-                        SettingsChoice("길게 누르기", long, choices.filter { it.first != 6 }, editable, reported = l) { long = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.crown(direction, double, long) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("다이얼 조작 적용") }
+                        SettingsChoice("두 번 누르기", double, CrownShortcutPolicy.choices(c, false), editable, reported = c) { double = it }
+                        SettingsChoice("길게 누르기", long, CrownShortcutPolicy.choices(l, true), editable, reported = l) { long = it }
+                        if (c !in 0..9 || l !in 0..9 || l == 6)
+                            Note("현재 기기의 추가 단축 동작을 유지할 수 있습니다. 새 동작으로 지정하는 기능은 검증 전이며, 수정한 항목만 적용합니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.crown(reviewed, requested) } },
+                            enabled = editable && reviewed.validReported() && requested != reviewed &&
+                                CrownShortcutPolicy.target(reviewed, requested, reviewed) != null,
+                            modifier = Modifier.fillMaxWidth()) { Text("다이얼 조작 적용") }
                     }
                 }
             }
