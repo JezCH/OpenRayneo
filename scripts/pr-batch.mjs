@@ -261,6 +261,7 @@ function reconcile(plan,batchNumber){
   fetchRef(cwd,"refs/heads/main",s.main);
   const b=s.prs.find(p=>p.number===batchNumber);
   if(!b?.batch||!b.mergedAt||b.base!=="main")fail("Batch PR not confirmed merged to main");
+  if(!b.frozenHead||b.frozenHead!==b.head)fail("Merged batch does not match its frozen Candidate pin; audit actual merge before marking source coverage");
   fetchRef(cwd,"refs/pull/"+b.number+"/head",b.head);
   if(!ancestor(cwd,b.head,s.main))fail("Batch head not in main; possible squash/rebase. Do not close sources.");
   validatePlan(plan);
