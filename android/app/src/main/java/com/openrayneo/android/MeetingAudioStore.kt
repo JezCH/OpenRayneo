@@ -243,7 +243,10 @@ internal class MeetingAudioStore(context: Context) {
         ConversationPCM.decode(bytes, count).channels[sourceChannel - 1]
     }
     fun exportWav(id: String, samples: Long, destination: OutputStream) {
-        val count = channelCount(id); val size = samples * 2 * count; require(size < Int.MAX_VALUE - 44)
+        val count = channelCount(id)
+        val bytesPerFrame = 2 * count
+        require(samples in 0..((Int.MAX_VALUE - 45L) / bytesPerFrame)) { "WAV 오디오 길이 범위 오류" }
+        val size = samples * bytesPerFrame
         val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN)
             .put("RIFF".toByteArray()).putInt(size.toInt() + 36).put("WAVEfmt ".toByteArray()).putInt(16).putShort(1).putShort(count.toShort())
             .putInt(16000).putInt(32000 * count).putShort((2 * count).toShort()).putShort(16).put("data".toByteArray()).putInt(size.toInt()).array()
