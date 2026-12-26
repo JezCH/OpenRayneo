@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v3725",
+  "tag_name": "validation-v3798",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* P0 STOCK-PARITY: preserve authenticated capability initialization across BLE/SPP by @JezCH in https://github.com/JezCH/OpenRayneo/pull/786\n* Preserve pending WAV export record ID across MainActivity recreation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/796\n* R06: drain delayed opus output PCM on idle prompt audio by @JezCH in https://github.com/JezCH/OpenRayneo/pull/797\n* E03: enable interim translation drafts and fallback in unified ambient Korean captions by @JezCH in https://github.com/JezCH/OpenRayneo/pull/798\n* EDITH Home: reflect live work and approval in the optical core by @JezCH in https://github.com/JezCH/OpenRayneo/pull/787\n* E03: add realtime_caption_control AI tool for unified realtime captions by @JezCH in https://github.com/JezCH/OpenRayneo/pull/799\n* R01: enforce active bond removal abort and OS association revocation gate by @JezCH in https://github.com/JezCH/OpenRayneo/pull/800\n* R01: retain waiting target during transient permission gap without connecting by @JezCH in https://github.com/JezCH/OpenRayneo/pull/801\n* E03: prevent lost or delayed AI realtime caption handoff by @JezCH in https://github.com/JezCH/OpenRayneo/pull/802\n* Fix recovered recording endedAt before saved transcript end by @JezCH in https://github.com/JezCH/OpenRayneo/pull/803\n* Queue restored WAV export URI until BridgeService binds by @JezCH in https://github.com/JezCH/OpenRayneo/pull/804\n* E01: continue deviation reroute after late correlated native END by @JezCH in https://github.com/JezCH/OpenRayneo/pull/805\n* E02/R06: send native voice type 9 only after type 2 write succeeds by @JezCH in https://github.com/JezCH/OpenRayneo/pull/806\n* R01: re-arm cold filtered OS scan once on registration/internal error by @JezCH in https://github.com/JezCH/OpenRayneo/pull/807\n* Fix: close MeetingAudioStore stream when readSamples seek fails by @JezCH in https://github.com/JezCH/OpenRayneo/pull/808\n* R01: require recent scan timestamp for live presence advertisement by @JezCH in https://github.com/JezCH/OpenRayneo/pull/809\n* R01: invalidate scan cache across observed permission/target gaps by @JezCH in https://github.com/JezCH/OpenRayneo/pull/810\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v3687...validation-v3725",
+  "body": "## What's Changed\n* Test: add #806 regression test for native voice type2->type9 order by @JezCH in https://github.com/JezCH/OpenRayneo/pull/811\n* R08: skip TELEPROMPTER type 9 audio frames in GlassesRequests by @JezCH in https://github.com/JezCH/OpenRayneo/pull/812\n* E04: mark missing ciphertext recordings audioIncomplete instead of pending by @JezCH in https://github.com/JezCH/OpenRayneo/pull/813\n* R06: preserve authorized normal exit when native wake JSON is missing or malformed by @JezCH in https://github.com/JezCH/OpenRayneo/pull/814\n* R06: ignore missing or malformed native wake control body in BridgeService by @JezCH in https://github.com/JezCH/OpenRayneo/pull/815\n* E04: mark interrupted recordings with missing audio as transcriptIncomplete by @JezCH in https://github.com/JezCH/OpenRayneo/pull/816\n* R01: re-verify system bond during automatic SPP continuation and connect by @JezCH in https://github.com/JezCH/OpenRayneo/pull/817\n* R01: protect manual-origin SPP automatic recovery against bond loss by @JezCH in https://github.com/JezCH/OpenRayneo/pull/818\n* E04: close stored audio file if header parsing fails by @JezCH in https://github.com/JezCH/OpenRayneo/pull/819\n* R06: add permanent JUnit regression test for malformed wake preserving normal exit by @JezCH in https://github.com/JezCH/OpenRayneo/pull/820\n* R08: 0x14 type9 audio 영구 회귀 시험 (#812 후속) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/822\n* fix(r01): recheck association and bond during automatic BLE init by @JezCH in https://github.com/JezCH/OpenRayneo/pull/823\n* E01: pin first confirmed close END reason for the retained reroute (#805 P3) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/824\n* P0 EDITH: track verified automatic-memory dependencies in ordinary chat core by @JezCH in https://github.com/JezCH/OpenRayneo/pull/825\n* fix(r01): discard stale Classic ACL hints on terminal and gap events by @JezCH in https://github.com/JezCH/OpenRayneo/pull/826\n* fix(r01): clear stale live ACL wake state on observed unavailable edges by @JezCH in https://github.com/JezCH/OpenRayneo/pull/827\n* fix(e04): show explicit guidance when transcript and audio are both unavailable by @JezCH in https://github.com/JezCH/OpenRayneo/pull/828\n* E03: decouple automatic caption previews from previous final correction by @JezCH in https://github.com/JezCH/OpenRayneo/pull/821\n* Build: remove recurring Nemotron license download failure without weakening verification by @JezCH in https://github.com/JezCH/OpenRayneo/pull/830\n* fix(location): rearm provider recovery after rapid toggle coalesced past health tick by @JezCH in https://github.com/JezCH/OpenRayneo/pull/831\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v3725...validation-v3798",
   "assets": [
     {
-      "name": "delta-3623-to-3725.orp",
+      "name": "delta-3674-to-3798.orp",
       "state": "uploaded",
-      "size": 14339440,
-      "digest": "sha256:e19b6ad6dd65524ad85ab333e91b0275a6d54109efc1044ccc5ccbe38f9e02e7",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/delta-3623-to-3725.orp"
+      "size": 14355828,
+      "digest": "sha256:7fbfeff2344c06a4ba6e2e54db175da43b81a1ed70f5c3b6dff2c043af93b8dc",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/delta-3674-to-3798.orp"
     },
     {
-      "name": "delta-3674-to-3725.orp",
+      "name": "delta-3687-to-3798.orp",
       "state": "uploaded",
-      "size": 14339440,
-      "digest": "sha256:7d8b0e52b548c9b9533cd5fd5baa0a6ac78cdcffe48dd13dbf1d2a93f386c691",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/delta-3674-to-3725.orp"
+      "size": 14355828,
+      "digest": "sha256:e05452f236fe64bc1f13d0642ca25a3998239f4bc69e3e33783b532c20738c97",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/delta-3687-to-3798.orp"
     },
     {
-      "name": "delta-3687-to-3725.orp",
+      "name": "delta-3725-to-3798.orp",
       "state": "uploaded",
-      "size": 14339440,
-      "digest": "sha256:6f5b5363c86b5c7c1950f7cd19654aa3935ca225a8d03a3a6cda36984bcb1502",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/delta-3687-to-3725.orp"
+      "size": 14355828,
+      "digest": "sha256:5ba9a8a6feae3cfe2d327fe63e81ea44816e4aa899459793c41da026f0af05c1",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/delta-3725-to-3798.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7781,
-      "digest": "sha256:c822803f0aa075ff82adc1454749ea9c01cfb6ec277bc0c48e20dbd42fc09a81",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/openrayneo-badging.txt"
+      "digest": "sha256:0f7e61d5d17222eb746d24bd7b36085465f979f55addc2bbed5a645b790d9e67",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.12.tgz",
       "state": "uploaded",
       "size": 23364,
       "digest": "sha256:6578cb9642a808f1d59b0185c1f157fa99b41b19248509898534e5a7eef9b74a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/openrayneo-dsh-0.1.12.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/openrayneo-dsh-0.1.12.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1346491323,
-      "digest": "sha256:258c7a528e19837c3d65be91298451eaf5d11c4aa115261990939ac23219e8d0",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/OpenRayneo-validation.apk"
+      "size": 1346507711,
+      "digest": "sha256:e06f7dab6cc5ea4dcafd1ca6b24702f2bbce17e836a927b988e276952d0d269f",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:cb7d3fc09d27b5cc28fe1574b43017ea91fedd8e13875f1d0fba4804e6b86647",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3725/update-manifest.json"
+      "digest": "sha256:7fc049e5f0d094a62f5b50b3b6a678aeca8079e80060bc2268f03724f33831aa",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3798/update-manifest.json"
     }
   ]
 }
