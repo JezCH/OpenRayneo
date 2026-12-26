@@ -182,7 +182,8 @@ internal class OfflineNativeRoute(
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
     private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
     private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
-    private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix)
+    private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix,
+                               val progress: OfflineRouteProgress.RasterProgress?)
     private class Rendered(val observedAtMs: Long, val mini: ByteArray?, val overview: ByteArray?)
     private var rasterLimits = initialRasterLimits
 
@@ -318,7 +319,8 @@ internal class OfflineNativeRoute(
                         invalidateRender()
                     } else {
                         // Only the most recent accepted fix waits for rendering.
-                        pendingRender = RenderTicket(renderEpoch, fix)
+                        pendingRender = RenderTicket(renderEpoch, fix,
+                            assessment.rasterProgress?.takeIf { it.matches(course, fix) })
                     }
                     if (terminal) {
                         latest = null
@@ -356,7 +358,8 @@ internal class OfflineNativeRoute(
                 renderer.render(view, fix.point,
                     if (view == NativeRasterFrame.View.MINI) fix.travelBearingDegrees else null,
                     NativeCourseRaster.negotiatedBytes(limits, view),
-                    if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview)
+                    if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview,
+                    ticket.progress)
             }.onFailure {
                 diagnostic("raster-render-failure view=${view.name} reason=${it.javaClass.simpleName}")
             }.getOrNull()

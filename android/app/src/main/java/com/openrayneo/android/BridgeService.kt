@@ -4242,7 +4242,7 @@ internal class BridgeService : Service() {
         if (destroyed || !initialized || manualRecoveryResume != null || state.disconnecting || state.link.phase != LinkPhase.DISCONNECTED) return
         if (supervisor.restoreLast()) {
             runCatching { startForegroundService(Intent(this, BridgeService::class.java)) }
-                .onFailure { supervisor.cancelRetries(); onLog("자동 연결 서비스 시작 실패") }
+                .onFailure { supervisor.initialRestoreServiceStartFailed(); onLog("자동 연결 서비스 시작 실패") }
         }
     }
     private fun cancelManualRecoveryResume() {

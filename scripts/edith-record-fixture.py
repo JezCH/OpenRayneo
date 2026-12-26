@@ -155,6 +155,7 @@ def android_ui(case, out):
                             return
                 cap.scroll_content(root, size, direction)
                 root = cap.tree()[1]
+        cap.save_check(out, case + "-archive-day-control-failure", cap.tree()[0])
         raise AssertionError("date control not reachable: " + tag)
 
     # Do not seed an installed app with existing records, real phone or release build.
@@ -239,6 +240,7 @@ def android_ui(case, out):
     tap_label("월별 보기")
     seek("기록 3개")
     tap_label("날짜별 기록 분포")
+    cap.save_check(out, case + "-archive-distribution-open", cap.tree()[0])
     day_button(10, "3개 기록")
     day_button(11, "1개 기록")
     day_button(12, "요약만")

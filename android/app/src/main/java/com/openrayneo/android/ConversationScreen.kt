@@ -20,6 +20,7 @@ import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
 import androidx.compose.material.icons.outlined.MoreVert
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -28,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTagsAsResourceId
 import androidx.compose.ui.unit.dp
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -38,7 +40,7 @@ import java.time.ZoneId
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class)
 @Composable
 internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (String) -> Unit,
     initialFollowUp: Boolean = false, closeFollowUp: (() -> Unit)? = null) {
@@ -485,7 +487,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     val colors = MaterialTheme.colorScheme
                     Note("현재 검색 조건의 보존된 기록·요약 날짜만 표시합니다. 위 기록 수는 고유 기록 기준이며 여러 날에 걸친 기록은 날짜별로 중복될 수 있습니다.")
                     if (maxDayCount > 0) Note("막대: 이 달의 날짜별 최대 기록 수 대비 · 최대 ${maxDayCount}개")
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    // UIAutomator reads resource IDs, not Compose testTag extras.
+                    FlowRow(modifier = Modifier.semantics { testTagsAsResourceId = true },
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         days.forEach { day ->
                             val count = recordsByDay[day].orEmpty().size

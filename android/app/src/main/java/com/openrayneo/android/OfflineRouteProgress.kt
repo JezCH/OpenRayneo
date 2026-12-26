@@ -32,13 +32,25 @@ internal object OfflineRouteProgress {
                                           val accuracyMeters: Double) {
         override fun toString() = "Anchor(redacted)"
     }
+    /** Display-only partition of the planned route, not a recorded walked
+     * track. Tied to the exact accepted measurement and route instance. */
+    class RasterProgress internal constructor(val route: OfflineWalkingRoute.Route,
+                                              private val fix: Fix,
+                                              val segment: Int, val fraction: Double) {
+        fun matches(route: OfflineWalkingRoute.Route, fix: Fix) =
+            this.route === route && this.fix === fix
+        fun matchesCourse(course: NaverWalkingCourse.Course, point: NaverWalkingCourse.Point?) =
+            route.course === course && fix.point == point &&
+                segment in 0 until course.points.lastIndex && fraction.isFinite() && fraction in 0.0..1.0
+        override fun toString() = "RasterProgress(redacted)"
+    }
     enum class MatchIssue(val recoverable: Boolean) {
         INVALID_INPUT(false), EMPTY_GEOMETRY(false), OUTSIDE_CORRIDOR(true),
         AMBIGUOUS(true), CONTINUITY(true)
     }
     data class Assessment(val progress: Progress?, val confidentlyOffRoute: Boolean = false,
                           val arrivalCandidate: Boolean = false, val anchor: Anchor? = null,
-                          val matchIssue: MatchIssue? = null)
+                          val matchIssue: MatchIssue? = null, val rasterProgress: RasterProgress? = null)
     enum class Terminal { ARRIVED, OFF_ROUTE }
     /** Three distinct consecutive recent measurements spanning two seconds.
      * A poor/ambiguous fix resets the candidate. Initial conservative policy. */
@@ -170,9 +182,23 @@ internal object OfflineRouteProgress {
             val nearDestination = !incomplete && end != null && fix.accuracyMeters <= 10.0 &&
                 remaining <= 20.0 && distance(fix.point, end)+fix.accuracyMeters <= 25.0 &&
                 distance(fix.point, points.last())+fix.accuracyMeters <= 25.0
+            // Keep every plausible current position and its uncertainty
+            // brightly visible. Only dim the preceding planned geometry.
+            // Do not remember the maximum: a user may genuinely backtrack.
+            val cutoff = plausible.minOf { it.along } - fix.accuracyMeters
+            val rasterProgress = if (!incomplete && cutoff.isFinite() && cutoff > 0.0 &&
+                cutoff <= prefix.last()) {
+                val index = prefix.binarySearch(cutoff)
+                val segment = (if (index >= 0) index else -index - 2)
+                    .coerceIn(0, lengths.lastIndex)
+                val fraction = if (lengths[segment] > 0.0)
+                    ((cutoff - prefix[segment]) / lengths[segment]).coerceIn(0.0, 1.0) else 0.0
+                RasterProgress(route, fix, segment, fraction)
+            } else null
             return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following,currentRoad,nextRoad),
                 arrivalCandidate = nearDestination,
-                anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters))
+                anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters),
+                rasterProgress = rasterProgress)
         }
     }
 }

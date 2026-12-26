@@ -70,7 +70,7 @@ internal object NativeCourseRaster {
     /** Route-local immutable geometry shared by both views and all measured
      * fixes. Keep projection, bounds and route identity in one renderer.
      * Only the viewport, moving marker and pixels change per observation. */
-    class Renderer(course: NaverWalkingCourse.Course, private val background: OfflineBasemap.Session? = null) {
+    class Renderer(private val course: NaverWalkingCourse.Course, private val background: OfflineBasemap.Session? = null) {
         private val points = course.points.also { require(it.size in 2..30_000) }
         private val longitudeScale = cos(Math.toRadians(points.map { it.latitude }.average())).coerceAtLeast(0.000001)
         // North up, longitude unwrapped across the date line.
@@ -94,7 +94,8 @@ internal object NativeCourseRaster {
         fun render(view: NativeRasterFrame.View, measured: NaverWalkingCourse.Point? = null,
                    travelBearingDegrees: Float? = null,
                    maxPngBytes: Int? = null,
-                   viewLimits: NativeNavigationCapabilities.ViewLimits? = null): ByteArray {
+                   viewLimits: NativeNavigationCapabilities.ViewLimits? = null,
+                   progress: OfflineRouteProgress.RasterProgress? = null): ByteArray {
             // Local previews keep the legacy size; live rendering uses the current negotiated view.
             val width = viewLimits?.width ?: if (view == NativeRasterFrame.View.MINI) 184 else 540
             val height = viewLimits?.height ?: if (view == NativeRasterFrame.View.MINI) 90 else 220
@@ -144,6 +145,23 @@ internal object NativeCourseRaster {
                 val (x, y) = pixel(point)
                 if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
             }
+            // A bright suffix follows the dimmed full path. Draw it last so
+            // repeated/crossing geometry ahead always wins. The split is on
+            // the original projected segment, not at the off-path GPS dot.
+            val ahead = progress?.takeIf { it.matchesCourse(course, measured) }?.let { part ->
+                val a = xy[part.segment]
+                val b = xy[part.segment + 1]
+                val split = a.first + (b.first - a.first) * part.fraction to
+                    a.second + (b.second - a.second) * part.fraction
+                Path().apply {
+                    val (x,y) = pixel(split)
+                    moveTo(x,y)
+                    for (i in part.segment + 1 until xy.size) {
+                        val (px,py) = pixel(xy[i])
+                        lineTo(px,py)
+                    }
+                }
+            }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
                 fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
@@ -172,7 +190,15 @@ internal object NativeCourseRaster {
                         paint.color = Color.WHITE
                         paint.strokeWidth = if (view == NativeRasterFrame.View.MINI) 2f else 3f
                     }
-                    canvas.drawPath(path, paint)
+                    if (ahead != null) {
+                        // A preceding planned segment is not proof of travel.
+                        // Keep it visible, brighter than the optional road layer,
+                        // and preserve full geometry even in the PNG fallback.
+                        paint.color = Color.rgb(180,180,180)
+                        canvas.drawPath(path, paint)
+                        paint.color = Color.WHITE
+                        canvas.drawPath(ahead, paint)
+                    } else canvas.drawPath(path, paint)
                     // Circle = recorded start; square = recorded end; measured marker below.
                     val (sx, sy) = pixel(xy.first())
                     val (ex, ey) = pixel(xy.last())
