@@ -73,4 +73,39 @@ class RecordSearchPolicyTest {
         assertTrue(RecordSearchPolicy.prepare("직접 원문", includeDailyAggregates = false).matches(record, emptyMap()))
     }
 
+
+    @Test fun calendarDistributionCountsVisibleRecordsOnceAcrossMidnight() {
+        val date = java.time.LocalDate.of(2026, 12, 10)
+        val zone = java.time.ZoneId.systemDefault()
+        fun at(day: java.time.LocalDate, hour: Int) = day.atTime(hour, 0).atZone(zone).toInstant().toEpochMilli()
+        val begin = at(date, 0)
+        val end = at(date.plusDays(3), 0)
+        val spanning = ConversationRecord(id = "span", createdAt = at(date, 23), endedAt = at(date.plusDays(1), 1))
+        val midnight = ConversationRecord(id = "midnight", createdAt = at(date, 12), endedAt = at(date.plusDays(1), 0))
+        val empty = ConversationRecord(id = "empty", createdAt = at(date, 8), endedAt = at(date, 8))
+        val reversed = ConversationRecord(id = "reversed", createdAt = at(date, 10), endedAt = at(date, 9))
+        val outside = ConversationRecord(id = "outside", createdAt = end, endedAt = end + 1000)
+        val groups = listOf(spanning, midnight, empty, reversed, outside).flatMap { row ->
+            calendarRecordDays(row, begin, end, end).map { it to row }
+        }.groupBy({ it.first }, { it.second })
+        assertEquals(listOf(date, date.plusDays(1)), groups.keys.sorted())
+        assertEquals(listOf("span", "midnight"), groups[date]!!.map { it.id })
+        assertEquals(listOf("span"), groups[date.plusDays(1)]!!.map { it.id })
+        assertEquals(3, groups.values.sumOf { it.size })
+        assertEquals(2, archiveVisibleRecordCount(groups))
+        assertEquals(0, archiveVisibleRecordCount(emptyMap()))
+    }
+
+    @Test fun calendarDistributionClipsAtMonthBoundaryAndUsesExistingOpenRecordEnd() {
+        val first = java.time.LocalDate.of(2026, 12, 1)
+        val zone = java.time.ZoneId.systemDefault()
+        val begin = first.atStartOfDay(zone).toInstant().toEpochMilli()
+        val end = first.plusMonths(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val crossing = ConversationRecord(id = "cross", createdAt = begin - 1000, endedAt = begin + 1000)
+        val pending = ConversationRecord(id = "pending", createdAt = begin, endedAt = null, audioPending = true)
+        assertEquals(listOf(first), calendarRecordDays(crossing, begin, end, end))
+        assertEquals(listOf(first), calendarRecordDays(pending, begin, end, begin + 1000))
+        assertEquals(emptyList<java.time.LocalDate>(), calendarRecordDays(pending, begin, end, begin))
+    }
+
 }
