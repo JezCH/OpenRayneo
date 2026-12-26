@@ -43,6 +43,20 @@ class NativeSpeechEndpointTest {
         assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(0, 48000).confirmedMillis(48000,0,32000))
         assertEquals(1100L, NativeSpeechEndpoint.QuietEvidence(0, 48000).confirmedMillis(48000,null,null))
     }
+    @Test fun laterVadSegmentCannotAccelerateAnEarlierFinal() {
+        val following = NativeSpeechEndpoint.QuietEvidence(32_000L, 64_000L)
+        assertEquals(0L, following.confirmedMillis(64_000L, 8_000L, 16_000L))
+        assertEquals(1100L, following.confirmedMillis(64_000L, 24_000L, 32_000L))
+        assertEquals(0L, following.confirmedMillis(64_000L, null, null))
+        assertEquals(1100L, NativeSpeechEndpoint.QuietEvidence(0L, 64_000L).confirmedMillis(64_000L, null, null))
+    }
+    @Test fun currentFinalPermitsOnlyMillisecondRoundingOfVoiceEnd() {
+        assertEquals(1100L, NativeSpeechEndpoint.QuietEvidence(16_030L, 48_000L).confirmedMillis(48_000L, 8_000L, 16_000L))
+        assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(16_031L, 48_000L).confirmedMillis(48_000L, 8_000L, 16_000L))
+        assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(16_000L, 48_000L).confirmedMillis(48_000L, 8_000L, null))
+        assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(16_000L, 48_000L).confirmedMillis(48_000L, null, 16_000L))
+        assertEquals(0L, NativeSpeechEndpoint.QuietEvidence(16_000L, 48_000L).confirmedMillis(48_000L, 18_000L, 16_000L))
+    }
     @Test fun unresolvedInterimFailsClosed() {
         val d=NativeSpeechEndpoint.decide(22000,1000,14000,true,14000,false,13000,0)
         assertEquals(22000L,d.readyAt); assertTrue(d.expired)

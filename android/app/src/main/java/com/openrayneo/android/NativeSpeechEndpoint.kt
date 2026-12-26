@@ -70,8 +70,18 @@ internal object NativeSpeechEndpoint {
         fun confirmedMillis(processedFrames: Long, finalBeginFrame: Long?, finalEndFrame: Long?): Long {
             val through = minOf(observedThroughFrame, processedFrames)
             if (lastVoiceEndFrame < 0L || through < lastVoiceEndFrame) return 0L
-            if (finalBeginFrame != null && (lastVoiceEndFrame == 0L || lastVoiceEndFrame < finalBeginFrame)) return 0L
-            if (finalEndFrame != null && through < finalEndFrame) return 0L
+            if (finalBeginFrame == null || finalEndFrame == null) {
+                // A lane with no final may only supply silence if no speech
+                // was observed on it. Do not borrow a later untranscribed turn.
+                if (finalBeginFrame != null || finalEndFrame != null || lastVoiceEndFrame != 0L) return 0L
+            } else {
+                // baseFrame and the ASR end are each truncated to whole ms
+                // before being recombined; at most 15 + 15 source frames
+                // can be lost. A later VAD segment is not this final's silence.
+                if (finalBeginFrame < 0L || finalEndFrame < finalBeginFrame ||
+                    lastVoiceEndFrame == 0L || lastVoiceEndFrame < finalBeginFrame ||
+                    lastVoiceEndFrame - finalEndFrame > 30L || through < finalEndFrame) return 0L
+            }
             return ((through - lastVoiceEndFrame) / 16L).coerceAtMost(1_100L)
         }
     }
