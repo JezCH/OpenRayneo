@@ -741,10 +741,58 @@ class StandaloneDeviceProtocolTest {
         display.start(page)
         display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 3,
             """{"sid":"ended-sid","reason_code":1}""")).single(), "SPP")
-        assertTrue(signals.single() is PageSignal.Ended)
+        assertTrue(signals.single() is PageSignal.PeerSubtitleClosed)
         assertFalse(checkNotNull(claim).invoke())
         checkNotNull(done).invoke(Result.success(Unit))
         assertEquals(1, signals.size)
+    }
+
+    @Test fun normalReasonOneEndBeforeAcceptReleasesLeaseForRerun() {
+        // Subtitle: peer reason-1 racing our START_REPLY completion releases the
+        // local lease exactly like the same frame after acceptance, so an
+        // explicit rerun is admitted instead of yielding until link loss.
+        val subtitle = NativeSubtitleStart("race-sid", "classic", "ko-KR", "", "ahead")
+        val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeSubtitle = subtitle)
+        val signals = mutableListOf<PageSignal>()
+        val display = GlassesDisplay({ _, _, _ -> }, { _, _ -> }, {}, {},
+            { _, signal -> signals.add(signal) }, { _, _ -> }, { fail(it) })
+        display.start(page)
+        display.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 3,
+            """{"sid":"race-sid","reason_code":1}""")).single(), "SPP")
+        assertEquals(PageSignal.PeerSubtitleClosed, signals.single())
+        val released = GlassesCoordinator.reduce(
+            GlassesState(intent = DisplayIntent.Translation, link = LinkState(LinkPhase.FULL), session = page),
+            GlassesEvent.SessionSignal(page.id, signals.single())).state
+        assertEquals(DisplayOwnership.APP, released.ownership)
+        assertEquals(DisplayIntent.Idle, released.intent)
+        assertNull(released.session)
+        assertTrue(released.canSelectPhoneCaption(peerVoiceOpen = false))
+
+        // Hint: the same race keeps the ended evidence usable (no yield error),
+        // while non-normal reasons before acceptance stay conservative failures.
+        val hint = NativeHintStart("race-hint-sid", "auto", "", "ahead", mode = "classic")
+        val hintPage = PageSession(2, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+            nativeHint = hint)
+        val hintSignals = mutableListOf<PageSignal>()
+        val hintDisplay = GlassesDisplay({ _, _, _ -> }, { _, _ -> }, {}, {},
+            { _, signal -> hintSignals.add(signal) }, { _, _ -> }, { fail(it) })
+        hintDisplay.start(hintPage)
+        hintDisplay.receive(ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x17, 1, 3,
+            """{"sid":"race-hint-sid","reason_code":1}""")).single(), "SPP")
+        val ended = hintSignals.single() as PageSignal.Ended
+        assertNull(ended.message)
+        assertTrue(ended.nativeHintClosed)
+        val yielded = GlassesCoordinator.reduce(
+            GlassesState(intent = DisplayIntent.PromptStandby, link = LinkState(LinkPhase.FULL), session = hintPage),
+            GlassesEvent.SessionSignal(hintPage.id, ended)).state
+        assertEquals(DisplayOwnership.YIELDED, yielded.ownership)
+        assertNull(yielded.error)
+        assertTrue(yielded.nativeHintEnded)
+        assertTrue(yielded.canSelectPhoneCaption(peerVoiceOpen = false))
+        val reselected = GlassesCoordinator.reduce(yielded, GlassesEvent.ReselectAfterNativeHint).state
+        assertEquals(DisplayOwnership.APP, reselected.ownership)
+        assertEquals(DisplayIntent.Idle, reselected.intent)
     }
 
     @Test fun nativeMicSubtitlePauseDropsQueuedContentAndResumesSameSid() {
