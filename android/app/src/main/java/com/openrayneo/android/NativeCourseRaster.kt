@@ -51,6 +51,22 @@ internal object NativeCourseRaster {
                measured: NaverWalkingCourse.Point? = null): ByteArray =
         Renderer(course).render(view, measured)
 
+    // A direction-up view should show more of the route ahead, not equal
+    // amounts in front and behind. When direction is unknown, retain north-up
+    // and the centered marker rather than implying a forward direction.
+    internal data class Viewport(val anchorX: Float, val anchorY: Float, val rotation: Float) {
+        fun radiusPixels(width: Int, height: Int): Double = kotlin.math.hypot(
+            maxOf(anchorX.toDouble(), width - anchorX.toDouble()),
+            maxOf(anchorY.toDouble(), height - anchorY.toDouble()))
+    }
+
+    internal fun viewport(width: Int, height: Int, moving: Boolean,
+                          travelBearingDegrees: Float?): Viewport {
+        val bearing = travelBearingDegrees?.takeIf { moving && it.isFinite() && it >= 0f && it < 360f }
+        return Viewport(width / 2f, if (bearing == null) height / 2f else height * 2f / 3f,
+            bearing?.let { -it } ?: 0f)
+    }
+
     /** Route-local immutable geometry shared by both views and all measured
      * fixes. Keep projection, bounds and route identity in one renderer.
      * Only the viewport, moving marker and pixels change per observation. */
@@ -97,21 +113,21 @@ internal object NativeCourseRaster {
             val moving=position!=null && view==NativeRasterFrame.View.MINI
             // Clockwise bearing from true north; the screen rotates in the
             // opposite direction about the measured marker. No bearing cache.
-            val rotation = if (moving) travelBearingDegrees?.takeIf {
-                it.isFinite() && it >= 0f && it < 360f
-            }?.let { -it } ?: 0f else 0f
+            val viewport = viewport(width, height, moving, travelBearingDegrees)
+            val rotation = viewport.rotation
             val scale = if(moving) 111_195.0 * 0.8 else minOf(
                 (width - 2 * margin) / (maxX - minX).coerceAtLeast(1e-12),
                 (height - 2 * margin) / (maxY - minY).coerceAtLeast(1e-12))
             val centerX=if(moving) checkNotNull(position).first else (minX+maxX)/2.0
             val centerY=if(moving) checkNotNull(position).second else (minY+maxY)/2.0
             fun pixel(point: Pair<Double, Double>) =
-                (width / 2.0 + (point.first - centerX) * scale).toFloat() to
-                    (height / 2.0 - (point.second - centerY) * scale).toFloat()
+                (viewport.anchorX + (point.first - centerX) * scale).toFloat() to
+                    (viewport.anchorY - (point.second - centerY) * scale).toFloat()
             // The map reader returns WGS84 geometry, not bitmap tiles. Apply
             // the very same local projection, rotation and scale as the path.
-            // Use a rotation-safe diagonal when requesting a bounded window.
-            val radiusDegrees = kotlin.math.hypot(width.toDouble(), height.toDouble()) / (2 * scale)
+            // The farthest corner from the actual anchor bounds the lookup at
+            // every rotation, including the asymmetric forward-looking view.
+            val radiusDegrees = viewport.radiusPixels(width, height) / scale
             val mapPaths = if (background == null) null else runCatching {
                 background?.lookup(view, centerY, centerX / longitudeScale,
                     radiusDegrees, radiusDegrees / longitudeScale, scale * longitudeScale)?.map { feature ->
@@ -142,7 +158,7 @@ internal object NativeCourseRaster {
                         style = Paint.Style.STROKE
                     }
                     val saved = canvas.save()
-                    canvas.rotate(rotation, width / 2f, height / 2f)
+                    canvas.rotate(rotation, viewport.anchorX, viewport.anchorY)
                     if (includeBackground && mapPaths != null) {
                         for (kind in listOf(OfflineBasemap.Kind.BUILDING, OfflineBasemap.Kind.ROAD)) {
                             paint.color = if (kind == OfflineBasemap.Kind.ROAD) Color.rgb(136,136,136) else Color.rgb(70,70,70)
