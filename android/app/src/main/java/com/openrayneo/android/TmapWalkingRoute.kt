@@ -58,6 +58,21 @@ internal object TmapWalkingRoute {
             append(s); bytes+=n
         }
     }
+    // The pedestrian API documents LineString.properties.name as a road
+    // name. Point names are guidance points, not street names. Omit rather
+    // than truncate or guess conflicting, invalid or oversized labels.
+    internal fun segmentRoadName(properties: JSONObject): String {
+        val raw = properties.opt("name") as? String ?: return ""
+        if (raw.length > 192 || raw.any(Char::isISOControl)) return ""
+        val name = raw.trim()
+        if (name.isEmpty() || name in setOf("null", "0") ||
+            name.toByteArray(Charsets.UTF_8).size > 192 ||
+            name.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) != name) return ""
+        val alias = properties.opt("roadName")
+        if (alias != null && alias != JSONObject.NULL &&
+            (alias !is String || (alias.isNotBlank() && alias.trim() != name))) return ""
+        return name
+    }
     // Always require explicit selection for named POIs, even when one row is returned.
     internal fun candidates(raw: String): List<KakaoWalkingRoute.Candidate> {
         val info = JSONObject(raw).getJSONObject("searchPoiInfo")
@@ -179,6 +194,7 @@ internal object TmapWalkingRoute {
         val points=ArrayList<NaverWalkingCourse.Point>()
         val times=ArrayList<Double>()
         val turns=ArrayList<OfflineWalkingRoute.Turn>()
+        val segmentRoadNames=ArrayList<String>()
         var elapsed=0.0
         var allTimes=true
         var total:Double?=null
@@ -244,6 +260,7 @@ internal object TmapWalkingRoute {
                     if(prefix.last()<=0.0) fail("TMAP 길이 없는 구간")
                     val secs=p.optDouble("time").takeIf { it.isFinite() && it in 0.0..604800.0 }
                     if(secs==null) allTimes=false
+                    val roadName = segmentRoadName(p)
                     for(j in coords.indices) {
                         val coord=coords[j]
                         // A shared endpoint (within source precision) is not a new segment.
@@ -252,6 +269,11 @@ internal object TmapWalkingRoute {
                             continue
                         }
                         if(points.size>=30_000) fail("TMAP 경로 좌표 수 초과")
+                        // A provider snap can leave a small accepted gap
+                        // between consecutive LineStrings; its connector is
+                        // not a named segment of either feature.
+                        if (points.isNotEmpty()) segmentRoadNames.add(
+                            if (j > 0 && points.last() == coords[j-1]) roadName else "")
                         points.add(coord)
                         times.add(elapsed+(secs?:0.0)*prefix[j]/prefix.last())
                     }
@@ -270,7 +292,7 @@ internal object TmapWalkingRoute {
         val validTimes=allTimes && elapsed in 1.0..604800.0 &&
             (total==null || abs(elapsed-total)<=maxOf(10.0,total*0.05))
         return OfflineWalkingRoute.Route(course,turns.toList(),times.takeIf { validTimes }?.toList(),
-            (total ?: elapsed).takeIf { validTimes }, "tmap",end,expiresAtMs)
+            (total ?: elapsed).takeIf { validTimes }, "tmap",end,expiresAtMs,segmentRoadNames.toList())
     }
 }
 

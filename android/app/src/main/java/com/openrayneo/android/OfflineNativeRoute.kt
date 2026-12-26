@@ -107,7 +107,8 @@ internal class OfflineNativeRoute(
             return runCatching {
                 NativePhoneGuidance.Snapshot(progress.observedAtMs, wire.guidingState,
                     primary, following, exit, speedMpsX100 ?: -1, distance, progress.remainingMeters,
-                    progress.remainingEstimateSeconds ?: -1, "", "", instruction, false, false)
+                    progress.remainingEstimateSeconds ?: -1, progress.currentRoadName, progress.nextRoadName,
+                     instruction, false, false)
             }.getOrNull()
         }
         /** Only the confirmed local arrival tracker calls this. */
