@@ -22,6 +22,7 @@ import subprocess
 import tarfile
 import tempfile
 import zipfile
+import xml.etree.ElementTree as ET
 
 REV = "af2d8d81dbfa61c4cea4c568da78f3982edca005"
 STOCK_SHA = "a8d09d1d32f3eb8520482c6d3d43fae674681c5b050385967c70a3c2c9bf0ee7"
@@ -31,6 +32,10 @@ SDK = "2.40.0.251030"
 HOST = ("libQnnHtp.so", "libQnnSystem.so", "libQnnHtpPrepare.so", "libQnnHtpV73Stub.so")
 SKEL = "libQnnHtpV73Skel.so"
 CORE = ("libsherpa-onnx-jni.so", "libonnxruntime.so")
+ANDROID_NS = "http://schemas.android.com/apk/res/android"
+ANDROID_NAME = "{" + ANDROID_NS + "}name"
+ANDROID_REQUIRED = "{" + ANDROID_NS + "}required"
+VENDOR_RPC = "libcdsprpc.so"
 
 
 def digest(path):
@@ -41,6 +46,39 @@ def digest(path):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def qnn_vendor_manifest(xml):
+    """Expose the optional DSP RPC vendor library only via the trial AAR.
+
+    Matches the pinned Sherpa Android QNN demo. API 31+ restricts access to
+    vendor libraries; absent this declaration deviceCreate can fail (14001).
+    Never package the vendor library itself or require it on unsupported phones.
+    """
+    ET.register_namespace("android", ANDROID_NS)
+    root = ET.fromstring(xml)
+    require(root.tag == "manifest", "invalid stock AAR manifest")
+    applications = root.findall("application")
+    require(len(applications) <= 1, "multiple application elements in stock AAR")
+    app = applications[0] if applications else ET.SubElement(root, "application")
+    matches = [node for node in app.findall("uses-native-library")
+               if node.get(ANDROID_NAME) == VENDOR_RPC]
+    require(len(matches) <= 1, "duplicate QNN vendor library declaration")
+    if matches:
+        require(matches[0].get(ANDROID_REQUIRED) == "false",
+                "unexpected required QNN vendor library declaration")
+    else:
+        ET.SubElement(app, "uses-native-library",
+                      {ANDROID_NAME: VENDOR_RPC, ANDROID_REQUIRED: "false"})
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def verify_qnn_vendor_manifest(xml):
+    root = ET.fromstring(xml)
+    matches = [node for node in root.findall("application/uses-native-library")
+               if node.get(ANDROID_NAME) == VENDOR_RPC]
+    require(len(matches) == 1 and matches[0].get(ANDROID_REQUIRED) == "false",
+            "trial AAR missing optional QNN DSP vendor library")
 
 
 def elf_machine(path, machine):
@@ -77,7 +115,8 @@ def main():
     elf_machine(skel, 164)
     with zipfile.ZipFile(stock) as aar:
         entries = set(aar.namelist())
-        require("classes.jar" in entries and all("jni/arm64-v8a/" + n in entries for n in CORE),
+        require("classes.jar" in entries and "AndroidManifest.xml" in entries
+                and all("jni/arm64-v8a/" + n in entries for n in CORE),
                 "stock AAR structure mismatch")
         original_jni = aar.read("jni/arm64-v8a/libsherpa-onnx-jni.so")
         print("Stock ARM64 QNN marker presence (not execution proof):",
@@ -148,7 +187,10 @@ def main():
                     if not name.startswith("jni/arm64-v8a/") or Path(name).name in (built | hosts):
                         continue
                 require(not name.startswith("assets/qnn-trial/"), "unexpected existing QNN assets")
-                trial.writestr(entry, original.read(entry))
+                data = original.read(entry)
+                if name == "AndroidManifest.xml":
+                    data = qnn_vendor_manifest(data)
+                trial.writestr(entry, data)
             for name, path in (built | hosts).items():
                 trial.write(path, "jni/arm64-v8a/" + name)
             for name, path in assets.items():
@@ -157,6 +199,7 @@ def main():
         with zipfile.ZipFile(part) as trial:
             require(trial.testzip() is None and len(trial.namelist()) == len(set(trial.namelist())),
                     "AAR CRC/duplicate entry failure")
+            verify_qnn_vendor_manifest(trial.read("AndroidManifest.xml"))
         os.replace(part, target)
         print("LOCAL ONLY, do not redistribute:", target, "sha256:", digest(target))
 
