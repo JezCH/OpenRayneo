@@ -181,6 +181,18 @@ internal class ConnectionSupervisor(
         scheduleWatch(1_000)
         return true
     }
+    // Only the synchronous failure of the visible-host service start following
+    // a successful restoreLast may return that unstarted attempt to the caller.
+    // Do not revive an explicit cancellation/revocation, another owner or a live link.
+    fun initialRestoreServiceStartFailed() {
+        if (closed || !restoreAttempted || !waiting || automatic || companionOrigin ||
+            target == null || state.phase != LinkPhase.DISCONNECTED || !state.reconnectWaiting) return
+        cancelRetries()
+        restoreAttempted = false
+        val reason = "자동 연결 서비스 시작 실패"
+        publish(LinkState(LinkPhase.DISCONNECTED, reason, reason))
+    }
+
     private fun rememberAuthenticated(device: RayneoConnection.Device) {
         val classic = device.classicAddress ?: return
         runCatching {
