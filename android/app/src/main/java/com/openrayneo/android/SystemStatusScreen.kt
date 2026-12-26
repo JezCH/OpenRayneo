@@ -2396,6 +2396,7 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                          expanded: Boolean, changeExpanded: (Boolean) -> Unit,
                          readTimeline: () -> NexusTimeline.View?, readHistory: () -> DiagnosticIncidentJournal.View?) {
     var viewMode by rememberSaveable { mutableStateOf("catalog") }
+    var issueFilter by rememberSaveable { mutableStateOf("all") }
     var featureId by rememberSaveable { mutableStateOf("B01") }
     var evidenceFocus by rememberSaveable { mutableStateOf<String?>(null) }
     var evidenceSharedId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -2434,6 +2435,14 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
     val errors = snapshot.issues.count { it.kind == NexusKind.ERROR }
     val checks = snapshot.issues.count { it.kind == NexusKind.ACTION_REQUIRED || it.kind == NexusKind.RESTRICTION }
     val gaps = snapshot.issues.count { it.kind == NexusKind.OBSERVATION_GAP }
+    val filteredIssues = snapshot.issues.filter { issue ->
+        when (issueFilter) {
+            "error" -> issue.kind == NexusKind.ERROR
+            "check" -> issue.kind == NexusKind.ACTION_REQUIRED || issue.kind == NexusKind.RESTRICTION
+            "gap" -> issue.kind == NexusKind.OBSERVATION_GAP
+            else -> true
+        }
+    }
     val colors = MaterialTheme.colorScheme
     val modeNavigation: @Composable () -> Unit = {
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -2536,9 +2545,36 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
             }
             if (viewMode == "issues") {
             HorizontalDivider(color = colors.outlineVariant)
-            Text("모든 현재 문제·제약·관측 공백", style = MaterialTheme.typography.titleSmall)
-            if (snapshot.issues.isEmpty()) Note("등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다.")
-            snapshot.issues.groupBy { it.nodeId }.entries.sortedBy { (_, entries) ->
+            // Keep the first graph viewport intact; show category controls only
+            // in the existing current-issues workspace (overview → details).
+            Note("전체 기능 정상 여부가 아닌 휴대폰에서 확인한 상태 기준")
+            FlowRow(Modifier.fillMaxWidth().selectableGroup(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                listOf(
+                    Triple("all", "전체", snapshot.issues.size),
+                    Triple("error", "오류", errors),
+                    Triple("check", "확인·제한", checks),
+                    Triple("gap", "관측 공백", gaps),
+                ).forEach { (key, title, count) ->
+                    FilterChip(
+                        selected = viewMode == "issues" && issueFilter == key,
+                        onClick = { issueFilter = key },
+                        label = { Text("$title $count 건") },
+                        modifier = Modifier.heightIn(min = OpticalMetrics.touchTarget)
+                            .testTag("nexus-issue-filter-$key"),
+                        shape = OpticalControlShape,
+                    )
+                }
+            }
+
+            Text("현재 문제·제약·관측 공백 · ${filteredIssues.size}건 / 전체 ${snapshot.issues.size}건",
+                style = MaterialTheme.typography.titleSmall,
+                modifier = Modifier.testTag("nexus-issue-results"))
+            if (filteredIssues.isEmpty()) Note(
+                if (snapshot.issues.isEmpty()) "등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다."
+                else "선택한 유형의 표식 없음 · 전체 상태는 상단 전체에서 확인")
+            filteredIssues.groupBy { it.nodeId }.entries.sortedBy { (_, entries) ->
                 when { entries.any { it.kind == NexusKind.ERROR } -> 0; entries.any { it.kind != NexusKind.OBSERVATION_GAP } -> 1; else -> 2 }
             }.forEach { (id, issues) ->
                 val r = snapshot.row(id)
