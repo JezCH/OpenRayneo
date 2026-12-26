@@ -63,10 +63,34 @@ internal object NativeSpeechEndpoint {
         return tail in setOf("그리고", "그런데", "그래서", "그러니까", "그러면", "일단", "음", "어", "저기")
     }
 
+    /** The completed VAD speech end and observed silence share the real 16 kHz
+     * round PCM clock. Callback delivery/decoder work is not acoustic silence.
+     * A null snapshot means speech or unconfirmed timing; never credit padding. */
+    data class QuietEvidence(val lastVoiceEndFrame: Long, val observedThroughFrame: Long) {
+        fun confirmedMillis(processedFrames: Long, finalBeginFrame: Long?, finalEndFrame: Long?): Long {
+            val through = minOf(observedThroughFrame, processedFrames)
+            if (lastVoiceEndFrame < 0L || through < lastVoiceEndFrame) return 0L
+            if (finalBeginFrame == null || finalEndFrame == null) {
+                // A lane with no final may only supply silence if no speech
+                // was observed on it. Do not borrow a later untranscribed turn.
+                if (finalBeginFrame != null || finalEndFrame != null || lastVoiceEndFrame != 0L) return 0L
+            } else {
+                // baseFrame and the ASR end are each truncated to whole ms
+                // before being recombined; at most 15 + 15 source frames
+                // can be lost. A later VAD segment is not this final's silence.
+                if (finalBeginFrame < 0L || finalEndFrame < finalBeginFrame ||
+                    lastVoiceEndFrame == 0L || lastVoiceEndFrame < finalBeginFrame ||
+                    lastVoiceEndFrame - finalEndFrame > 30L || through < finalEndFrame) return 0L
+            }
+            return ((through - lastVoiceEndFrame) / 16L).coerceAtMost(1_100L)
+        }
+    }
+
     data class Decision(val readyAt: Long, val expired: Boolean)
     fun decide(now: Long, start: Long, change: Long, partial: Boolean, partialAt: Long,
                speaking: Boolean, speechAt: Long, finalHold: Long,
-               attributionPending: Boolean = false, continuationCue: Boolean = false): Decision {
+               attributionPending: Boolean = false, continuationCue: Boolean = false,
+               verifiedQuietMs: Long = 0L): Decision {
         // A recognized final is still unresolved for execution until its
         // speaker attribution and durable transcript commit are ready.
         val unresolved = speaking || partial || attributionPending
@@ -74,7 +98,10 @@ internal object NativeSpeechEndpoint {
             else minOf(maxOf(partialAt, speechAt) + 8_000L, start + 60_000L)
         return if (unresolved) Decision(deadline, now >= deadline)
         else {
-            val ordinary = change + 1_100L
+            // Convert only a proved PCM duration into this monotonic deadline;
+            // do not add callback age to that duration or shorten the cue hold.
+            val ordinary = if (continuationCue) change + 1_100L else
+                minOf(change + 1_100L, now + (1_100L - verifiedQuietMs.coerceIn(0L, 1_100L)))
             val grace = if (continuationCue) minOf(change + 3_500L, start + 60_000L) else ordinary
             Decision(maxOf(ordinary, grace, finalHold), false)
         }

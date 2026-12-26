@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicLong
 
 /** One ASR round over 16 kHz mono PCM; timestamps are milliseconds from the first appended sample. */
 internal interface SpeechRound : StreamingAsrPort {
+    /** Native-only local VAD evidence; other engines retain the conservative hold. */
+    fun nativeQuietEvidence(): NativeSpeechEndpoint.QuietEvidence? = null
     /** Optional tagged caption contract, bound before start(). An empty interim
      * language means real recognized text but no trusted language evidence yet.
      * Final language comes from the authoritative recognizer. */
@@ -625,6 +627,9 @@ internal class LocalASR(private val context: Context, config: JSONObject,
     private var languageCheckedAt = 0
     private var streamingSuppressed = false
     private var nativeSpeaking = false
+    private var nativeLastVoiceEndFrame: Long? = 0L
+    @Volatile private var nativeQuiet: NativeSpeechEndpoint.QuietEvidence? = null
+    override fun nativeQuietEvidence() = nativeQuiet
     private var previousText = ""
     private var boundary = FloatArray(0)
     private val mediaBoundary = MediaCaptionBoundary()
@@ -747,7 +752,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                 audioPosition += chunk.size
                 detector.acceptWaveform(chunk); windowSize = 0
                 val speaking = nativeActivity != null && detector.isSpeechDetected()
-                if (speaking && !nativeSpeaking) { nativeSpeaking = true; nativeActivity?.invoke(true) }
+                if (speaking && !nativeSpeaking) {
+                    nativeQuiet = null; nativeLastVoiceEndFrame = null
+                    nativeSpeaking = true; nativeActivity?.invoke(true)
+                }
                 // A ready final has priority over an expensive speculative re-decode.
                 if (interim != null) {
                     if ((!adaptiveMediaInterim && !liveAsyncInterim) || detector.empty()) track(detector, chunk)
@@ -763,6 +771,11 @@ internal class LocalASR(private val context: Context, config: JSONObject,
                     }
                 }
                 drain(detector)
+                if (nativeActivity != null && !finishing) {
+                    nativeQuiet = if (speaking) null else nativeLastVoiceEndFrame?.let {
+                        NativeSpeechEndpoint.QuietEvidence(it, audioPosition)
+                    }
+                }
                 if (!speaking && nativeSpeaking) { nativeSpeaking = false; nativeActivity?.invoke(false) }
             }
         }
@@ -1169,6 +1182,10 @@ internal class LocalASR(private val context: Context, config: JSONObject,
             }
             if (ended) return
             val segment = detector.front(); detector.pop()
+            if (nativeActivity != null && !finishing) {
+                val end = segment.start.toLong() + segment.samples.size
+                if (end in 1L..audioPosition) nativeLastVoiceEndFrame = maxOf(nativeLastVoiceEndFrame ?: 0L, end)
+            }
             val work = FinalSegment(previewEpoch, segmentOrdinal++, segment.start.toLong(), segment.samples, audioPosition)
             liveSize = 0; liveDecodedAt = 0; interimGate.reset()
             resetStreamingPass()
@@ -1337,6 +1354,9 @@ internal class StreamASR(private val context: Context, private val source: Local
     private var nativeWindowSize = 0
     private var nativeSpeaking = false
     private var nativeActivityPublished = false
+    private var nativeLastVoiceEndFrame: Long? = 0L
+    @Volatile private var nativeQuiet: NativeSpeechEndpoint.QuietEvidence? = null
+    override fun nativeQuietEvidence() = nativeQuiet
     private var partial = ""
     private var index = 0
     // Caption segmentation: the model's blank-run endpoint is only a hint here.
@@ -1427,8 +1447,25 @@ internal class StreamASR(private val context: Context, private val source: Local
             nativeWindowSize += count; first += count
             if (nativeWindowSize == nativeWindow.size) {
                 detector.acceptWaveform(nativeWindow); nativeWindowSize = 0
+                val wasSpeaking = nativeSpeaking
                 nativeSpeaking = detector.isSpeechDetected()
-                while (!detector.empty()) detector.pop()
+                if (nativeActivity != null && nativeSpeaking && !wasSpeaking) {
+                    nativeQuiet = null; nativeLastVoiceEndFrame = null
+                }
+                while (!detector.empty()) {
+                    if (nativeActivity != null && !finishing) {
+                        val segment = detector.front()
+                        val end = segment.start.toLong() + segment.samples.size
+                        if (end in 1L..minOf(fed + first, sourceFrames))
+                            nativeLastVoiceEndFrame = maxOf(nativeLastVoiceEndFrame ?: 0L, end)
+                    }
+                    detector.pop()
+                }
+                if (nativeActivity != null && !finishing) {
+                    nativeQuiet = if (nativeSpeaking) null else nativeLastVoiceEndFrame?.let {
+                        NativeSpeechEndpoint.QuietEvidence(it, minOf(fed + first, sourceFrames))
+                    }
+                }
                 if (endpointing) {
                     endpoint.voice(nativeSpeaking, fed + first)
                     allWindows++
