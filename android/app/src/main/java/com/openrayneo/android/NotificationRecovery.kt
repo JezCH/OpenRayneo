@@ -47,8 +47,11 @@ internal class NotificationRecovery(
         requestBind()
     }
 
-    fun owns(candidate: NavigationNotificationReader) =
-        reader === candidate && state.phase == NotificationReadPhase.CONNECTED
+    // A delayed listener callback must not use a cached CONNECTED state after
+    // the user has revoked system notification access. Stale readers may not
+    // change the current owner's state.
+    fun owns(candidate: NavigationNotificationReader): Boolean =
+        reader === candidate && state.phase == NotificationReadPhase.CONNECTED && checkPermission()
 
     fun refresh(manual: Boolean = false, restart: Boolean = false) {
         if (!checkPermission()) return
@@ -90,7 +93,7 @@ internal class NotificationRecovery(
         val active = reader ?: return
         try {
             val entries = active.snapshot()
-            if (reader !== active) return
+            if (reader !== active || !checkPermission()) return
             clearTimers()
             attempts = 0
             // Publish the snapshot and readiness together, without briefly rendering stale
