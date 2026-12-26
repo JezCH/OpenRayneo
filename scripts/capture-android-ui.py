@@ -1286,6 +1286,26 @@ def check_nexus(root, size, out, case):
         # The independent bottom tab opens the actual full-map overview without a second tap or scroll.
         assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus overview not in the first viewport"
         save_check(out,case+"-nexus-direct-overview",tree()[0])
+        # Verify overview is preserved before navigating into issue filters.
+        root = nexus_tab_tap(root,"nexus-tab-issues",size)
+        counts = {}
+        for key in ("all","error","check","gap"):
+            chip,root = nexus_seek(root,["nexus-issue-filter-"+key],size,-1,action=True)
+            match = re.search(r"(\d+)\s*건",nexus_text(chip))
+            assert match is not None, "issue filter must expose its live count: "+key
+            counts[key] = int(match.group(1))
+            root = nexus_tap(root,"nexus-issue-filter-"+key,size,-1)
+            result,root = nexus_seek(root,["nexus-issue-results"],size,1)
+            match = re.search(r"(\d+)건 / 전체 (\d+)건",nexus_text(result))
+            assert match is not None, "issue results must expose scoped and total counts"
+            assert int(match.group(1)) == counts[key] and int(match.group(2)) == counts["all"], "issue filter and results disagree: "+key
+            if counts[key] == 0:
+                _,root = seek_label(root,"선택한 유형의 표식 없음" if counts["all"] else "등록 상태에서 발견된 문제 없음",size,steps=8)
+        assert counts["all"] == counts["error"] + counts["check"] + counts["gap"], "issue categories must partition current marks"
+        root = nexus_tap(root,"nexus-issue-filter-all",size,-1)
+        save_check(out,case+"-nexus-issue-filters",tree()[0])
+        root = nexus_tab_tap(root,"nexus-tab-catalog",size)
+        assert nexus_tag(root,"nexus-graph-minimap",size) is not None, "Nexus graph viewport not restored after filters"
         adb("shell","input","keyevent","4")
         time.sleep(.8)
         _,root = tree()
