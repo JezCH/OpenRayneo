@@ -41,6 +41,8 @@ internal class QnnFinalTrial(private val context: Context) {
         private const val TIMEOUT_MS = 2_000L
         internal const val DECODE = 1
         internal const val RESULT = 2
+        internal const val PREPARE = 3
+        internal const val READY = 4
         fun accepts(samples: Int) = samples in 1..MAX_SAMPLES
         fun supportedDevice() = Build.SOC_MODEL.uppercase() in setOf("SM8550", "SM8550-AC")
     }
@@ -49,41 +51,59 @@ internal class QnnFinalTrial(private val context: Context) {
         val done = CountDownLatch(1)
         @Volatile var result: Pair<String, String>? = null
     }
-    private val connected = CountDownLatch(1)
     private val pending = AtomicReference<Request?>()
     @Volatile private var remote: Messenger? = null
+    @Volatile private var ready = false
     @Volatile private var disabled = false
     private var bound = false
     private var sequence = 0
-    var status = "cpu-qnn-unavailable"
+    @Volatile var status = "cpu-qnn-unavailable"
         private set
 
     private val receiver = Messenger(Handler(Looper.getMainLooper()) { message ->
         val request = pending.get()
-        if (message.what == RESULT && request != null && message.arg1 == request.id) {
+        if (message.sendingUid != Process.myUid() || disabled) {
+            true
+        } else if (message.what == READY) {
+            if (message.arg2 == 1 && remote != null) {
+                ready = true
+            } else {
+                lost("cpu-qnn-prepare-failed")
+            }
+            true
+        } else if (message.what == RESULT && request != null && message.arg1 == request.id) {
             if (message.arg2 == 1) {
                 val text = message.data.getString("text").orEmpty()
                 val language = message.data.getString("lang").orEmpty()
                 if (text.isNotBlank()) request.result = text to language
             }
             request.done.countDown()
-        }
-        true
+            true
+        } else true
     })
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
-            if (!disabled) remote = Messenger(binder)
-            connected.countDown()
+            if (disabled) return
+            val endpoint = Messenger(binder)
+            remote = endpoint
+            // Binding is not readiness. The service may need to copy/hash the
+            // context binary and initialize the DSP before it can decode.
+            try {
+                endpoint.send(Message.obtain(null, PREPARE).apply { replyTo = receiver })
+            } catch (_: Exception) {
+                lost("cpu-qnn-prepare-failed")
+            }
         }
         override fun onServiceDisconnected(name: ComponentName) = lost()
         override fun onBindingDied(name: ComponentName) = lost()
         override fun onNullBinding(name: ComponentName) = lost()
     }
 
-    private fun lost() {
+    private fun lost(reason: String = "cpu-qnn-disconnected") {
+        if (!disabled) status = reason
         disabled = true
+        ready = false
         remote = null
-        connected.countDown()
         pending.get()?.done?.countDown()
     }
 
@@ -94,15 +114,21 @@ internal class QnnFinalTrial(private val context: Context) {
         try {
             bound = context.bindService(Intent(context, QnnFinalTrialService::class.java),
                 connection, Context.BIND_AUTO_CREATE)
-            if (!bound) { status = "cpu-qnn-bind"; close() }
-        } catch (_: Exception) { status = "cpu-qnn-bind"; close() }
-        catch (_: LinkageError) { status = "cpu-qnn-linkage"; close() }
+            if (!bound) close("cpu-qnn-bind")
+        } catch (_: Exception) { close("cpu-qnn-bind") }
+        catch (_: LinkageError) { close("cpu-qnn-linkage") }
     }
 
     fun decode(samples: FloatArray): Pair<String, String>? {
         if (!accepts(samples.size)) { status = "cpu-length"; return null }
-        if (disabled) {
-            if (status == "htp-v73") status = "cpu-qnn-disconnected"
+        if (disabled) return null
+        warm()
+        // Cold preparation must never consume the final inference deadline.
+        // Keep the session alive while warming; this entire utterance goes to
+        // CPU and a later utterance can use HTP after explicit READY.
+        if (disabled) return null
+        if (!bound || !ready || remote == null) {
+            status = "cpu-qnn-warming"
             return null
         }
         val deadline = android.os.SystemClock.elapsedRealtime() + TIMEOUT_MS
@@ -110,13 +136,9 @@ internal class QnnFinalTrial(private val context: Context) {
             latch.await((deadline - android.os.SystemClock.elapsedRealtime()).coerceAtLeast(0), TimeUnit.MILLISECONDS)
         val request = Request(++sequence)
         try {
-            warm()
-            if (!bound || disabled) return null
-            if (!await(connected) || remote == null || disabled) {
-                status = "cpu-qnn-bind"; close(); return null
-            }
             pending.set(request)
-            val endpoint = checkNotNull(remote)
+            val endpoint = remote
+            if (endpoint == null || disabled || !ready) return null
             SharedMemory.create("edith-final", samples.size * Float.SIZE_BYTES).use { memory ->
                 val mapped = memory.mapReadWrite()
                 try { mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().put(samples) }
@@ -128,23 +150,23 @@ internal class QnnFinalTrial(private val context: Context) {
                 endpoint.send(message)
             }
             if (!await(request.done) || disabled) {
-                status = "cpu-qnn-timeout-or-death"; close(); return null
+                close("cpu-qnn-timeout-or-death"); return null
             }
             val answer = request.result
-            if (answer == null) { status = "cpu-qnn-result"; close() }
+            if (answer == null) close("cpu-qnn-result")
             else status = "htp-v73"
             return answer
         } catch (_: Exception) {
-            status = "cpu-qnn-error"; close(); return null
+            close("cpu-qnn-error"); return null
         } catch (_: LinkageError) {
-            status = "cpu-qnn-linkage"; close(); return null
+            close("cpu-qnn-linkage"); return null
         } finally { pending.compareAndSet(request, null) }
     }
 
     /** No cancellation of a live native call in the main process. Unbind the
      * dedicated process; it is destroyed independently of the CPU round. */
-    fun close() {
-        lost()
+    fun close(reason: String = "cpu-qnn-disconnected") {
+        lost(reason)
         if (bound) {
             bound = false
             runCatching { context.unbindService(connection) }
@@ -168,10 +190,7 @@ class QnnFinalTrialService : Service() {
         endpoint = Messenger(Handler(thread.looper) { message -> handle(message); true })
     }
 
-    override fun onBind(intent: Intent?): IBinder {
-        Handler(thread.looper).post { prepareOnce() }
-        return endpoint.binder
-    }
+    override fun onBind(intent: Intent?): IBinder = endpoint.binder
 
     private fun prepareOnce(): OfflineRecognizer? {
         recognizer?.let { return it }
@@ -186,8 +205,15 @@ class QnnFinalTrialService : Service() {
     }
 
     private fun handle(message: Message) {
-        if (message.what != QnnFinalTrial.DECODE || message.sendingUid != Process.myUid()) return
+        if (message.sendingUid != Process.myUid()) return
         val reply = message.replyTo ?: return
+        if (message.what == QnnFinalTrial.PREPARE) {
+            val prepared = prepareOnce() != null
+            val answer = Message.obtain(null, QnnFinalTrial.READY, 0, if (prepared) 1 else 0)
+            runCatching { reply.send(answer) }
+            return
+        }
+        if (message.what != QnnFinalTrial.DECODE) return
         val count = message.arg2
         var result: Pair<String, String>? = null
         try {
@@ -199,7 +225,8 @@ class QnnFinalTrialService : Service() {
                 val mapped = it.mapReadOnly()
                 try { mapped.order(ByteOrder.nativeOrder()).asFloatBuffer().get(pcm) }
                 finally { SharedMemory.unmap(mapped) }
-                val model = checkNotNull(prepareOnce())
+                // A DECODE cannot trigger an unbounded cold initialization.
+                val model = checkNotNull(recognizer)
                 val stream = model.createStream()
                 try {
                     stream.acceptWaveform(pcm, 16000)
