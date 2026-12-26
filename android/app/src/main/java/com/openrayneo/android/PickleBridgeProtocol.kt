@@ -362,6 +362,43 @@ internal object PickleBridgeProtocol {
                 .put("candidates", candidates).put("unusableMatches", invalid).put("message", message))
     }
 
+    data class RecoveryCandidate(val id: String, val status: ReportedStatus, val sheetTime: String?)
+
+    // The recovery envelope is constructed locally from the bounded, exact-text scan.
+    // Treat even its displayed IDs as candidates, not confirmed submission identities.
+    fun recoveryCandidates(result: JSONObject?): List<RecoveryCandidate> {
+        if (result?.opt("remoteToolError") != false || result.opt("readBack") != false) return emptyList()
+        val response = result.optJSONObject("remoteResponse") ?: return emptyList()
+        if (response.has("isError") && response.opt("isError") != false) return emptyList()
+        val data = response.optJSONObject("structuredContent") ?: return emptyList()
+        val rows = data.optJSONArray("candidates") ?: return emptyList()
+        val scanned = data.opt("scanned") as? Int ?: return emptyList()
+        if (data.opt("limit") != RECOVERY_LIMIT || scanned !in 0..RECOVERY_LIMIT ||
+            rows.length() !in 1..scanned) return emptyList()
+        val candidates = mutableListOf<RecoveryCandidate>()
+        val seen = mutableSetOf<String>()
+        for (index in 0 until rows.length()) {
+            val row = rows.optJSONObject(index) ?: return emptyList()
+            val id = row.opt("id") as? String ?: return emptyList()
+            if (!taskId.matches(id) || !seen.add(id.lowercase())) return emptyList()
+            val status = ReportedStatus.entries.singleOrNull { it.wire == row.opt("status") }
+                ?.takeUnless { it == ReportedStatus.NOT_FOUND } ?: return emptyList()
+            val time = (row.opt("sheetTime") as? String)?.takeIf(sheetTime::matches)
+            candidates += RecoveryCandidate(id, status, time)
+        }
+        return candidates
+    }
+
+    // Reuse the original reviewed recovery input, not any remote task text or model guess.
+    fun recoveryLookupArguments(proposal: JSONObject, result: JSONObject?, candidateId: String): JSONObject? {
+        if (proposal.opt("tool") != "pickle_recover" || proposal.optString("transport").isNotEmpty() ||
+            !matches(proposal.optString("endpoint"))) return null
+        val args = proposal.optJSONObject("arguments") ?: return null
+        if (runCatching { validate("pickle_recover", args) }.isFailure ||
+            recoveryCandidates(result).none { it.id == candidateId }) return null
+        return JSONObject().put("id", candidateId).put("expected_task", args.getString("task"))
+    }
+
     // Upstream prompt.txt writes failed for both an inability to act and a question for the owner.
     private fun reportedStatus(status: String): String = when (status) {
         "failed" -> "failed (실패 또는 사용자 확인 필요)"

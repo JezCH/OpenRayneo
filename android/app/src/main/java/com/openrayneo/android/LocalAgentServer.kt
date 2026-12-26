@@ -98,6 +98,37 @@ internal class LocalAgentServer(private val main: Handler, private val settings:
         return submitTool(RemoteMcpWorkspace.TASK, args, ownerAllowed = { remoteMcp.owns(connection) })
             .also { remoteMcp.rememberTask(it.getString("id")) }
     }
+    // Only the current completed, reviewed recovery may prepare another approval.
+    // This is a local phone-screen action; neither HTTP nor model tools expose it.
+    private fun pickleRecoveryTask(expectedConnectionId: String, expectedRecoveryId: String): Task? {
+        if (remoteMcp.state.id != expectedConnectionId || !remoteMcp.owns(expectedConnectionId) ||
+            remoteMcp.state.busy || remoteMcp.taskId != expectedRecoveryId ||
+            remoteMcp.state.tools.none { it.name == "pickle_status" }) return null
+        val task = tasks[expectedRecoveryId] ?: return null
+        if (task.name != RemoteMcpWorkspace.TASK || task.state != "completed" || task.phase != "returned" ||
+            !task.approval || task.args.optString("connection_id") != expectedConnectionId ||
+            task.args.optString("endpoint") != remoteMcp.state.endpoint ||
+            task.args.opt("tool") != "pickle_recover" ||
+            task.args.optString("transport").isNotEmpty() ||
+            !PickleBridgeProtocol.matches(remoteMcp.state.endpoint)) return null
+        val receipt = task.receiptId?.let { taskReceipts.row(it) } ?: return null
+        if (receipt.screen != TaskReceiptBook.Screen.COMPLETED) return null
+        return task
+    }
+
+    fun pickleRecoveryCandidates(expectedConnectionId: String, expectedRecoveryId: String): List<PickleBridgeProtocol.RecoveryCandidate> =
+        PickleBridgeProtocol.recoveryCandidates(pickleRecoveryTask(expectedConnectionId, expectedRecoveryId)?.result)
+
+    fun submitPickleRecoveryStatus(expectedConnectionId: String, expectedRecoveryId: String, candidateId: String): JSONObject {
+        val task = checkNotNull(pickleRecoveryTask(expectedConnectionId, expectedRecoveryId)) {
+            "복구 업무 또는 연결이 변경되었습니다. 다시 조회하세요."
+        }
+        val args = checkNotNull(PickleBridgeProtocol.recoveryLookupArguments(task.args, task.result, candidateId)) {
+            "확인 가능한 복구 후보가 아닙니다. 다시 조회하세요."
+        }
+        return submitRemoteMcp(expectedConnectionId, "pickle_status", args)
+    }
+
     fun trackedPickleTasks(): List<ToolTaskReceipts.TrackedPickle> =
         if (remoteMcp.state.id.isEmpty()) emptyList() else taskReceipts.trackedPickleTasks(remoteMcp.state.endpoint)
 
