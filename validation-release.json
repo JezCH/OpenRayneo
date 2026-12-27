@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v3839",
+  "tag_name": "validation-v3858",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* R03: emphasize the remaining route from verified GPS progress by @JezCH in https://github.com/JezCH/OpenRayneo/pull/847\n* EDITH 알림 전달 기본 설정과 업데이트 알림 복구 by @JezCH in https://github.com/JezCH/OpenRayneo/pull/848\n* EDITH: apply calendar scope before recency ranking in memory recall by @JezCH in https://github.com/JezCH/OpenRayneo/pull/849\n* R08: accept explicit Korean music resume/pause in existing selected session by @JezCH in https://github.com/JezCH/OpenRayneo/pull/850\n* R01: reset unstarted initial restore state on synchronous FGS start failure by @JezCH in https://github.com/JezCH/OpenRayneo/pull/851\n* Test: update notification-audit UI contract for #848 fresh-install state by @JezCH in https://github.com/JezCH/OpenRayneo/pull/852\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v3824...validation-v3839",
+  "body": "## What's Changed\n* R03: mark verified next maneuver and retire superseded map fragments by @JezCH in https://github.com/JezCH/OpenRayneo/pull/853\n* R08: reject stale media permission after provider reads and before commands by @JezCH in https://github.com/JezCH/OpenRayneo/pull/854\n* R03: preserve newer reported crown shortcuts during verified settings edits by @JezCH in https://github.com/JezCH/OpenRayneo/pull/855\n* EDITH records: monthly distribution and day drill-down by @JezCH in https://github.com/JezCH/OpenRayneo/pull/835\n* Docs: clarify minimal complete changes and caller impact in wearable-outcome skill by @JezCH in https://github.com/JezCH/OpenRayneo/pull/856\n* EDITH: pin source revision and memory snapshot when correcting attributed memories by @JezCH in https://github.com/JezCH/OpenRayneo/pull/857\n* R03: collision-safe approximate ground-distance ruler for native navigation by @JezCH in https://github.com/JezCH/OpenRayneo/pull/858\n* E04: reject sync audio export before 200 header on channel or size mismatch by @JezCH in https://github.com/JezCH/OpenRayneo/pull/860\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v3839...validation-v3858",
   "assets": [
     {
-      "name": "delta-3725-to-3839.orp",
+      "name": "delta-3798-to-3858.orp",
       "state": "uploaded",
-      "size": 46039966,
-      "digest": "sha256:dbc9bc66b4db08de582a6f9338935a5965cfe274cee00c979474db52f41e6880",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/delta-3725-to-3839.orp"
+      "size": 46089114,
+      "digest": "sha256:dbc17a5e1e91804c3f08fc91ddddb5b75e0de6f8e673e862a88f95a3c2e79124",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/delta-3798-to-3858.orp"
     },
     {
-      "name": "delta-3798-to-3839.orp",
+      "name": "delta-3824-to-3858.orp",
       "state": "uploaded",
-      "size": 46039966,
-      "digest": "sha256:bffd038cc4da0fe0ed4e94d26de209eb3556d9e9dc4fabfe93c1531b6d083c9a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/delta-3798-to-3839.orp"
+      "size": 46089114,
+      "digest": "sha256:4a99161991c5f73df4d80f3bbe9ba17a504f537046eda1fd57faf7f6acf4b03e",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/delta-3824-to-3858.orp"
     },
     {
-      "name": "delta-3824-to-3839.orp",
+      "name": "delta-3839-to-3858.orp",
       "state": "uploaded",
-      "size": 14399288,
-      "digest": "sha256:b387c86bedcb8732116c9f5f103f9178f5885983f07332a53246f3f6fdd4f9f4",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/delta-3824-to-3839.orp"
+      "size": 46089114,
+      "digest": "sha256:55cd3e8f3fe97ea4576ec00a3eec8193130b7942235571cd43b65b8c2c1aaca7",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/delta-3839-to-3858.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7781,
-      "digest": "sha256:903ae045a1667afbb5a98fadcabfd0f903d79c0db0d4bd7eca4a730187776a00",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/openrayneo-badging.txt"
+      "digest": "sha256:275913cd7113937acefb2ab92dec030748d4a3515363ee24d6bf660480f8a6cc",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.13.tgz",
       "state": "uploaded",
       "size": 24021,
       "digest": "sha256:336a8cbf4e45d0e346b25c50d72472dc5fe769db92a46078c42d6bffc30b201a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/openrayneo-dsh-0.1.13.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/openrayneo-dsh-0.1.13.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1346589631,
-      "digest": "sha256:7689c3820fc0c6c818e6d51ac7c2d1577e10afb66d4e54282f94f0b2541d028e",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/OpenRayneo-validation.apk"
+      "size": 1346638779,
+      "digest": "sha256:6284914618d1dc88a134d551e248b69d72c15533153bb0dbe587f0ea7a36c4b4",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:4a4b0d7e06d7c749076492736d3636a683a3191a5207a4f9ce16082ab63817cd",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3839/update-manifest.json"
+      "digest": "sha256:870a875283123317cf3c34258c70693792d11cd7778601c843080cfaae75e66c",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v3858/update-manifest.json"
     }
   ]
 }
