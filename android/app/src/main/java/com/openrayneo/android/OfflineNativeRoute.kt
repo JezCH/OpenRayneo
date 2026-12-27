@@ -181,7 +181,9 @@ internal class OfflineNativeRoute(
     // delay the next measured guidance update or route terminal decision.
     private val matcher by lazy(LazyThreadSafetyMode.NONE) { OfflineRouteProgress.Matcher(course) }
     private val background = runCatching { OfflineBasemap.selected(context, course.provider) }.getOrNull()
-    private val renderer by lazy(LazyThreadSafetyMode.NONE) { NativeCourseRaster.Renderer(course.course, background) }
+    private val renderer by lazy(LazyThreadSafetyMode.NONE) {
+        NativeCourseRaster.Renderer(course.course, background, course)
+    }
     private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix,
                                val progress: OfflineRouteProgress.RasterProgress?,
                                val turnIndex: Int?)
