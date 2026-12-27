@@ -469,7 +469,14 @@ internal class ConversationController(private val context: Context, private val 
                     captureChannels = count
                     if (savingAudio) try { recordings.start(record!!.id, count) }
                     catch (_: Exception) { failRawWrite("시작", token); return@post }
-                    worker.post { if (token == generation) prepareChannels(count) }
+                    worker.post {
+                        if (token == generation) try { prepareChannels(count) }
+                        catch (error: Exception) {
+                            deferredProcessing = true
+                            val reason = "음성 채널 초기화 실패: ${error.message ?: error.javaClass.simpleName}"
+                            if (state.mode == ConversationMode.ENROLL) fail(reason, token, FailureStage.PROCESSING) else pauseLive(reason)
+                        }
+                    }
                 }
                 check(captureChannels == count) { "같은 기록 안에서 수신 채널이 바뀌었습니다. 기록을 다시 시작하세요" }
                 val pcm = ConversationPCM(if (count == 2) listOf(resamplers[0].convert(left), resamplers[1].convert(right)) else listOf(resamplers[0].convert(left)))
