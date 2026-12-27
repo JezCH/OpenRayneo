@@ -489,30 +489,31 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         }
     }
     fun autoLock(seconds: Int) { require(seconds in listOf(5,10,15,25,40,60,120)); apply("auto_lock_time", 5, 6, payload(seconds), "autoLockTime") { settingIntsMatch(it.settings, mapOf("autoLockTime" to seconds)) } }
-    private data class WakeupValues(val enabled: Boolean, val angle: Int, val crown: Int)
-    private fun wakeupValues(settings: JSONObject?): WakeupValues? {
+    private fun wakeupValues(settings: JSONObject?): HeadControlSettingsPolicy.Wakeup? {
         val wake = settings?.optJSONObject("wakeupConfig") ?: return null
         val enabled = wake.deviceFlag("headupSwitch") ?: return null
         val angle = exactInt(wake.opt("headupDegree"))?.takeIf { it in 0..90 } ?: return null
         val crown = exactInt(wake.opt("crownSwitch"))?.takeIf { it >= 0 } ?: return null
-        return WakeupValues(enabled, angle, crown)
+        return HeadControlSettingsPolicy.Wakeup(enabled, angle, crown)
     }
-    private fun readWakeupValues(): WakeupValues? = wakeupValues(
+    private fun readWakeupValues(): HeadControlSettingsPolicy.Wakeup? = wakeupValues(
         readLauncherSnapshot(4, "request_general_settings", "generalSettings",
             requirePreferred = true, prefer = { wakeupValues(it) != null }))
-    fun headup(enabled: Boolean) = updateWakeup(enabled, null, null)
-    fun wakeup(enabled: Boolean, angle: Int, crown: Int) {
-        require(angle in 0..90 && crown >= 0)
-        updateWakeup(enabled, angle, crown)
+    // The voice/tool head-up action explicitly owns only the enabled field.
+    fun headup(enabled: Boolean) = updateWakeup { it.copy(enabled = enabled) }
+    fun wakeup(reviewed: HeadControlSettingsPolicy.Wakeup, requested: HeadControlSettingsPolicy.Wakeup) {
+        require(reviewed.valid() && requested.valid())
+        updateWakeup { HeadControlSettingsPolicy.wakeup(reviewed, requested, it) }
     }
     // Stock writes all three values together. Read them together, preserve an
     // existing unsupported crown selection on head-up edits, and confirm only
     // from a complete fresh reply (not the recursively merged settings cache).
-    private fun updateWakeup(enabled: Boolean, angle: Int?, crown: Int?) {
+    private fun updateWakeup(targetFor: (HeadControlSettingsPolicy.Wakeup) -> HeadControlSettingsPolicy.Wakeup?) {
         check(state.loaded)
         perform {
             val before = readWakeupValues() ?: error("깨우기 설정의 전체 값을 확인하지 못해 변경하지 않았습니다.")
-            val target = WakeupValues(enabled, angle ?: before.angle, crown ?: before.crown)
+            val target = targetFor(before)
+                ?: error("깨우기 설정이 변경되었습니다. 기기의 현재 값을 확인한 뒤 다시 수정하세요.")
             check(CrownWakePolicy.canSelect(target.crown, before.crown, state.initialization.firmwareVersion, target.crown == 6 && rewindReady())) {
                 "현재 펌웨어에서 확인되지 않은 다이얼 동작입니다. 변경하지 않았습니다."
             }
@@ -529,24 +530,25 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             }
         }
     }
-    fun headGestures(enabled: Boolean, mode: Int) {
-        require(mode in 0..1)
+    fun headGestures(reviewed: HeadControlSettingsPolicy.Gestures, requested: HeadControlSettingsPolicy.Gestures) {
+        require(reviewed.valid() && requested.valid())
         check(state.loaded)
         // Stock stores enabled and direction separately; either write can fail.
         // A partial report or a merged previous mode must not confirm both.
-        fun values(settings: JSONObject?): Pair<Boolean, Int>? {
+        fun values(settings: JSONObject?): HeadControlSettingsPolicy.Gestures? {
             val head = settings?.optJSONObject("headGestures") ?: return null
             val active = head.deviceFlag("enabled") ?: return null
             val direction = exactInt(head.opt("mode"))?.takeIf { it in 0..1 } ?: return null
-            return active to direction
+            return HeadControlSettingsPolicy.Gestures(active, direction)
         }
         fun readValues() = values(readLauncherSnapshot(4, "request_general_settings", "generalSettings",
             requirePreferred = true, prefer = { values(it) != null }))
         perform {
-            val target = enabled to mode
             val before = readValues() ?: error("머리 제스처 설정 전체 조회 실패 · 변경하지 않았습니다.")
+            val target = HeadControlSettingsPolicy.gestures(reviewed, requested, before)
+                ?: error("머리 제스처 설정이 변경되었습니다. 기기의 현재 값을 확인한 뒤 다시 수정하세요.")
             if (before == target) return@perform "머리 제스처 설정이 이미 요청값과 일치합니다."
-            val missing = sendSettingChange("head_gestures", 5, 6, payload(if (enabled) 1 else 0, mode))
+            val missing = sendSettingChange("head_gestures", 5, 6, payload(if (target.enabled) 1 else 0, target.mode))
             val after = readValues()
             when {
                 after == target -> "머리 제스처 설정 재조회 일치 · 실제 동작은 별도 확인"
