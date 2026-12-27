@@ -143,7 +143,7 @@ internal data class NativeSubtitleStart(
             val source = settings.optString("source_language", "auto")
             val target = settings.optString("target_language", "")
             val direction = settings.optString("direction", "ahead")
-            if (direction != "ahead") rejectNative("subtitle direction")
+            if (direction !in setOf("ahead", "around")) rejectNative("subtitle direction")
             if (language(source) == null) rejectNative("subtitle source language")
             val request = NativeSubtitleStart(sid, mode, source, target, direction, stockStartMode = stockMode)
             if (!request.captions && (language(source) !in setOf("ko", "en") ||
