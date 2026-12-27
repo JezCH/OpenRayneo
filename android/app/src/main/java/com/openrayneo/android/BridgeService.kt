@@ -3381,7 +3381,9 @@ internal class BridgeService : Service() {
                 if (snapshot != state.navigation) dispatch(GlassesEvent.NavigationChanged(snapshot))
             }
             audioOwner?.let { dispatch(GlassesEvent.AudioChanged(it, audio.state.coordinatorState())) }
-            if (conversations.state.running) audioLevels.error?.let { conversations.transportError(it) }
+            // Decoder loss is delivered by its own onLoss callback. audioLevels
+            // is presentation state and can belong to navigation, a subtitle,
+            // or an already retired voice capture. Never use it to fail a record.
             if (state.link.reconnectWaiting) supervisor.permissionsChanged()
             // A one-shot initialization/record-stop callback can encounter another
             // read or a closing page. Re-evaluate the existing consent on this tick;
@@ -3634,6 +3636,9 @@ internal class BridgeService : Service() {
                     }
                 }
             }, ::onConversationStopped)
+        conversations.failureObserved = { source, stage ->
+            diagnosticEvent("recording-failure", "source=${source.name} stage=${stage.name}")
+        }
         conversations.partial = { text, wake -> main.post { voiceTransport.partial(text, wake) } }
         recordSync = RecordSyncServer(settings, conversations.repository, conversations.recordings, main, ::notifyUI)
         migration = RecordMigration(main, conversations.repository, conversations.recordings, ::notifyUI, conversations::refreshRecords)
@@ -3644,7 +3649,10 @@ internal class BridgeService : Service() {
         nativeLiveRecorder.peerStartDiagnostic = { event -> diagnosticEvent("native-recorder-start", event) }
         if (settings.read().optBoolean("recordSyncEnabled")) recordSync.start(RecordSyncExposurePolicy.restoredExposure())
         voiceAudio = PromptAudio { left, right -> conversations.accept(left, right) }.apply {
-            onLoss = { message -> conversations.captureInputLoss(message) }
+            onLoss = { message ->
+                val source = conversations.state.source
+                if (source != ConversationSource.REALTIME) conversations.captureInputLoss(message, source)
+            }
         }
         voiceTransport = GlassesVoiceTransport(connection::sendFrame, ::nativeWake, {
             val receivedAt = System.currentTimeMillis()
@@ -3666,7 +3674,13 @@ internal class BridgeService : Service() {
             }
         }, { if (conversations.acceptsLiveInput()) voiceAudio.accept(it) }, { flags ->
             if (conversations.acceptsLiveInput()) voiceAudio.lifeLogActivity { conversations.voiceActivity(flags) }
-        }, { conversations.transportError(it) }, ::onLog,
+        }, { message ->
+            // A stop write may complete after another capture was opened.
+            // Voice transport never owns a realtime prompt/hint decoder.
+            voiceTransport.source?.takeIf { it != ConversationSource.REALTIME }?.let { source ->
+                conversations.transportError(message, source)
+            }
+        }, ::onLog,
             { stage -> diagnosticEvent(if (stage.startsWith("navigation handoff:")) "navigation-handoff" else "voice-wire", stage, true) },
             uncapturedPeerExit = {
                 wakeOwnership.peerExit()
@@ -3678,10 +3692,9 @@ internal class BridgeService : Service() {
                 if (record.running && !record.reprocessing && record.source == ConversationSource.NATIVE) conversations.stop()
                 notifyUI()
             }, inputLoss = { message ->
-                if (conversations.acceptsLiveInput()) {
-                    conversations.captureInputLoss(message)
-                    conversations.transportError(message)
-                }
+                val source = voiceTransport.source
+                if (source != null && source != ConversationSource.REALTIME && conversations.acceptsLiveInput())
+                    conversations.captureInputLoss(message, source)
             })
         translator = LiveTranslator(this, main, { source, target, final, segment, speaker -> dispatch(GlassesEvent.TranslationText(TranslationView(source, target, final, segment, speaker))) }, ::notifyUI) {
             if (automaticSubtitleSid != null) {
@@ -3696,7 +3709,7 @@ internal class BridgeService : Service() {
         }.apply {
             onLoss = { message ->
                 if (conversations.state.running && conversations.state.source == ConversationSource.REALTIME && !translator.active)
-                    conversations.captureInputLoss(message)
+                    conversations.captureInputLoss(message, ConversationSource.REALTIME)
             }
         }
         display = GlassesDisplay(connection::sendFrame,
