@@ -261,8 +261,10 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
             settings.optJSONObject("wakeupConfig")?.let { wake ->
                 val current = wake.deviceFlag("headupSwitch"); val currentAngle = wake.deviceInt("headupDegree"); val currentCrown = wake.deviceInt("crownSwitch")
                 if (current != null && currentAngle != null && currentCrown != null) {
-                    var enabled by remember(current) { mutableStateOf(current) }; var angle by remember(currentAngle) { mutableIntStateOf(currentAngle) }
-                    var crown by remember(currentCrown) { mutableIntStateOf(currentCrown) }
+                    val reviewed = HeadControlSettingsPolicy.Wakeup(current, currentAngle, currentCrown)
+                    var enabled by remember(reviewed) { mutableStateOf(current) }; var angle by remember(reviewed) { mutableIntStateOf(currentAngle) }
+                    var crown by remember(reviewed) { mutableIntStateOf(currentCrown) }
+                    val requested = HeadControlSettingsPolicy.Wakeup(enabled, angle, crown)
                     SettingsSection("깨우기 방식") {
                         SettingsToggle("고개 들면 화면 켜기", enabled, editable, reported = current) { enabled = it }
                         SettingsValue("고개 드는 각도", "$angle°", "$currentAngle°")
@@ -275,8 +277,10 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
                         SettingsChoice("화면이 꺼졌을 때 다이얼 돌리기", crown,
                             CrownWakePolicy.choices(currentCrown, firmware, rewindReady), editable, reported = currentCrown) { crown = it }
                         UiDetails("다이얼 동작 지원 범위", "순정 1.0.7.15의 내장 프로그램 기준입니다. 최근 대화 다시 보기는 별도 허용·내장 음성 모델·종일 기록이 필요하며 실제 안경 표시와 다른 펌웨어는 미검증입니다.")
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(enabled, angle, crown) } },
-                            enabled = editable && CrownWakePolicy.canSelect(crown, currentCrown, firmware, rewindReady),
+                        Note("수정한 항목만 적용합니다. 다른 기기 설정은 최신 재조회 값으로 유지합니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.wakeup(reviewed, requested) } },
+                            enabled = editable && reviewed.valid() && requested.valid() && requested != reviewed &&
+                                CrownWakePolicy.canSelect(crown, currentCrown, firmware, rewindReady),
                             modifier = Modifier.fillMaxWidth()) { Text("깨우기 설정 적용") }
                         if (firmware == "1.0.7.15" || rewindAllowed || currentCrown == 6) {
                             Note("최근 대화 다시 보기: 다이얼 실행 시 안경의 기존 음성 묶음을 휴대폰으로 받아 내장 모델로 전사합니다. 파일·기억 저장이나 외부 서버 전송은 하지 않습니다. 종일 기록을 자동으로 켜지 않습니다.")
@@ -299,11 +303,16 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
             settings.optJSONObject("headGestures")?.let { head ->
                 val enabledNow = head.deviceFlag("enabled"); val modeNow = head.deviceInt("mode")
                 if (enabledNow != null && modeNow != null) {
-                    var enabled by remember(enabledNow) { mutableStateOf(enabledNow) }; var mode by remember(modeNow) { mutableIntStateOf(modeNow) }
+                    val reviewed = HeadControlSettingsPolicy.Gestures(enabledNow, modeNow)
+                    var enabled by remember(reviewed) { mutableStateOf(enabledNow) }; var mode by remember(reviewed) { mutableIntStateOf(modeNow) }
+                    val requested = HeadControlSettingsPolicy.Gestures(enabled, mode)
                     SettingsSection("머리 제스처 제어") {
                         SettingsToggle("머리 제스처 허용", enabled, editable, reported = enabledNow) { enabled = it }
                         SettingsChoice("승인·거절 동작", mode, listOf(0 to "끄덕임 승인 · 좌우 흔들기 거절", 1 to "좌우 흔들기 승인 · 끄덕임 거절"), editable, reported = modeNow) { mode = it }
-                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(enabled, mode) } }, enabled = editable && mode in 0..1, modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
+                        Note("수정한 항목만 적용합니다. 이 설정은 안경 자체 동작에 대한 것으로, EDITH의 업무 승인에는 사용하지 않습니다.")
+                        ToolButton(onClick = { model.attempt { model.service().deviceSettings.headGestures(reviewed, requested) } },
+                            enabled = editable && reviewed.valid() && requested.valid() && requested != reviewed,
+                            modifier = Modifier.fillMaxWidth()) { Text("머리 제스처 적용") }
                     }
                 }
             }
