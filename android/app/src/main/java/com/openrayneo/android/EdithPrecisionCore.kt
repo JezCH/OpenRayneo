@@ -4,6 +4,8 @@ package com.openrayneo.android
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.os.SystemClock
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +17,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -124,7 +131,58 @@ internal fun EdithPrecisionCore(
             delay(50L)
         }
     }
-    Box(modifier) {
+    // Only an observed request changes this finite decorative aperture. The
+    // initial target is already settled on remount, so reopening the screen
+    // cannot replay a fake boot. Labels, input, transport and raster scheduling
+    // are independent of this animation. System animator scale remains honored.
+    val animated = visible && motionAllowed && !staticOnly && ValueAnimator.areAnimatorsEnabled()
+    val requested = visible && requesting && !staticOnly
+    val aperture by animateFloatAsState(
+        targetValue = if (requested) 1f else 0f,
+        animationSpec = tween(durationMillis = if (!animated) 0 else if (requested) 520 else 160),
+        label = "edith-request-aperture",
+    )
+    val rim = MaterialTheme.colorScheme.outline
+    val ink = opticalStatusInk(tone)
+    val decorated = modifier.drawWithCache {
+        val inset = 2.dp.toPx()
+        val cut = 8.dp.toPx().coerceAtMost(size.minDimension / 8f)
+        val rail = 12.dp.toPx().coerceAtMost(size.minDimension / 5f)
+        val l = inset
+        val t = inset
+        val r = size.width - inset
+        val b = size.height - inset
+        val frame = Path().apply {
+            moveTo(l + cut, t)
+            lineTo(r - cut, t)
+            lineTo(r, t + cut)
+            lineTo(r, b - cut)
+            lineTo(r - cut, b)
+            lineTo(l + cut, b)
+            lineTo(l, b - cut)
+            lineTo(l, t + cut)
+            close()
+        }
+        val stroke = Stroke(1.dp.toPx())
+        onDrawWithContent {
+            drawContent()
+            if (visible && !compact && size.minDimension > 2 * (inset + cut + rail)) {
+                // Draw an outline, then its short inner signal rails. No scan
+                // over text, full-screen wash, flashes or invented telemetry.
+                val p = if (animated) aperture else if (requested) 1f else 0f
+                val edge = if (tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION) ink else rim
+                drawPath(frame, edge.copy(alpha = .52f + .38f * (p * 5.2f).coerceIn(0f, 1f)), style = stroke)
+                val gain = ((p - .19f) / .27f).coerceIn(0f, 1f)
+                val settled = ((p - .46f) / .35f).coerceIn(0f, 1f)
+                val accent = ink.copy(alpha = .5f + .5f * settled)
+                if (gain > 0f) {
+                    drawLine(accent, Offset(l + cut, t + inset), Offset(l + cut + rail * gain, t + inset), 2.dp.toPx())
+                    drawLine(accent, Offset(r - cut - rail * gain, b - inset), Offset(r - cut, b - inset), 2.dp.toPx())
+                }
+            }
+        }
+    }
+    Box(decorated) {
         val displayed = if (visible) artwork ?: neutralArtwork else null
         displayed?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
             alpha=if(tone==OpticalStatusTone.ERROR).72f else 1f) }

@@ -61,8 +61,8 @@ internal object EdithPrecisionGeometry {
     }
     private fun rgb(r: Int,g: Int,b: Int)=C(r/255.0,g/255.0,b/255.0)
     private data class Palette(val ink:C,val silver:C,val edge:C,val shadow:C,val high:C,val glass:C,val deep:C)
-    private val dark=Palette(rgb(204,230,247),rgb(220,239,255),rgb(149,201,235),rgb(40,82,116),rgb(245,251,255),rgb(103,159,199),rgb(21,42,62))
-    private val day=Palette(rgb(28,61,88),rgb(41,81,112),rgb(30,72,108),rgb(56,95,130),rgb(255,255,255),rgb(104,151,185),rgb(103,132,157))
+    private val dark=Palette(rgb(188,241,233),rgb(220,246,242),rgb(114,229,221),rgb(36,82,84),rgb(231,246,244),rgb(96,166,161),rgb(16,40,44))
+    private val day=Palette(rgb(20,45,49),rgb(40,84,87),rgb(0,91,98),rgb(61,98,102),rgb(255,255,255),rgb(89,126,129),rgb(86,124,126))
     private val half=(V(-.52,-.65,.78).unit()+V(0.0,0.0,1.0)).unit()
     private data class Ring(val r:Double,val w:Double,val a:Double,val b:Double,val alpha:Double,val metal:Boolean=false) { val full get()=b-a==360.0 }
     private fun r(r:Number,w:Number,a:Number,b:Number,alpha:Double,metal:Boolean=false)=Ring(r.toDouble(),w.toDouble(),a.toDouble(),b.toDouble(),alpha,metal)
