@@ -54,7 +54,7 @@ internal object PhoneMediaSession {
     /** Provider-exposed queue entries, not inferred catalog search results. */
     data class QueueEntry(val id: Long, val mediaId: String, val title: String, val subtitle: String)
     data class ReviewedQueue(val token: MediaSession.Token, val entries: List<QueueEntry>,
-                             val activeId: Long, val total: Int)
+                             val activeId: Long, val total: Int, val revision: Long)
     private const val MAX_QUEUE = 50
     const val READBACK_DELAY_MS = 750L
     private var selected: MediaSession.Token? = null
@@ -141,6 +141,7 @@ internal object PhoneMediaSession {
         }
     }
     private fun queueSnapshot(owner: MediaController): ReviewedQueue {
+        val revision = commandRevision
         val playback = checkNotNull(owner.playbackState) { "재생 앱의 상태를 확인하세요." }
         check(playback.actions and PlaybackState.ACTION_SKIP_TO_QUEUE_ITEM != 0L) {
             "선택한 앱은 재생 목록에서 곡 선택을 지원하지 않습니다."
@@ -154,32 +155,38 @@ internal object PhoneMediaSession {
             QueueEntry(row.queueId, safe(description.mediaId), safe(description.title), safe(description.subtitle))
         }
         check(entries.any { it.title.isNotBlank() }) { "재생 목록의 곡 정보를 확인할 수 없습니다." }
-        return ReviewedQueue(owner.sessionToken, entries, playback.activeQueueItemId, rows.size)
+        return ReviewedQueue(owner.sessionToken, entries, playback.activeQueueItemId, rows.size, revision)
     }
     fun readQueue(context: Context, expected: MediaSession.Token): ReviewedQueue {
         mainThread()
+        val revision = commandRevision
         val reviewed = queueSnapshot(queueOwner(context, expected))
-        check(permitted(context) && selected == expected) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        check(permitted(context) && selected == expected && reviewed.revision == revision && commandRevision == revision) {
+            "선택한 재생 세션 또는 권한이 변경되었습니다. 재생 목록을 다시 읽으세요."
+        }
         return reviewed
     }
     fun selectQueueItem(context: Context, reviewed: ReviewedQueue, entry: QueueEntry): Result {
         mainThread()
         check(entry.title.isNotBlank() && entry in reviewed.entries) { "검토한 재생 목록에서 곡을 선택하세요." }
+        // A prior review must not revive when a token is selected again, or after another write.
+        fun reviewCurrent() = permitted(context) && selected == reviewed.token && reviewed.revision == commandRevision
+        check(reviewCurrent()) { "재생 목록 확인이 만료되었습니다. 다시 읽으세요." }
         val owner = queueOwner(context, reviewed.token)
         val current = queueSnapshot(owner)
-        check(permitted(context) && selected == reviewed.token) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        check(reviewCurrent()) { "재생 목록 확인이 만료되었습니다. 다시 읽으세요." }
         check(current.entries == reviewed.entries && current.total == reviewed.total) {
             "재생 목록이 변경되었습니다. 다시 읽으세요."
         }
         if (current.activeId == entry.id) return Result("이미 선택된 재생 목록 항목입니다.", observed = true)
         val controls = owner.transportControls
-        check(permitted(context) && selected == reviewed.token) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
-        commandRevision++
+        check(reviewCurrent()) { "재생 목록 확인이 만료되었습니다. 다시 읽으세요." }
+        val revision = ++commandRevision
         try { controls.skipToQueueItem(entry.id) }
         catch (_: Exception) { return Result("곡 선택 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
         val observed = runCatching {
             val after = queueSnapshot(queueOwner(context, reviewed.token))
-            permitted(context) && selected == reviewed.token &&
+            permitted(context) && selected == reviewed.token && commandRevision == revision &&
                 after.activeId == entry.id && after.entries.singleOrNull { it.id == entry.id } == entry
         }.getOrDefault(false)
         return if (observed) Result("재생 목록 선택 확인 · 실제 음원 재생은 재생 앱에서 확인하세요.", true, true)
