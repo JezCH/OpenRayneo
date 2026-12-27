@@ -219,8 +219,7 @@ internal class ConversationSummarizer(
      * A record that is summarized *while it grows* must not lose the parts already paid for when a
      * later part meets a free limit, so every part is committed on its own. [coveredThrough] is the
      * boundary this part advances the record's summary to, [segmentIds] and [fingerprint] bind the
-     * words it was written from, [memories] is the whole memory list the record should hold now
-     * (this record's earlier memories merged with this part's), and [part]/[total] say how far this
+     * words it was written from, [memories] holds only this part's newly extracted memories, and [part]/[total] say how far this
      * pass has got, so the screen can show a pass that is moving instead of a silent "정리 중".
      */
     class RunningPart(val text: String, val memories: List<AttributedMemory>, val coveredThrough: Long,
@@ -262,7 +261,6 @@ internal class ConversationSummarizer(
             tokensOf(profile, (requested as SummaryPacking.Plan.Ready).chunks.first()))
         val labels = record.segments.associate { segment -> segment.id to label(record, people, segment) }
         val pacing = Pacing()
-        var memories = record.memories
         var written = 0
         var done = 0
         var total = requested.chunks.size
@@ -314,9 +312,8 @@ internal class ConversationSummarizer(
                     SummaryConservation.render(SummaryConservation.extract(segments)) { labels[it] }
                         ?.let { block -> append("\n\n").append(block) }
                 }
-                memories = dedupe(memories + parsed.memories).take(MAX_MEMORIES)
                 val through = record.endTimeOf(segments.last())
-                val landed = commit(RunningPart(text, memories, through, segments.map { it.id },
+                val landed = commit(RunningPart(text, parsed.memories, through, segments.map { it.id },
                     SummaryCoverage.fingerprint(record, segments), written + 1, total))
                 if (!landed) return RunningOutcome(written, total, null, null)
                 written++
@@ -712,29 +709,11 @@ internal class ConversationSummarizer(
         val labels = record.segments.associate { segment -> segment.id to label(record, people, segment) }
         SummaryConservation.render(SummaryConservation.extract(record.segments)) { labels[it] }
             ?.let { block -> text.append("\n\n").append(block) }
-        val merged = dedupe(parts.flatMap { it.memories })
-        val memories = merged.take(MAX_MEMORIES)
+        val merged = SummaryPartCommit.dedupe(parts.flatMap { it.memories })
+        val memories = merged.take(SummaryPartCommit.MAX_MEMORIES)
         if (memories.size < merged.size)
             text.append("\n\n기억 항목이 많아 앞의 ").append(memories.size).append("건만 저장했습니다 (원문은 기록에 그대로 있음)")
         return record.copy(memories = memories, summary = text.toString(), summaryStale = false)
-    }
-
-    /** The same fact said twice in two parts is one memory that cites both utterances. */
-    private fun dedupe(all: List<AttributedMemory>): List<AttributedMemory> {
-        val seen = HashMap<String, Int>()
-        val out = ArrayList<AttributedMemory>()
-        for (memory in all) {
-            val key = normalize(memory.subject) + '\u0000' + normalize(memory.text) + '\u0000' + memory.kind
-            val at = seen[key]
-            if (at == null) {
-                seen[key] = out.size
-                out += memory
-            } else {
-                val previous = out[at]
-                out[at] = previous.copy(sourceIds = (previous.sourceIds + memory.sourceIds).distinct())
-            }
-        }
-        return out
     }
 
     private fun decode(content: String, segments: List<SpeechSegment>, people: List<VoicePerson>): Part {
@@ -789,8 +768,6 @@ internal class ConversationSummarizer(
 
     private fun clockLabel(at: Long): String = CLOCK.format(Instant.ofEpochMilli(at).atZone(ZoneId.systemDefault()))
 
-    private fun normalize(text: String) = text.replace(Regex("\\s+"), " ").trim().lowercase()
-
     private data class Part(val segments: List<SpeechSegment>, val summary: String, val memories: List<AttributedMemory>)
 
     /** Parts written so far for one record, and the plan they belong to. */
@@ -820,8 +797,6 @@ internal class ConversationSummarizer(
         /** A wait turns these into an answer; anything else is a day, a size or a closed state. */
         val MINUTE_CODES = setOf("tokens-minute", "requests-minute")
         val WAITABLE = MINUTE_CODES + "cooling-down"
-        /** Bound on stored memories when a long record is summarized in many parts. */
-        const val MAX_MEMORIES = 240
         /** Records whose unfinished parts are remembered between runs. */
         const val MAX_REMEMBERED_RUNS = 4
         val CLOCK: DateTimeFormatter = DateTimeFormatter.ofPattern("HH:mm")
