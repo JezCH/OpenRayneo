@@ -91,7 +91,9 @@ internal object NexusCurrentIssues {
         if (i.clockSent == false) addIssue("link", NexusKind.ACTION_REQUIRED, "CLOCK_SEND_FAILED", "안경 시간 전송 실패")
         if (i.audioActive && i.audioDropped > 0) addIssue("glasses-audio", NexusKind.ERROR, "AUDIO_DROP_OBSERVED", "현재 디코더 음성 누락 관측", "count=${i.audioDropped}")
         if (i.mediaCurrent && i.mediaDropped > 0) addIssue("caption", NexusKind.RESTRICTION, "MEDIA_DROP_OBSERVED", "현재 재생음 캡처 누락 관측", "count=${i.mediaDropped}")
-        if (i.navigationClosePending) addIssue("navigation", NexusKind.ACTION_REQUIRED, "NATIVE_NAV_CLOSE_UNCONFIRMED", "순정 내비 종료 응답 미확인")
+        // Keep the historical issue ID stable. This flag is also true after
+        // peer END while a voice page prevents release of the reservation.
+        if (i.navigationClosePending) addIssue("navigation", NexusKind.ACTION_REQUIRED, "NATIVE_NAV_CLOSE_UNCONFIRMED", "순정 내비 화면 반환 확인 필요")
         if (i.mediaInterrupted) addIssue("caption", NexusKind.ACTION_REQUIRED, "MEDIA_SUBTITLE_PEER_INTERRUPTED", "안경 재생음 자막 세션 중단 관측 · 원인 미확정")
         if (i.mediaError) addIssue("caption", NexusKind.ERROR, "MEDIA_CAPTURE_ERROR", "최근 재생음 캡처 오류")
         if (i.hudError) addIssue("hud", NexusKind.ERROR, "HUD_ERROR_PRESENT", "화면 오류 정보 있음")

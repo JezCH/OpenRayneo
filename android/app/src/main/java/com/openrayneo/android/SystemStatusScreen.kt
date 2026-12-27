@@ -197,15 +197,21 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             else -> "안경 마이크·YouTube·재생음 / 원문·번역"
         }, s.captionWorkspace, needsAction = s.captionNeedsAudioCheck)
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
-        addRow("navigation","번역·도구", "길 안내", when {
-            s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
-            !s.glasses.navigation.enabled -> off
-            !model.notificationAllowed || !s.notificationConnected || !linked -> status(Phase.BLOCKED, "연결 대기")
-            selectedNav?.safeInstruction == null -> status(Phase.WAITING,"최신 안내 대기")
-            s.glasses.session?.mode == PageMode.NAVIGATION && s.glasses.session?.phase == PagePhase.READY -> status(Phase.ACTIVE,"안내 전송")
-            else -> status(Phase.BUSY,"화면 준비")
-        }, if(s.navigationSwitchStatus.isNotBlank()) s.navigationSwitchStatus else if(s.glasses.navigation.enabled) s.navigationStatus else "네이버지도 안내 연동 · 경로 계산은 네이버지도", "navigation",
-            needsAction = s.glasses.navigation.enabled && (!model.notificationAllowed || !s.notificationConnected))
+        val navPage = s.glasses.session?.takeIf { it.mode == PageMode.NAVIGATION && it.phase == PagePhase.READY }
+        val nav = SystemStatusPolicy.navigation(
+            available = s.available, nativeClosePending = s.glasses.nativeNavigationClosePending,
+            nativeOwned = s.glasses.intent == DisplayIntent.NativeNavigation, nativeRoutePending = s.nativeRoutePending,
+            nativeCheckPending = s.nativeStartTestPending, feedSwitchPending = s.navigationSwitchPending,
+            feedEnabled = s.glasses.navigation.enabled, notificationAllowed = model.notificationAllowed,
+            listenerConnected = s.notificationConnected, linked = linked, instructionPresent = selectedNav?.safeInstruction != null,
+            pageReady = navPage != null, writeMatched = navPage != null && navPage.writtenContent == navPage.content,
+        )
+        addRow("navigation","번역·도구", "길 안내", nav.status, when {
+            nav.native -> "순정 내비 · 휴대폰에서 관측한 세션 상태 · 실물 화면 별도 확인"
+            s.navigationSwitchStatus.isNotBlank() -> s.navigationSwitchStatus
+            s.glasses.navigation.enabled -> s.navigationStatus + " · 실물 화면 별도 확인"
+            else -> "순정 지도 또는 네이버지도 알림 연동"
+        }, "navigation", needsAction = nav.needsAction)
         addRow("teleprompter","번역·도구", "프롬프터", when {
             s.teleprompter.busy -> status(Phase.BUSY,"전송 중")
             s.teleprompter.active != null && s.teleprompter.paused -> status(Phase.BLOCKED,"일시정지")
@@ -364,9 +370,9 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 r.id == "firmware-ai" && r.permitted == false -> "FIRMWARE_AI_DISABLED"
                 r.id == "approval" -> "APPROVAL_PENDING"
                 r.id == "caption" && s.captionNeedsAudioCheck -> "CAPTION_AUDIO_CHECK"
-                r.id == "navigation" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
-                r.id == "navigation" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
-                r.id == "navigation" && !s.hasFullLink -> "LINK_NOT_FULL"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !s.hasFullLink -> "LINK_NOT_FULL"
                 r.id == "notifications" && s.focusMode -> "FOCUS_POLICY"
                 r.id == "notifications" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
                 r.id == "notifications" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"

@@ -29,6 +29,34 @@ internal object SystemStatusPolicy {
         transcriptOnly -> Status(Phase.ACTIVE, "전사 기록 중")
         else -> Status(Phase.ACTIVE, "녹음 중")
     }
+    /** Presentation of the two existing navigation paths. A native page
+     * reservation is not GPS, a measured route, or a physical HUD receipt. */
+    data class NavigationPresentation(val status: Status, val native: Boolean = false, val needsAction: Boolean = false)
+    fun navigation(available: Boolean, nativeClosePending: Boolean, nativeOwned: Boolean,
+                   nativeRoutePending: Boolean, nativeCheckPending: Boolean, feedSwitchPending: Boolean,
+                   feedEnabled: Boolean, notificationAllowed: Boolean, listenerConnected: Boolean,
+                   linked: Boolean, instructionPresent: Boolean, pageReady: Boolean,
+                   writeMatched: Boolean): NavigationPresentation {
+        if (!available) return NavigationPresentation(Status(Phase.UNKNOWN, "미확인"))
+        // The same reducer flag covers missing native END and a confirmed
+        // END with a competing voice page still open. Do not claim END is
+        // missing; only the local display reservation is not fully released.
+        if (nativeClosePending) return NavigationPresentation(Status(Phase.WAITING, "순정 내비 화면 반환 확인 필요"), native = true, needsAction = true)
+        if (nativeOwned) return NavigationPresentation(Status(Phase.BUSY, "순정 내비 세션 사용 중"), native = true)
+        if (nativeRoutePending) return NavigationPresentation(Status(Phase.BUSY, "순정 내비 요청 처리 중"), native = true)
+        val permissionMissing = feedEnabled && (!notificationAllowed || !listenerConnected)
+        if (feedSwitchPending) return NavigationPresentation(Status(Phase.BUSY, "기록 종료·전환 대기"), needsAction = permissionMissing)
+        if (feedEnabled) return NavigationPresentation(when {
+            permissionMissing || !linked -> Status(Phase.BLOCKED, "연결 대기")
+            !instructionPresent -> Status(Phase.WAITING, "최신 안내 대기")
+            pageReady && writeMatched -> Status(Phase.ACTIVE, "안내 전송 확인")
+            pageReady -> Status(Phase.BUSY, "안내 내용 전송 대기")
+            else -> Status(Phase.BUSY, "화면 준비")
+        }, needsAction = permissionMissing)
+        if (nativeCheckPending) return NavigationPresentation(Status(Phase.WAITING, "순정 내비 규격 확인 중"), native = true)
+        return NavigationPresentation(Status(Phase.OFF, "꺼짐"))
+    }
+
     fun receiver(enabled: Boolean, recent: Boolean): Status = when {
         !enabled -> Status(Phase.OFF, "꺼짐")
         recent -> Status(Phase.READY, "수신 확인")
