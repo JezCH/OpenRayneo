@@ -59,6 +59,47 @@ internal object RecordCommit {
             summaryCoveredThrough = stored.summaryCoveredThrough,
             summaryStale = stored.summaryStale || next.summaryStale)
 
+    /** Keep user-authored corrections separate from regenerable AI results. Only the explicit
+     * correction writer can replace a protected ID. An absent correction is restored only if
+     * every linked source still exists; no inference from an old timestamp or text is allowed. */
+    fun preserveUserCorrections(old: ConversationRecord?, next: ConversationRecord,
+                                correctedMemoryId: String? = null): List<AttributedMemory> {
+        if (old == null) return next.memories
+        if (correctedMemoryId == null && old.memories == next.memories) return next.memories
+        val previous = old.memories.filter { it.userCorrectionRevision != null }.associateBy { it.id }
+        val explicit = correctedMemoryId?.let { id ->
+            val before = checkNotNull(old.memories.singleOrNull { it.id == id })
+            val after = checkNotNull(next.memories.singleOrNull { it.id == id })
+            check(after.userCorrectionRevision == old.revision && after.sourceIds == before.sourceIds &&
+                after.speakerId == before.speakerId && after.kind == before.kind)
+            after
+        }
+        val incoming = next.memories.filter { it.userCorrectionRevision == null ||
+            it.id in previous || it.id == correctedMemoryId }
+        if (previous.isEmpty() && explicit == null) return incoming
+        val incomingIds = incoming.mapTo(HashSet()) { it.id }
+        val sourceIds = next.segments.mapTo(HashSet()) { it.id }
+        val protected = previous.values.filter { memory -> memory.id in incomingIds ||
+            (memory.sourceIds.isNotEmpty() && memory.sourceIds.all { it in sourceIds }) }
+            .associateByTo(LinkedHashMap()) { it.id }
+        if (explicit != null) protected[explicit.id] = explicit
+        // Remove only exact duplicates of a retained correction, never other claims from
+        // the same utterance. Keep the corrected identity and original source links.
+        fun sameClaim(a: AttributedMemory, b: AttributedMemory): Boolean =
+            a.sourceIds.toSet() == b.sourceIds.toSet() && a.speakerId == b.speakerId &&
+                a.subjectId == b.subjectId && a.subject == b.subject && a.text == b.text && a.kind == b.kind
+        val result = ArrayList<AttributedMemory>()
+        val seenProtected = HashSet<String>()
+        for (memory in incoming) {
+            val correction = protected[memory.id]
+            if (correction != null) {
+                if (seenProtected.add(correction.id)) result += correction
+            } else if (protected.values.none { sameClaim(it, memory) }) result += memory
+        }
+        result += protected.values.filter { seenProtected.add(it.id) }
+        return result
+    }
+
     /**
      * A commit to one record: what is stored, and which days its utterance changes touched.
      *
@@ -86,7 +127,7 @@ internal object RecordCommit {
      * [old] itself.
      */
     fun plan(old: ConversationRecord?, next: ConversationRecord, sequence: Long,
-             storedSpeech: String? = null): Plan {
+             storedSpeech: String? = null, correctedMemoryId: String? = null): Plan {
         val record = next.json()
         // The speech is this record without what was written from it: take those keys out and read the
         // answer once. Nothing is read again after that — the value that is stored is this same speech
@@ -99,6 +140,7 @@ internal object RecordCommit {
             .map { if (it.sourceRevision != version) it.copy(stale = true) else it }
         val changedDays = changedSummaryDays(old, next)
         val saved = next.copy(revision = version, changeSequence = sequence, derived = derived,
+            memories = preserveUserCorrections(old, next, correctedMemoryId),
             summaries = next.summaries.map { if (it.kind == "day_end" && it.day in changedDays) it.copy(stale = true) else it })
         val written = JSONObject().put("revision", saved.revision).put("changeSequence", saved.changeSequence)
             .put("derived", JSONArray(saved.derived.map { it.json() }))

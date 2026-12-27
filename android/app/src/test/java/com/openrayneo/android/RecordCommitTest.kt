@@ -79,6 +79,39 @@ class RecordCommitTest {
     }
 
     @Test
+    fun userCorrectionSurvivesRegenerationAndAnOldWriterButCanBeExplicitlyCorrected() {
+        val original = AttributedMemory(id = "m1", sourceIds = listOf("s0"), speakerId = "c1",
+            subjectId = null, subject = "회의", text = "이전 내용")
+        val old = record(segment(0, 0), memories = listOf(original))
+        val corrected = original.copy(text = "정정한 내용", userCorrectionRevision = old.revision)
+        val edit = RecordCommit.plan(old, old.copy(memories = listOf(corrected)), 2,
+            correctedMemoryId = original.id)
+        assertEquals(corrected, edit.storedRecord().memories.single())
+        assertEquals(old.revision, edit.saved.revision)
+        val newFact = original.copy(id = "m2", text = "다른 사실")
+        val duplicate = corrected.copy(id = "m3", userCorrectionRevision = null)
+        val rebuilt = RecordCommit.plan(edit.saved, edit.saved.copy(memories = listOf(newFact, duplicate)), 3)
+        assertEquals(listOf(newFact, corrected), rebuilt.storedRecord().memories)
+        val late = RecordCommit.plan(rebuilt.saved, old, 4)
+        assertEquals(corrected, late.saved.memories.single())
+        val correctedAgain = corrected.copy(text = "다시 정정")
+        val reedit = RecordCommit.plan(late.saved, late.saved.copy(memories = listOf(correctedAgain)), 5,
+            correctedMemoryId = original.id)
+        assertEquals(correctedAgain, reedit.storedRecord().memories.single())
+        assertEquals(null, AttributedMemory.parse(original.json()).userCorrectionRevision)
+    }
+
+    @Test
+    fun missingSourceDoesNotResurrectAnAbsentCorrection() {
+        val correction = AttributedMemory(id = "m1", sourceIds = listOf("s0"), speakerId = "c1",
+            subjectId = null, subject = "회의", text = "정정", userCorrectionRevision = 1)
+        val old = record(segment(0, 0), memories = listOf(correction))
+        val next = old.copy(segments = emptyList(), memories = emptyList())
+        val saved = RecordCommit.plan(old, next, 2).storedRecord()
+        assertTrue(saved.memories.isEmpty())
+    }
+
+    @Test
     fun newSpeechMovesTheRevisionAndSaysWhichWrittenResultsAreOutOfDate() {
         val old = record(segment(0, 0), derived = written, revision = 3)
         val saved = RecordCommit.plan(old, old.copy(segments = old.segments + segment(1, 1)), 4).saved
