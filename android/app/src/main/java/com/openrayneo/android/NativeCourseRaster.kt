@@ -170,6 +170,13 @@ internal object NativeCourseRaster {
             }
             val turnMarker = turnPointIndex?.takeIf { measured != null && it in 1 until xy.lastIndex }
                 ?.let { screen(xy[it]) }
+            // Optional ruler uses the same inverse projection, not provider
+            // route length or a fixed zoom label. Preserve actual geometry.
+            val scaleProjection = NativeMapScale.Projection(viewport.anchorX, viewport.anchorY,
+                centerY, longitudeScale, scale, rotation)
+            val scaleRoute by lazy(LazyThreadSafetyMode.NONE) {
+                xy.map { screen(it).let { p -> NativeMapScale.Point(p.x,p.y) } }
+            }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
                 fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
@@ -224,6 +231,7 @@ internal object NativeCourseRaster {
                     // A diamond denotes the upcoming maneuver location, never
                     // a heading arrow. Existing start/end/player and reserved
                     // compass/attribution marks win over a colliding diamond.
+                    var shownTurn: NativeRouteTurnMarker.Pixel? = null
                     if (turnMarker != null) {
                         val label = if (includeBackground && mapPaths != null) "© OpenStreetMap" else "ROUTE ONLY"
                         paint.textSize = 8f
@@ -253,6 +261,7 @@ internal object NativeCourseRaster {
                             paint.color = Color.WHITE
                             paint.strokeWidth = 1.5f
                             canvas.drawPath(diamond, paint)
+                            shownTurn = turnMarker
                         }
                     }
                     if (moving) {
@@ -281,6 +290,42 @@ internal object NativeCourseRaster {
                         canvas.drawRect(0f, height - 11f, paint.measureText(label) + 6f, height.toFloat(), paint)
                         paint.color = Color.WHITE
                         canvas.drawText(label, 3f, height - 2f, paint)
+                    }
+                    // Never spend another render retry on a decorative ruler:
+                    // the existing non-antialiased fallback also omits it.
+                    if (antialias) {
+                        paint.textSize = if (view == NativeRasterFrame.View.MINI) 8f else 10f
+                        fun reserve(p: NativeRouteTurnMarker.Pixel, r: Float) =
+                            NativeMapScale.Box(p.x-r,p.y-r,p.x+r,p.y+r)
+                        val reserved = buildList {
+                            add(reserve(screen(xy.first()),radius+3f))
+                            add(reserve(screen(xy.last()),radius+3f))
+                            position?.let { add(reserve(screen(it),9f)) }
+                            shownTurn?.let { add(reserve(it,if (view == NativeRasterFrame.View.MINI) 8f else 10f)) }
+                            if (moving) add(NativeMapScale.Box(width-26f,0f,width.toFloat(),31f))
+                            if (background != null) {
+                                val credit = if (includeBackground && mapPaths != null) "© OpenStreetMap" else "ROUTE ONLY"
+                                // Attribution is always rendered at 8px above.
+                                val size = paint.textSize
+                                paint.textSize = 8f
+                                add(NativeMapScale.Box(0f,height-12f,paint.measureText(credit)+7f,height.toFloat()))
+                                paint.textSize = size
+                            }
+                        }
+                        NativeMapScale.place(width,height,paint.textSize,scaleProjection,
+                            scaleRoute,reserved) { paint.measureText(it) }?.let { bar ->
+                            paint.style = Paint.Style.FILL
+                            paint.color = Color.BLACK
+                            canvas.drawRect(bar.box.left,bar.box.top,bar.box.right,bar.box.bottom,paint)
+                            paint.color = Color.WHITE
+                            paint.textAlign = Paint.Align.CENTER
+                            canvas.drawText(bar.label,bar.x+bar.pixels/2,bar.y-5f,paint)
+                            paint.style = Paint.Style.STROKE
+                            paint.strokeWidth = 1f
+                            canvas.drawLine(bar.x,bar.y,bar.x+bar.pixels,bar.y,paint)
+                            canvas.drawLine(bar.x,bar.y-3f,bar.x,bar.y,paint)
+                            canvas.drawLine(bar.x+bar.pixels,bar.y-3f,bar.x+bar.pixels,bar.y,paint)
+                        }
                     }
                     return ByteArrayOutputStream().use { output ->
                         check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output))
