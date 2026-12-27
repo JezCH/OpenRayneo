@@ -7026,7 +7026,11 @@ internal class BridgeService : Service() {
                 (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest))
             val negotiated = baseRequest.copy(segmentedPresentation = segmented,
                 segmentedClassicTranslation = segmented && !baseRequest.captions &&
-                    baseRequest.localDualEngine == null && config.optBoolean("nativeMultiClassic", false))
+                    baseRequest.localDualEngine == null && when (baseRequest.stockStartMode) {
+                        "multi_classic" -> true
+                        "multi_bilingual" -> false
+                        else -> config.optBoolean("nativeMultiClassic", false)
+                    })
             translator.startNativeSubtitle(config, negotiated)
             // active also covers the ASR retry window after a synchronous start failure.
             // Do not send the peer a successful START_REPLY without an initial round
