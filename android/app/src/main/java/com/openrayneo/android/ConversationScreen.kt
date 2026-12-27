@@ -659,7 +659,8 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
     sourceFocus: MemoryAttachmentTrace.Source? = null, back: () -> Unit) {
     val state = model.state.conversation
     var speakerEdit by remember { mutableStateOf<SpeechSegment?>(null) }
-    var memoryEdit by remember { mutableStateOf<AttributedMemory?>(null) }
+    var memoryEdit by remember(record.id) { mutableStateOf<Pair<Int, AttributedMemory>?>(null) }
+    var memoryNotice by remember(record.id) { mutableStateOf("") }
     var markerEdit by remember { mutableStateOf<NativeRecordingMarker?>(null) }
     var filter by rememberSaveable(record.id) { mutableStateOf<String?>(null) }
     // Share/TXT-save state lives here, outside the LazyColumn items, so the SAF picker result survives item
@@ -853,12 +854,15 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                 }
             }
         }
-        if (record.memories.isNotEmpty()) item { SectionLabel("출처가 있는 기억") }
+        if (record.memories.isNotEmpty() || memoryNotice.isNotBlank()) item {
+            SectionLabel("출처가 있는 기억")
+            if (memoryNotice.isNotBlank()) Note(memoryNotice)
+        }
         items(record.memories, key = { it.id }) { memory ->
             var sourcesExpanded by rememberSaveable(record.id, memory.id) { mutableStateOf(false) }
             val sources = memory.sourceIds.mapNotNull { id -> record.segments.firstOrNull { it.id == id } }
             Column {
-                OpticalArchiveEntry(onClick = { memoryEdit = memory }) {
+                OpticalArchiveEntry(onClick = { memoryNotice = ""; memoryEdit = record.revision to memory }) {
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
                         Text(memory.text, style = opticalReadingStyle())
@@ -938,20 +942,35 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
         }) { Text("저장") } }, dismissButton = { OpticalDialogDismiss(onClick = { markerEdit = null }) { Text("취소") } })
     }
     speakerEdit?.let { segment -> SpeakerBindingDialog(model, record, segment, actions) { speakerEdit = null } }
-    memoryEdit?.let { memory ->
-        var subject by remember(memory.id) { mutableStateOf(memory.subject) }
-        var text by remember(memory.id) { mutableStateOf(memory.text) }
-        OpticalDecisionDialog(onDismissRequest = { memoryEdit = null }, title = { Text("기억 귀속 수정") }, text = {
+    memoryEdit?.let { (sourceRevision, memory) ->
+        var subject by remember(record.id, sourceRevision, memory) { mutableStateOf(memory.subject) }
+        var text by remember(record.id, sourceRevision, memory) { mutableStateOf(memory.text) }
+        var saving by remember(record.id, sourceRevision, memory) { mutableStateOf(false) }
+        var failure by remember(record.id, sourceRevision, memory) { mutableStateOf("") }
+        val changed = record.revision != sourceRevision ||
+            record.memories.singleOrNull { it.id == memory.id } != memory
+        OpticalDecisionDialog(onDismissRequest = { if (!saving) memoryEdit = null }, title = { Text("기억 귀속 수정") }, text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(subject, { subject = it }, Modifier.fillMaxWidth(),
+                OutlinedTextField(subject, { subject = it; failure = "" }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text("이 일은 누구에 대한 것인가") }, shape = OpticalControlShape)
-                OutlinedTextField(text, { text = it }, Modifier.fillMaxWidth(),
+                OutlinedTextField(text, { text = it; failure = "" }, Modifier.fillMaxWidth(), enabled = !saving,
                     label = { Text("기억 내용") }, shape = OpticalControlShape)
                 Note("화자와 원문 출처는 유지됩니다. 저장 후 요약을 다시 정리해야 합니다.")
+                if (changed) Note("원본 또는 기억이 변경되었습니다. 현재 내용을 다시 열어 확인하세요.")
+                if (failure.isNotBlank()) Text(failure, color = MaterialTheme.colorScheme.error)
             }
         }, confirmButton = { OpticalDialogConfirm(onClick = {
-            model.service().conversations.correctMemory(record.id, memory.id, subject.trim(), text.trim()); memoryEdit = null
-        }, enabled = subject.isNotBlank() && text.isNotBlank()) { Text("수정 저장") } }, dismissButton = { OpticalDialogDismiss(onClick = { memoryEdit = null }) { Text("취소") } })
+            saving = true
+            try {
+                model.service().conversations.correctMemory(record.id, sourceRevision, memory, subject.trim(), text.trim()) { result ->
+                    saving = false
+                    result.fold(onSuccess = { memoryNotice = "기억 수정 저장 완료"; memoryEdit = null },
+                        onFailure = { failure = it.message ?: "기억 수정 저장 실패" })
+                }
+            } catch (error: Exception) { saving = false; failure = error.message ?: "기억 수정 저장 실패" }
+        }, enabled = model.state.available && !saving && !changed && subject.isNotBlank() && text.isNotBlank()) {
+            Text(if (saving) "저장 중…" else "수정 저장")
+        } }, dismissButton = { OpticalDialogDismiss(onClick = { if (!saving) memoryEdit = null }) { Text("취소") } })
     }
 }
 

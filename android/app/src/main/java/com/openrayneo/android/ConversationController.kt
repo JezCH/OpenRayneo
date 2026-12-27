@@ -1204,9 +1204,18 @@ internal class ConversationController(private val context: Context, private val 
         val created = VoicePerson(name = newName, model = person.model, samples = vectors.takeLast(20))
         repository.savePerson(created); applyCorrection(selection, created.id)
     } }
-    fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) { postRecordEdit {
-        repository.correctMemory(recordId, memoryId, subject, text); publish(state.copy(records = repository.records))
-    } }
+    fun correctMemory(recordId: String, sourceRevision: Int, previous: AttributedMemory, subject: String, text: String,
+                      completion: (Result<Unit>) -> Unit) {
+        check(!disposed) { "기록 서비스가 종료되었습니다." }
+        check(worker.post {
+            val result = runCatching {
+                check(!disposed && startupReady) { "이전 기록 마무리 후 다시 시도하세요." }
+                repository.correctMemory(recordId, sourceRevision, previous, subject, text)
+                publish(state.copy(records = repository.records))
+            }
+            main.post { completion(result) }
+        }) { "기록 서비스가 종료되었습니다." }
+    }
     fun noteMarker(recordId: String, markerId: String, text: String) { postRecordEdit {
         repository.noteMarker(recordId, markerId, text); publish(state.copy(records = repository.records))
     } }
