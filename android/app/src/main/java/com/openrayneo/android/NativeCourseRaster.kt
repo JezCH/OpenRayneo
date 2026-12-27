@@ -70,8 +70,14 @@ internal object NativeCourseRaster {
     /** Route-local immutable geometry shared by both views and all measured
      * fixes. Keep projection, bounds and route identity in one renderer.
      * Only the viewport, moving marker and pixels change per observation. */
-    class Renderer(private val course: NaverWalkingCourse.Course, private val background: OfflineBasemap.Session? = null) {
+    class Renderer(private val course: NaverWalkingCourse.Course, private val background: OfflineBasemap.Session? = null,
+                   namedRoute: OfflineWalkingRoute.Route? = null) {
         private val points = course.points.also { require(it.size in 2..30_000) }
+        // Only the accepted route that owns this exact geometry may supply
+        // names. Imported courses and ordinary previews cannot invent names.
+        private val roadNames = namedRoute?.takeIf { it.course === course }?.let {
+            NativeMapRoadLabels.namesFor(it.provider,points.size,it.segmentRoadNames)
+        }.orEmpty()
         private val longitudeScale = cos(Math.toRadians(points.map { it.latitude }.average())).coerceAtLeast(0.000001)
         // North up, longitude unwrapped across the date line.
         private val xy = run {
@@ -311,9 +317,10 @@ internal object NativeCourseRaster {
                                 add(NativeMapScale.Box(0f,height-12f,paint.measureText(credit)+7f,height.toFloat()))
                                 paint.textSize = size
                             }
-                        }
+                        }.toMutableList()
                         NativeMapScale.place(width,height,paint.textSize,scaleProjection,
                             scaleRoute,reserved) { paint.measureText(it) }?.let { bar ->
+                            reserved += bar.box
                             paint.style = Paint.Style.FILL
                             paint.color = Color.BLACK
                             canvas.drawRect(bar.box.left,bar.box.top,bar.box.right,bar.box.bottom,paint)
@@ -325,6 +332,26 @@ internal object NativeCourseRaster {
                             canvas.drawLine(bar.x,bar.y,bar.x+bar.pixels,bar.y,paint)
                             canvas.drawLine(bar.x,bar.y-3f,bar.x,bar.y,paint)
                             canvas.drawLine(bar.x+bar.pixels,bar.y-3f,bar.x+bar.pixels,bar.y,paint)
+                        }
+                        // Optional source road names are below every existing
+                        // route/marker/compass/attribution/ruler in priority.
+                        // No extra PNG retry, API request, or inferred labels.
+                        if (roadNames.isNotEmpty()) {
+                            paint.textSize = if (view == NativeRasterFrame.View.MINI) 10f else 12f
+                            paint.textAlign = Paint.Align.LEFT
+                            paint.style = Paint.Style.FILL
+                            val glyph = android.graphics.Rect()
+                            NativeMapRoadLabels.place(scaleRoute,roadNames,width,height,reserved,
+                                if (view == NativeRasterFrame.View.MINI) 1 else 3) { text ->
+                                paint.getTextBounds(text,0,text.length,glyph)
+                                NativeMapRoadLabels.Glyph(glyph.left.toFloat(),glyph.top.toFloat(),
+                                    glyph.right.toFloat(),glyph.bottom.toFloat())
+                            }.forEach { label ->
+                                paint.color = Color.BLACK
+                                canvas.drawRect(label.box.left,label.box.top,label.box.right,label.box.bottom,paint)
+                                paint.color = Color.WHITE
+                                canvas.drawText(label.text,label.x,label.baseline,paint)
+                            }
                         }
                     }
                     return ByteArrayOutputStream().use { output ->
