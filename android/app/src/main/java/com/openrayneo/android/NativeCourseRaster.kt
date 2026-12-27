@@ -95,7 +95,8 @@ internal object NativeCourseRaster {
                    travelBearingDegrees: Float? = null,
                    maxPngBytes: Int? = null,
                    viewLimits: NativeNavigationCapabilities.ViewLimits? = null,
-                   progress: OfflineRouteProgress.RasterProgress? = null): ByteArray {
+                   progress: OfflineRouteProgress.RasterProgress? = null,
+                   turnPointIndex: Int? = null): ByteArray {
             // Local previews keep the legacy size; live rendering uses the current negotiated view.
             val width = viewLimits?.width ?: if (view == NativeRasterFrame.View.MINI) 184 else 540
             val height = viewLimits?.height ?: if (view == NativeRasterFrame.View.MINI) 90 else 220
@@ -162,6 +163,13 @@ internal object NativeCourseRaster {
                     }
                 }
             }
+            fun screen(point: Pair<Double, Double>): NativeRouteTurnMarker.Pixel {
+                val (x, y) = pixel(point)
+                return NativeRouteTurnMarker.rotated(NativeRouteTurnMarker.Pixel(x, y),
+                    NativeRouteTurnMarker.Pixel(viewport.anchorX, viewport.anchorY), rotation)
+            }
+            val turnMarker = turnPointIndex?.takeIf { measured != null && it in 1 until xy.lastIndex }
+                ?.let { screen(xy[it]) }
             val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
             try {
                 fun draw(antialias: Boolean, includeBackground: Boolean): ByteArray {
@@ -213,6 +221,40 @@ internal object NativeCourseRaster {
                         canvas.drawCircle(px,py,6f,paint)
                     }
                     canvas.restoreToCount(saved)
+                    // A diamond denotes the upcoming maneuver location, never
+                    // a heading arrow. Existing start/end/player and reserved
+                    // compass/attribution marks win over a colliding diamond.
+                    if (turnMarker != null) {
+                        val label = if (includeBackground && mapPaths != null) "© OpenStreetMap" else "ROUTE ONLY"
+                        paint.textSize = 8f
+                        val attributionWidth = if (background != null) paint.measureText(label) + 6f else 0f
+                        val markerRadius = if (view == NativeRasterFrame.View.MINI) 5f else 7f
+                        val occupied = listOf(
+                            NativeRouteTurnMarker.Occupied(screen(xy.first()), radius + 2f),
+                            NativeRouteTurnMarker.Occupied(screen(xy.last()), radius + 3f)
+                        ) + listOfNotNull(position?.let {
+                            NativeRouteTurnMarker.Occupied(screen(it), 8f)
+                        })
+                        if (NativeRouteTurnMarker.visible(turnMarker, markerRadius + 2f, width, height,
+                                occupied, moving, attributionWidth)) {
+                            val x = turnMarker.x
+                            val y = turnMarker.y
+                            val diamond = Path().apply {
+                                moveTo(x, y - markerRadius)
+                                lineTo(x + markerRadius, y)
+                                lineTo(x, y + markerRadius)
+                                lineTo(x - markerRadius, y)
+                                close()
+                            }
+                            paint.style = Paint.Style.STROKE
+                            paint.color = Color.BLACK
+                            paint.strokeWidth = 4f
+                            canvas.drawPath(diamond, paint)
+                            paint.color = Color.WHITE
+                            paint.strokeWidth = 1.5f
+                            canvas.drawPath(diamond, paint)
+                        }
+                    }
                     if (moving) {
                         // A fixed north reference distinguishes travel-up from
                         // north-up fallback. Rotate only the arrow, not its label.

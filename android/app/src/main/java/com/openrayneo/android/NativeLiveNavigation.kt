@@ -25,6 +25,9 @@ internal class NativeLiveNavigation(
         /** Changes when the source invalidates prior measured evidence.
          * Implementations with mutable epochs must publish it to the write worker. */
         val observationEpoch: Long get() = 0L
+        /** Map-only invalidation (e.g. a changed maneuver marker). Never
+         * invalidate measured guidance or first-HUD evidence just for pixels. */
+        val rasterContentEpoch: Long get() = observationEpoch
         /** A fresh, explicit loss status, never an expired route snapshot. */
         fun weakLocationStatus(now: Long): NativePhoneGuidance.Snapshot? = null
         /** Terminal source failure after real observations, not a guess from missing GPS. */
@@ -41,7 +44,8 @@ internal class NativeLiveNavigation(
     }
     class Write(val packet: ByteArray, val observedAtMs: Long,
                 val raster: NativeRasterTransfer.Write? = null, val weakLocation: Boolean = false,
-                val observationEpoch: Long = 0L) {
+                val observationEpoch: Long = 0L,
+                val rasterContentEpoch: Long = observationEpoch) {
         @Volatile var retiredForLocation = false
     }
     companion object {
@@ -59,6 +63,7 @@ internal class NativeLiveNavigation(
     private var lastMapAt = -1L
     private var lastView = -1L
     private var lastRasterEpoch = -1L
+    private var lastRasterContentEpoch = -1L
     // An oversized locally rejected observation is not a transmitted frame.
     // Do not consume the bounded replacement budget repeatedly for its bytes.
     private var lastRejectedMapAt = -1L
@@ -95,6 +100,7 @@ internal class NativeLiveNavigation(
         if (closed || failure != null || session.phase != NativeNavigationStartup.Session.Phase.READY) return null
         val observation = route.observation()?.takeIf { it.guidance.freshAt(now) }
         val observationEpoch = route.observationEpoch
+        val rasterContentEpoch = route.rasterContentEpoch
         // Missing or unmatched guidance is a recoverable state, not measured
         // position evidence. Before first registration, wait without sending
         // weak guidance or raster data.
@@ -128,7 +134,8 @@ internal class NativeLiveNavigation(
             it.arrival && it.observedAtMs > lastMeasuredGuidance
         } == true
         if (!freshArrival && session.rasterState == NativeRasterTransfer.State.SENDING &&
-            (lastRasterEpoch != observationEpoch || lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
+            (lastRasterEpoch != observationEpoch || lastRasterContentEpoch != rasterContentEpoch ||
+                lastMapAt < 0 || now - lastMapAt >= NativePhoneGuidance.VALID_FOR_MS)) {
             if (!session.discardExpiredPartialRaster()) rasterUnavailableView = session.rasterView?.generation ?: 0L
             // The previous partial frame is retired, not replayed. Guidance
             // can continue and a fresh PNG uses the next frame sequence.
@@ -179,6 +186,7 @@ internal class NativeLiveNavigation(
                         lastView = view.generation
                         lastMapAt = observation.mapObservedAtMs
                         lastRasterEpoch = observationEpoch
+                        lastRasterContentEpoch = rasterContentEpoch
                     }
                     NativeRasterTransfer.Submission.TOO_LARGE -> {
                         lastRejectedView = view.generation
@@ -192,7 +200,8 @@ internal class NativeLiveNavigation(
                 // A fragment belongs to the observation used to render this PNG,
                 // not the newer GPS sample that happens to be available now.
                 Write(it.packet, if (it.statusQuery) guidance.observedAtMs else lastMapAt, it,
-                    observationEpoch = if (it.statusQuery) observationEpoch else lastRasterEpoch)
+                    observationEpoch = if (it.statusQuery) observationEpoch else lastRasterEpoch,
+                    rasterContentEpoch = if (it.statusQuery) rasterContentEpoch else lastRasterContentEpoch)
             }
         }
         // First guidance registers the route; arrival must not wait behind
@@ -222,6 +231,8 @@ internal class NativeLiveNavigation(
             write.retiredForLocation = true
             return false
         }
+        if (write.raster != null && !write.raster.statusQuery &&
+            !NativeRouteTurnMarker.writeEpochCurrent(write.rasterContentEpoch, route.rasterContentEpoch)) return false
         return now >= write.observedAtMs && now - write.observedAtMs < NativePhoneGuidance.VALID_FOR_MS
     }
 

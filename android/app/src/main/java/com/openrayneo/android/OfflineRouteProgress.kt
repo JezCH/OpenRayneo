@@ -50,7 +50,8 @@ internal object OfflineRouteProgress {
     }
     data class Assessment(val progress: Progress?, val confidentlyOffRoute: Boolean = false,
                           val arrivalCandidate: Boolean = false, val anchor: Anchor? = null,
-                          val matchIssue: MatchIssue? = null, val rasterProgress: RasterProgress? = null)
+                          val matchIssue: MatchIssue? = null, val rasterProgress: RasterProgress? = null,
+                          val rasterTurnIndex: Int? = null)
     enum class Terminal { ARRIVED, OFF_ROUTE }
     /** Three distinct consecutive recent measurements spanning two seconds.
      * A poor/ambiguous fix resets the candidate. Initial conservative policy. */
@@ -198,7 +199,8 @@ internal object OfflineRouteProgress {
             return Assessment(Progress(fix.observedAtMs,remaining.roundToInt(),next,nextDistance,estimate,best.lateral.roundToInt(),following,currentRoad,nextRoad),
                 arrivalCandidate = nearDestination,
                 anchor = Anchor(route,best.along,fix.observedAtMs,fix.accuracyMeters),
-                rasterProgress = rasterProgress)
+                rasterProgress = rasterProgress,
+                rasterTurnIndex = next?.pointIndex?.takeIf { !incomplete && it in 1 until points.lastIndex })
         }
     }
 }

@@ -863,6 +863,75 @@ class NaverNavigationRegressionTest {
         }
     }
 
+    @Test fun changedTurnRetiresOnlyMapBytesAndPreservesMeasuredGuidance() {
+        for (firstFragmentSent in listOf(false, true)) {
+            val sid = "0123456789abcdef0123456789abcdef"
+            val params = NativeNavigationStartup.Parameters(NativeNavigationStartup.Profile.RASTER_FRAME,
+                2, "ko-KR", "KR", 1, 1, "overseas", "fixture")
+            val limits = NativeNavigationCapabilities.RasterLimits(4096,
+                NativeNavigationCapabilities.ViewLimits(184, 90, 65536, 16),
+                NativeNavigationCapabilities.ViewLimits(540, 220, 262144, 64))
+            val session = NativeNavigationStartup.Session(params, sid)
+            session.configureRaster(NativeNavigationCapabilities(true, false, true, true, limits))
+            session.acceptInitialPresetFrame(1)
+            session.receive(ProtocolCodec.Message(4, params.profileJson().put("sid", sid)
+                .put("runtime_version", "fixture").toString(), null, 1, 0, 2))
+            val png = fixturePng(true)
+            assertTrue(png.size in 8193..65536)
+            var stamp = 1000L
+            var mapEpoch = 1L
+            var hasMap = true
+            val route = object : NativeLiveNavigation.Route {
+                override val parameters = params
+                override val generation = 1L
+                override val token = "fixture-route"
+                override val rasterContentEpoch get() = mapEpoch
+                override fun observation() = NativeLiveNavigation.Observation(
+                    NativePhoneGuidance.Snapshot(stamp, 1, 7, 0, 0, -1, 100, 300,
+                        -1, "", "", "fixture", false, false), png.takeIf { hasMap }, null)
+                override fun close() {}
+            }
+            val live = NativeLiveNavigation(session, route)
+            val guidance = checkNotNull(live.next(1, 1100))
+            assertNull(guidance.raster)
+            // A map-only change must not reject already queued guidance.
+            ++mapEpoch
+            assertTrue(live.canWrite(guidance, 1101))
+            live.written(guidance, true, 1101)
+            val view = NativeRouteScene.Identity(sid, 1, 1, route.token).json()
+                .put("view_generation", 1).put("view_mode", "MINI")
+                .put("width", 184).put("height", 90).put("codec", "PNG")
+            session.receive(ProtocolCodec.Message(0x39, view.toString(), null, 1, 0, 2))
+            val old = checkNotNull(live.next(2, 1200))
+            assertNotNull(old.raster)
+            assertTrue(live.canWrite(old, 1200))
+            val oldEpoch = old.rasterContentEpoch
+            if (firstFragmentSent) live.written(old, true, 1200)
+            ++mapEpoch
+            hasMap = false // the old image is retired by the route owner
+            stamp = 2000L
+            assertEquals(0L, route.observationEpoch)
+            if (!firstFragmentSent) {
+                assertFalse(live.canWrite(old, 2000))
+                live.written(old, false, 2000, notSubmitted = true)
+            }
+            val next = checkNotNull(live.next(3, 2001))
+            assertNull(next.raster) // no fragment of the superseded turn
+            assertTrue(live.canWrite(next, 2001))
+            live.written(next, true, 2001)
+            assertNull(live.failure)
+            hasMap = true
+            val replacement = checkNotNull(live.next(4, 2002))
+            assertNotNull(replacement.raster)
+            assertNotEquals(oldEpoch, replacement.rasterContentEpoch)
+            assertEquals(mapEpoch, replacement.rasterContentEpoch)
+            assertTrue(live.canWrite(replacement, 2002))
+            live.written(replacement, true, 2002)
+            assertNull(live.failure)
+            live.close()
+        }
+    }
+
     // Standard RGB PNG using only classes on Android's unit-test compile
     // classpath. A constant image fits one fragment; seeded noise spans many.
     private fun fixturePng(noise: Boolean, width: Int = 184, height: Int = 90): ByteArray {
