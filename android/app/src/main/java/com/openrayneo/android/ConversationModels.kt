@@ -80,13 +80,17 @@ internal data class AttributedMemory(
     val id: String = UUID.randomUUID().toString(), val sourceIds: List<String>,
     val speakerId: String?, val subjectId: String?, val subject: String,
     val text: String, val kind: String = "陈述", val updatedAt: Long = System.currentTimeMillis(),
+    // Provenance of an explicit user correction, not a grant to share or execute.
+    val userCorrectionRevision: Int? = null,
 ) {
     fun json() = JSONObject().put("id", id).put("sourceIds", JSONArray(sourceIds)).put("speakerId", speakerId)
         .put("subjectId", subjectId).put("subject", subject).put("text", text).put("kind", kind).put("updatedAt", updatedAt)
+        .apply { userCorrectionRevision?.let { put("userCorrectionRevision", it) } }
     companion object {
         fun parse(v: JSONObject) = AttributedMemory(v.getString("id"), v.getJSONArray("sourceIds").let { a -> List(a.length()) { a.getString(it) } },
             v.optString("speakerId").takeUnless { it.isBlank() || it == "null" }, v.optString("subjectId").takeUnless { it.isBlank() || it == "null" },
-            v.getString("subject"), v.getString("text"), v.optString("kind", "陈述"), v.getLong("updatedAt"))
+            v.getString("subject"), v.getString("text"), v.optString("kind", "陈述"), v.getLong("updatedAt"),
+            v.optInt("userCorrectionRevision", 0).takeIf { it > 0 })
     }
 }
 /** Relative audio bookmark, not a transcript or wall-clock start estimate. */
