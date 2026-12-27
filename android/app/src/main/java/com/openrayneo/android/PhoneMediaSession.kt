@@ -70,9 +70,16 @@ internal object PhoneMediaSession {
     private val voiceRequests = linkedSetOf<String>()
 
     private fun mainThread() = check(Looper.myLooper() == Looper.getMainLooper()) { "미디어 작업은 현재 휴대폰 서비스에서 처리합니다." }
-    private fun permitted(context: Context): Boolean =
-        context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
-            ComponentName(context, NavigationNotifications::class.java))
+    // A cached MediaController is not proof of current listener authorization.
+    // Retire the selected token and its receipts whenever loss is observed.
+    private fun permitted(context: Context): Boolean {
+        val granted = runCatching {
+            context.getSystemService(NotificationManager::class.java).isNotificationListenerAccessGranted(
+                ComponentName(context, NavigationNotifications::class.java))
+        }.getOrDefault(false)
+        if (!granted) changeSelection(null)
+        return granted
+    }
 
     private fun controllers(context: Context): List<MediaController> {
         check(permitted(context)) { "알림 접근 권한 필요" }
@@ -109,8 +116,10 @@ internal object PhoneMediaSession {
         val rows = try { controllers(context).map { track(context, it) } }
         catch (error: Exception) {
             changeSelection(null)
-            return Snapshot(status = "미디어 세션 조회 실패 · 권한과 재생 앱 확인", authorized = true)
+            return if (permitted(context)) Snapshot(status = "미디어 세션 조회 실패 · 권한과 재생 앱 확인", authorized = true)
+                else Snapshot(status = "알림 접근 권한 필요")
         }
+        if (!permitted(context)) return Snapshot(status = "알림 접근 권한 필요")
         if (rows.none { it.token == selected }) changeSelection(null)
         return Snapshot(rows, selected, when {
             rows.isEmpty() -> "휴대폰 재생 앱을 먼저 여세요"
@@ -126,7 +135,7 @@ internal object PhoneMediaSession {
     fun clear() { mainThread(); changeSelection(null); voiceRequests.clear() }
 
     private fun queueOwner(context: Context, expected: MediaSession.Token): MediaController {
-        check(selected == expected && permitted(context)) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        check(permitted(context) && selected == expected) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
         return checkNotNull(controllers(context).singleOrNull { it.sessionToken == expected }) {
             "선택한 재생 세션이 종료되었습니다."
         }
@@ -149,24 +158,29 @@ internal object PhoneMediaSession {
     }
     fun readQueue(context: Context, expected: MediaSession.Token): ReviewedQueue {
         mainThread()
-        return queueSnapshot(queueOwner(context, expected))
+        val reviewed = queueSnapshot(queueOwner(context, expected))
+        check(permitted(context) && selected == expected) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
+        return reviewed
     }
     fun selectQueueItem(context: Context, reviewed: ReviewedQueue, entry: QueueEntry): Result {
         mainThread()
         check(entry.title.isNotBlank() && entry in reviewed.entries) { "검토한 재생 목록에서 곡을 선택하세요." }
         val owner = queueOwner(context, reviewed.token)
         val current = queueSnapshot(owner)
+        check(permitted(context) && selected == reviewed.token) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
         check(current.entries == reviewed.entries && current.total == reviewed.total) {
             "재생 목록이 변경되었습니다. 다시 읽으세요."
         }
         if (current.activeId == entry.id) return Result("이미 선택된 재생 목록 항목입니다.", observed = true)
-        check(selected == reviewed.token && permitted(context)) { "선택한 재생 세션이 변경되었습니다." }
+        val controls = owner.transportControls
+        check(permitted(context) && selected == reviewed.token) { "선택한 재생 세션 또는 권한이 변경되었습니다." }
         commandRevision++
-        try { owner.transportControls.skipToQueueItem(entry.id) }
+        try { controls.skipToQueueItem(entry.id) }
         catch (_: Exception) { return Result("곡 선택 결과 미확인 · 자동 재전송하지 않음", dispatched = true) }
         val observed = runCatching {
             val after = queueSnapshot(queueOwner(context, reviewed.token))
-            after.activeId == entry.id && after.entries.singleOrNull { it.id == entry.id } == entry
+            permitted(context) && selected == reviewed.token &&
+                after.activeId == entry.id && after.entries.singleOrNull { it.id == entry.id } == entry
         }.getOrDefault(false)
         return if (observed) Result("재생 목록 선택 확인 · 실제 음원 재생은 재생 앱에서 확인하세요.", true, true)
             else Result("곡 선택 요청 전달 · 실제 선택 결과 미확인", true)
@@ -185,7 +199,9 @@ internal object PhoneMediaSession {
         }
         val before = snapshot(context)
         val item = before.current ?: return Result(before.status)
-        if (expected != item.token) return Result("선택 세션 변경 · 다시 요청하세요")
+        if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        if (expected != item.token || !permitted(context) || selected != item.token)
+            return Result("선택 세션 또는 권한 변경 · 실행하지 않음")
         if (action == LocalMediaPolicy.Action.READ)
             return Result("${item.app} · ${item.status}\n${item.label()}", observed = true)
         if (!item.supports(action)) return Result("선택 앱이 ${action.label} 동작을 제공하지 않습니다.")
@@ -196,17 +212,21 @@ internal object PhoneMediaSession {
         // Re-resolve the exact token before dispatch, never another app/session.
         val owner = try { controllers(context).singleOrNull { it.sessionToken == item.token } }
         catch (error: Exception) { null }
-        if (owner == null || !allowed() || selected != item.token || !permitted(context))
+        if (!permitted(context) || owner == null || !allowed() || selected != item.token)
             return Result("선택 세션 또는 권한 변경 · 실행하지 않음")
         val live = try { track(context, owner) } catch (error: Exception) { return Result("선택 세션 상태 미확인 · 실행하지 않음") }
         if (!live.supports(action)) return Result("지원 동작 변경 · 실행하지 않음")
         if (action in setOf(LocalMediaPolicy.Action.NEXT, LocalMediaPolicy.Action.PREVIOUS) &&
             (item.mediaId != live.mediaId || item.title != live.title || item.artist != live.artist))
             return Result("현재 곡이 변경되었습니다. 다시 확인하세요.")
+        val controls = try { owner.transportControls } catch (error: Exception) {
+            return Result("선택 세션 상태 미확인 · 실행하지 않음")
+        }
         if (!allowed()) return Result("미디어 요청 만료 · 실행하지 않음")
+        if (!permitted(context) || selected != item.token)
+            return Result("선택 세션 또는 권한 변경 · 실행하지 않음")
         val revision = ++commandRevision
         try {
-            val controls = owner.transportControls
             when (action) {
                 LocalMediaPolicy.Action.PLAY -> controls.play()
                 LocalMediaPolicy.Action.PAUSE -> controls.pause()
@@ -233,7 +253,10 @@ internal object PhoneMediaSession {
         if (action == LocalMediaPolicy.Action.SEARCH)
             return Result("선택한 재생 앱에 검색 재생 요청 전달 · 곡 일치 및 재생 결과 미확인. 재생 정보를 확인하세요.", dispatched = true)
         val receipt = Readback(live, action, revision)
-        val observed = observeReadback(receipt, snapshot(context))
+        val after = snapshot(context)
+        if (!allowed() || !after.authorized || selected != item.token)
+            return Result("${action.label} 요청 전달 · 실제 변경 미확인", dispatched = true)
+        val observed = observeReadback(receipt, after)
         return if (observed != null) Result(observed, true, true)
             else Result("${action.label} 요청 전달 · 실제 변경 미확인. 재생 정보를 다시 확인하세요.", true,
                 readback = receipt)
