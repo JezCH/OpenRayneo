@@ -97,7 +97,7 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         // accept/reject counts are the only evidence that separates "no advertisement"
         // from "scan never registered", so the window bound must not delete it first.
         private val STRUCTURAL = setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "link-presence",
-            "native-gate", "hint-result", "voice-delivery", "route-provider", "navigation-result", "navigation-handoff",
+            "native-gate", "hint-result", "voice-delivery", "recording-failure", "route-provider", "navigation-result", "navigation-handoff",
             "navigation-wire", "navigation-reply", "navigation-schema")
         private val PROGRESS = setOf("caption-latency", "media-asr-timing", "caption-session")
     }
@@ -304,6 +304,17 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
     AUDIO_DROP_STATE("glasses-audio", "오디오 유실 관측 상태", true),
     CAPTION_RETRY_STATE("caption", "자막 인식 재시도 상태", true),
     RECORD_ERROR_STATE("recording", "기록 오류 정보 관측 상태", true),
+    RECORD_ASR_FAILURE("recording", "기록 ASR 처리 실패"),
+    RECORD_LIVE_UNAVAILABLE("recording", "실시간 인식 준비 실패"),
+    RECORD_CAPTURE_START_FAILURE("recording", "기록 음성 수신 시작 실패"),
+    RECORD_BACKLOG_FAILURE("recording", "기록 처리 대기 한도 초과"),
+    RECORD_PROCESSING_FAILURE("recording", "기록 입력 처리 실패"),
+    RECORD_INPUT_LOSS("recording", "기록 음성 입력 유실"),
+    RECORD_TRANSPORT_FAILURE("recording", "기록 음성 제어 실패"),
+    RECORD_METADATA_FAILURE("recording", "기록 정보 저장 실패"),
+    RECORD_RAW_WRITE_FAILURE("recording", "원본 음성 저장 실패"),
+    RECORD_REPLAY_FAILURE("recording", "기록 보충 처리 실패"),
+    RECORD_REPORTED_ERROR("recording", "기타 기록 오류 보고"),
     HUD_ERROR_STATE("hud", "HUD 오류 정보 관측 상태", true),
     READBACK_FAILED_STATE("link", "기기 재조회 실패 상태", true),
     AI_REQUEST_FAILED("ai-task", "AI 요청 실패 상태 보고"),
@@ -421,6 +432,20 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
                 }
                 "wire-capability-tx-result" -> CAPABILITY_WRITE_FAILED.takeIf { field("success", "false") }
                 "wire-parse" -> MALFORMED_ENVELOPE.takeIf { field("result", "malformed-envelope") }
+                "recording-failure" -> when (token("stage")) {
+                    "ASR" -> RECORD_ASR_FAILURE
+                    "LIVE_UNAVAILABLE" -> RECORD_LIVE_UNAVAILABLE
+                    "CAPTURE_START" -> RECORD_CAPTURE_START_FAILURE
+                    "BACKLOG" -> RECORD_BACKLOG_FAILURE
+                    "PROCESSING" -> RECORD_PROCESSING_FAILURE
+                    "INPUT_LOSS" -> RECORD_INPUT_LOSS
+                    "TRANSPORT" -> RECORD_TRANSPORT_FAILURE
+                    "METADATA" -> RECORD_METADATA_FAILURE
+                    "RAW_WRITE" -> RECORD_RAW_WRITE_FAILURE
+                    "REPLAY" -> RECORD_REPLAY_FAILURE
+                    "REPORTED" -> RECORD_REPORTED_ERROR
+                    else -> null
+                }
                 "native-gate" -> if (token("blockedAt") == null) null else when (token("protocol")) {
                     "0x13" -> CAPTION_GATE
                     "0x17" -> HINT_GATE
