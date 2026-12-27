@@ -30,6 +30,10 @@ internal class ConversationController(private val context: Context, private val 
     private val stopped: () -> Unit) {
     /** Unfinished ASR text of the current native wake (text, wake id), on the worker thread. */
     var partial: ((String, String) -> Unit)? = null
+    // Closed-vocabulary failure boundary. Do not persist exception messages or speech.
+    var failureObserved: ((ConversationSource, FailureStage) -> Unit)? = null
+    enum class FailureStage { ASR, LIVE_UNAVAILABLE, CAPTURE_START, BACKLOG, PROCESSING, INPUT_LOSS,
+        TRANSPORT, METADATA, RAW_WRITE, REPLAY, REPORTED }
     private val gate = VoiceGate()
     @Volatile private var gating = false
     /** Glasses speech flags (one per 20 ms frame) for always-on audio; ignored unless gating is on. */
@@ -131,7 +135,7 @@ internal class ConversationController(private val context: Context, private val 
             replayFailed = replaying
             cancelASR(); deferredProcessing = true
             if (transcriptOnly) transcriptInterrupted = true
-            fail(reason, generation)
+            fail(reason, generation, FailureStage.ASR)
         } else if (transcriptOnly) {
             pauseLive(reason)
         } else {
@@ -389,7 +393,7 @@ internal class ConversationController(private val context: Context, private val 
                 // Refuse the capture before sending type2 if live recognition is unavailable,
                 // regardless of whether the user permits raw audio retention.
                 if ((only || native) && deferredProcessing) fail(resourcePauseReason?.let { "기기 보호로 전사 시작 불가: $it" }
-                    ?: "실시간 음성 인식을 시작할 수 없습니다", token)
+                    ?: "실시간 음성 인식을 시작할 수 없습니다", token, FailureStage.LIVE_UNAVAILABLE)
                 else try {
                     if (source == ConversationSource.NATIVE) {
                         val latestWake = nativeOpeningWake
@@ -400,7 +404,7 @@ internal class ConversationController(private val context: Context, private val 
                         if (latestWake != wakeId) nextRound(latestWake)
                     }
                     capture(source, true)
-                } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token) }
+                } catch (error: Exception) { fail(error.message ?: "음성 수신 시작 실패", token, FailureStage.CAPTURE_START) }
             } }
         }
     }
@@ -482,7 +486,7 @@ internal class ConversationController(private val context: Context, private val 
                     // The existing backlog limit is a live-question failure,
                     // not authorization to execute an incomplete transcript later.
                     fail(if (transcriptOnly) "전사 대기 오디오가 15초를 초과했습니다. 원본 음성이 없어 누락 구간을 복구할 수 없습니다"
-                        else "음성 질문 처리 지연으로 중단했습니다. 원본은 보존되며 다시 질문할 수 있습니다", token)
+                        else "음성 질문 처리 지연으로 중단했습니다. 원본은 보존되며 다시 질문할 수 있습니다", token, FailureStage.BACKLOG)
                     return@post
                 }
                 if (queued > 240_000 && savingAudio) deferredProcessing = true
@@ -491,12 +495,12 @@ internal class ConversationController(private val context: Context, private val 
                     if (!liveBackfill && System.currentTimeMillis() - lastPublished > 1_000) worker.post { if (!watchdogHold) markPending("모든 채널의 원본 오디오를 저장했습니다. 나중에 채널별로 보충합니다") }
                 } else worker.post {
                     try { if (token == generation && !deferredProcessing) process(live, start) }
-                    catch (error: Exception) { if (savingAudio) pauseLive(error.message ?: "음성 처리 보충 대기") else fail(error.message ?: if (transcriptOnly) "기기 내장 전사 실패" else "등록 실패", token) }
+                    catch (error: Exception) { if (savingAudio) pauseLive(error.message ?: "음성 처리 보충 대기") else fail(error.message ?: if (transcriptOnly) "기기 내장 전사 실패" else "등록 실패", token, FailureStage.PROCESSING) }
                     finally { queuedSamples.addAndGet(-pcm.frames) }
                 }
                 if (System.currentTimeMillis() - lastPublished > 1_000) { lastPublished = System.currentTimeMillis()
                     publish(state.copy(decodedSeconds = samples / 16000.0, voiceGate = gate.summary().ifEmpty { selfGate?.summary().orEmpty() })) }
-            } catch (error: Exception) { fail(error.message ?: "원본 오디오 저장 실패", token) }
+            } catch (error: Exception) { fail(error.message ?: "원본 오디오 저장 실패", token, FailureStage.PROCESSING) }
         }
     }
     private fun process(input: ConversationPCM, startFrame: Long) {
@@ -659,13 +663,16 @@ internal class ConversationController(private val context: Context, private val 
     }
     /** Decoder loss is before the raw writer; backfill cannot recover it.
      * Latch synchronously even if a stop is already being finalized. */
-    @Synchronized fun captureInputLoss(message: String) {
-        if (!state.running || replaying || disposed) return
+    @Synchronized fun captureInputLoss(message: String, expectedSource: ConversationSource? = null) {
+        // A replay can be published before its worker sets replaying. It never
+        // owns live audio, including during initialization or terminal drain.
+        if (!state.running || state.reprocessing || replaying || disposed ||
+            initializedGeneration != generation || (expectedSource != null && state.source != expectedSource)) return
         val token = generation
         captureIncomplete = true
         if (transcriptOnly) transcriptInterrupted = true
         main.post {
-            if (token == generation && state.running && !closing) fail(message, token)
+            if (token == generation && state.running && !closing) fail(message, token, FailureStage.INPUT_LOSS)
         }
     }
     /** Native reinvocation discarded un-decoded packets from the superseded wake.
@@ -674,8 +681,17 @@ internal class ConversationController(private val context: Context, private val 
         if (!state.running || replaying || disposed) return
         if (transcriptOnly) nativeReinvokeTranscriptIncomplete = true else nativeReinvokeAudioIncomplete = true
     }
-    fun transportError(message: String) = fail(message, generation)
-    fun report(message: String) { publish(state.copy(error = message)) }
+    @Synchronized fun transportError(message: String, expectedSource: ConversationSource) {
+        // A delayed control-write failure from another transport or a retired
+        // capture must not fail the current record or an offline retranscription.
+        if (!state.running || closing || state.reprocessing || replaying || disposed ||
+            initializedGeneration != generation || state.source != expectedSource) return
+        fail(message, generation, FailureStage.TRANSPORT)
+    }
+    fun report(message: String) {
+        failureObserved?.invoke(state.source, FailureStage.REPORTED)
+        publish(state.copy(error = message))
+    }
     private fun classified(channel: Int, begin: Long, end: Long) {
         if (state.mode == ConversationMode.ENROLL) return
         val old = record ?: return
@@ -757,7 +773,7 @@ internal class ConversationController(private val context: Context, private val 
             true
         } catch (_: Exception) {
             metadataFailed = true
-            fail("기록 정보 저장 실패 · 저장 공간과 기기 상태를 확인하세요", generation)
+            fail("기록 정보 저장 실패 · 저장 공간과 기기 상태를 확인하세요", generation, FailureStage.METADATA)
             false
         }
     }
@@ -938,7 +954,7 @@ internal class ConversationController(private val context: Context, private val 
         }
         if (transcriptOnly) {
             transcriptInterrupted = true; deferredProcessing = true; cancelASR()
-            fail("$message. 원본 음성이 없어 누락 구간을 복구할 수 없습니다", generation)
+            fail("$message. 원본 음성이 없어 누락 구간을 복구할 수 없습니다", generation, FailureStage.ASR)
             return
         }
         cancelASR(); liveBackfill = false; deferredProcessing = true; tail?.close(); tail = null
@@ -989,7 +1005,7 @@ internal class ConversationController(private val context: Context, private val 
                     }
                     worker.postDelayed(this, if (pcm == null) 100 else if (live) 10 else 100)
                 } catch (error: Exception) {
-                    if (live) pauseLive(error.message ?: "복구 처리 실패") else { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 실패", token) }
+                    if (live) pauseLive(error.message ?: "복구 처리 실패") else { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 실패", token, FailureStage.REPLAY) }
                 }
             }
         }; worker.post(pump)
@@ -1568,7 +1584,7 @@ internal class ConversationController(private val context: Context, private val 
             initializedGeneration = token
             if (!persisted) return@post
             try { if (!closing) beginBackfill(false) }
-            catch (error: Exception) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 초기화 실패", generation) }
+            catch (error: Exception) { replayFailed = true; deferredProcessing = true; nextBackfillAt = System.currentTimeMillis() + 60_000; fail(error.message ?: "보충 초기화 실패", generation, FailureStage.REPLAY) }
         }
     }
     // Writer thread only. Latch before releasing the stream or requesting stop;
@@ -1577,11 +1593,12 @@ internal class ConversationController(private val context: Context, private val 
         if (token != generation || rawWriteFailed) return
         rawWriteFailed = true
         runCatching { recordings.abandonWrite() }
-        fail("원본 음성 저장 $stage 실패 · 복구가 필요합니다", token)
+        fail("원본 음성 저장 $stage 실패 · 복구가 필요합니다", token, FailureStage.RAW_WRITE)
     }
-    private fun fail(message: String, token: Int) {
+    private fun fail(message: String, token: Int, stage: FailureStage) {
         if (token != generation || !state.running) return
         if (transcriptOnly) transcriptInterrupted = true
+        failureObserved?.invoke(state.source, stage)
         publish(state.copy(error = message)); stop()
     }
     private fun publish(next: ConversationState) {
