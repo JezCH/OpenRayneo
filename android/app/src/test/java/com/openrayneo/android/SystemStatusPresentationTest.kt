@@ -223,6 +223,48 @@ class SystemStatusPresentationTest {
         assertEquals("휴대폰 배터리 100% · 충전 중", NativeStatusQuestion.phoneBatteryAnswer(Int.MAX_VALUE, Int.MAX_VALUE, charge))
     }
 
+    @Test fun nativeNavigationPresentationNeverConfusesEndReceiptWithDisplayRelease() {
+        fun presentation(available: Boolean = true, close: Boolean = false, owned: Boolean = false,
+                         route: Boolean = false, check: Boolean = false, feed: Boolean = false,
+                         permission: Boolean = false, listener: Boolean = false, linked: Boolean = true,
+                         instruction: Boolean = false, ready: Boolean = false, written: Boolean = false) =
+            SystemStatusPolicy.navigation(available, close, owned, route, check, false, feed,
+                permission, listener, linked, instruction, ready, written)
+        val waiting = presentation(close = true)
+        assertEquals(Phase.WAITING, waiting.status.phase)
+        assertEquals("순정 내비 화면 반환 확인 필요", waiting.status.label)
+        assertEquals(true, waiting.native)
+        assertEquals(true, waiting.needsAction)
+        assertEquals(waiting, presentation(close = true, owned = true, feed = true))
+        assertEquals(Phase.UNKNOWN, presentation(available = false, close = true).status.phase)
+        assertEquals(Phase.BUSY, presentation(owned = true).status.phase)
+        assertEquals(Phase.BUSY, presentation(route = true).status.phase)
+        assertEquals(Phase.WAITING, presentation(check = true).status.phase)
+        assertEquals(Phase.OFF, presentation().status.phase)
+        assertEquals(Phase.BLOCKED, presentation(feed = true).status.phase)
+        assertEquals(Phase.WAITING, presentation(feed = true, permission = true, listener = true).status.phase)
+        assertEquals(Phase.BUSY, presentation(feed = true, permission = true, listener = true,
+            instruction = true, ready = true).status.phase)
+        assertEquals(Phase.ACTIVE, presentation(feed = true, permission = true, listener = true,
+            instruction = true, ready = true, written = true).status.phase)
+
+        val input = NexusCurrentIssues.Input(
+            sync = NexusCurrentIssues.Endpoint(false, null), agent = NexusCurrentIssues.Endpoint(false, null),
+            exchangeFailed = false, audioTransferFailed = false,
+            archive = NexusCurrentIssues.Archive(false, 0, 0, 0),
+            outbox = NexusCurrentIssues.Outbox(false, 0, false, false, 0),
+            migrationPreviewFailed = false, migrationFailed = 0, linked = true, readback = "READY",
+            clockSent = null, audioActive = false, audioDropped = 0, mediaCurrent = false, mediaDropped = 0,
+            navigationClosePending = true, mediaInterrupted = false, mediaError = false, hudError = false,
+            recordError = false, chatError = false
+        )
+        val release = NexusCurrentIssues.evaluate(input).single()
+        assertEquals("navigation.NATIVE_NAV_CLOSE_UNCONFIRMED", release.id)
+        assertEquals(NexusKind.ACTION_REQUIRED, release.kind)
+        assertEquals(waiting.status.label, release.label)
+        assertEquals(emptyList<NexusIssue>(), NexusCurrentIssues.evaluate(input.copy(navigationClosePending = false)))
+    }
+
     @Test fun unavailableServiceCannotClaimAiReadiness() {
         for (legacy in listOf(false, true))
             for (configured in listOf(false, true))

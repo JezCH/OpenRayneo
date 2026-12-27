@@ -38,7 +38,10 @@ internal object SystemStatusPolicy {
                    linked: Boolean, instructionPresent: Boolean, pageReady: Boolean,
                    writeMatched: Boolean): NavigationPresentation {
         if (!available) return NavigationPresentation(Status(Phase.UNKNOWN, "미확인"))
-        if (nativeClosePending) return NavigationPresentation(Status(Phase.WAITING, "순정 내비 종료 회신 대기"), native = true, needsAction = true)
+        // The same reducer flag covers missing native END and a confirmed
+        // END with a competing voice page still open. Do not claim END is
+        // missing; only the local display reservation is not fully released.
+        if (nativeClosePending) return NavigationPresentation(Status(Phase.WAITING, "순정 내비 화면 반환 확인 필요"), native = true, needsAction = true)
         if (nativeOwned) return NavigationPresentation(Status(Phase.BUSY, "순정 내비 세션 사용 중"), native = true)
         if (nativeRoutePending) return NavigationPresentation(Status(Phase.BUSY, "순정 내비 요청 처리 중"), native = true)
         val permissionMissing = feedEnabled && (!notificationAllowed || !listenerConnected)
