@@ -132,9 +132,14 @@ internal class ConversationRepository(context: Context) {
             save(row.copy(summaryStale = true, summaries = row.summaries.map { if (recordId in it.recordIds) it.copy(stale = true) else it }))
         }
     }
-    @Synchronized fun correctMemory(recordId: String, memoryId: String, subject: String, text: String) {
-        val old = records.first { it.id == recordId }
-        save(old.copy(memories = old.memories.map { if (it.id == memoryId) it.copy(subjectId = null, subject = subject, text = text,
+    @Synchronized fun correctMemory(recordId: String, sourceRevision: Int, previous: AttributedMemory,
+                                    subject: String, text: String) {
+        require(subject.isNotBlank() && text.isNotBlank()) { "기억의 귀속과 내용을 입력하세요." }
+        val old = records.firstOrNull { it.id == recordId } ?: error("원본 기록이 없습니다.")
+        check(old.revision == sourceRevision && old.memories.singleOrNull { it.id == previous.id } == previous) {
+            "원본 또는 기억이 변경되었습니다. 다시 열어 확인하세요."
+        }
+        save(old.copy(memories = old.memories.map { if (it.id == previous.id) it.copy(subjectId = null, subject = subject, text = text,
             updatedAt = System.currentTimeMillis()) else it }, summaryStale = true))
     }
     @Synchronized fun noteMarker(recordId: String, markerId: String, text: String) {
