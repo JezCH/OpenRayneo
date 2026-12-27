@@ -57,7 +57,7 @@ internal class OfflineTranslation(private val main: Handler, private val changed
         val token = ++epoch
         val body = JSONObject().put("model", cfg.model).put("stream", false).put("max_tokens", 160).put("temperature", 0.1)
             .put("messages", JSONArray().put(JSONObject().put("role", "user").put("content",
-                "Translate the following text into $target. Output only the translation, without any explanation.\\n\\n$text")))
+                "Translate the following text into $target. Output only the translation, without any explanation. Preserve numerical values, signs, currencies, units and technical identifiers; do not round, convert or invent quantities.\\n\\n$text")))
         val call = http.newCall(Request.Builder().url(cfg.url).apply {
             if (cfg.key.isNotBlank()) header("Authorization", "Bearer ${cfg.key}")
         }.post(body.toString().toRequestBody("application/json".toMediaType())).build())
@@ -77,6 +77,7 @@ internal class OfflineTranslation(private val main: Handler, private val changed
                     check(source.buffer.size <= 256 * 1024L) { "번역 응답 길이 초과" }
                     JSONObject(source.readUtf8()).getJSONArray("choices").getJSONObject(0)
                         .getJSONObject("message").getString("content").trim().ifBlank { error("빈 번역 결과") }
+                        .let { TranslationQuantityCheck.checked(text, it) }
                 } }
                 finish(value)
             }

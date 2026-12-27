@@ -31,7 +31,7 @@ internal class ChatTranslation(
                 request.context.joinToString("\n") { (source, target) -> "- $source => $target" }
         val system = "You are a live interpreter between Korean and English shown on smart glasses. " +
             "Translate the user's utterance from ${request.from} to ${request.to}. Output only the translation in natural spoken ${request.to}, " +
-            "with no quotes, notes, romanization or explanations. Keep names and numbers accurate.$previous"
+            "with no quotes, notes, romanization or explanations. Preserve names, numerical values, signs, currencies, units and technical identifiers; do not round, convert or invent quantities.$previous"
         val messages = JSONArray()
             .put(JSONObject().put("role", "system").put("content", system))
             .put(JSONObject().put("role", "user").put("content", request.text))
@@ -40,6 +40,7 @@ internal class ChatTranslation(
         try {
             return current.execute().use { response ->
                 llm.read(response).text.trim().trim('"').trim().ifBlank { error("빈 번역 결과") }
+                    .let { TranslationQuantityCheck.checked(request.text, it) }
             }
         } finally {
             if (call === current) call = null
