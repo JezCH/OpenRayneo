@@ -167,8 +167,10 @@ class ConversationRunningSummaryTest {
         val summarizer = ConversationSummarizer(budgetFor = { _, _ -> 10_000 })
         summarizer.coverTail(record, emptyList(), config()) { parts += it; true }
         val part = parts.single()
-        assertEquals("the same fact said again is one memory", 1, part.memories.size)
-        assertEquals("both utterances are its source", 2, part.memories.single().sourceIds.size)
+        val saved = SummaryPartCommit.apply(record, "rolling",
+            SummaryPartCommit.Part(part.text, part.memories, part.coveredThrough, part.segmentIds, part.fingerprint))!!
+        assertEquals("the same fact said again is one memory", 1, saved.memories.size)
+        assertEquals("both utterances are its source", 2, saved.memories.single().sourceIds.size)
         assertEquals("the part covers the speech after the earlier text", endOf(4), part.coveredThrough)
     }
 }
