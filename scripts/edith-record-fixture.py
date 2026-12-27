@@ -20,17 +20,24 @@ def records(month, zone):
     first = dt.date.fromisoformat(month + '-01')
     def ms(day, hour=0, minute=0):
         return int(dt.datetime(first.year, first.month, day, hour, minute, tzinfo=zone).timestamp() * 1000)
-    def row(suffix, mode, start, end, segments=(), summaries=()):
+    def row(suffix, mode, start, end, segments=(), summaries=(), memories=()):
         return dict(id='dash-fixture-' + suffix, mode=mode, title='DASH TEST ' + suffix,
                     createdAt=start, endedAt=end, revision=1, source='REALTIME',
-                    segments=list(segments), summaries=list(summaries), transcriptOnly=True,
+                    segments=list(segments), summaries=list(summaries), memories=list(memories), transcriptOnly=True,
                     audioSamples=0, audioChannels=1, audioPending=False, processingPending=False)
     def seg(name, begin, end):
         return dict(id='dash-seg-' + name, beginMS=begin, endMS=end, text='DASH TEST ' + name,
                     stable=True, speaker='test')
+    def memory(name, text, source_ids):
+        return dict(id='dash-memory-' + name, subject='DASH_OWNER_' + name,
+                    text=text, sourceIds=source_ids, kind='陈述', updatedAt=ms(10,23,50),
+                    speakerId=None, subjectId=None)
     return [row('daily', 'DAILY', ms(10,9), ms(10,9,10), [seg('daily',0,1000)]),
             row('meeting', 'MEETING', ms(10,12), ms(10,12,10), [seg('meeting',0,1000)]),
-            row('span', 'DAILY', ms(10,23,50), ms(11,0,10), [seg('before-midnight',0,1000),seg('after-midnight',900000,901000)]),
+            row('span', 'DAILY', ms(10,23,50), ms(11,0,10),
+                [seg('before-midnight',0,1000),seg('after-midnight',900000,901000)],
+                memories=[memory('A','DASH_MEM_ORIGINAL',['dash-seg-after-midnight']),
+                          memory('B','DASH_MEM_UNCHANGED',['dash-seg-before-midnight','dash-seg-after-midnight'])]),
             row('summary-only', 'DAILY', ms(12,9), ms(12,9), summaries=[dict(kind='day_end',text='DASH TEST summary only',createdAt=ms(12,23),recordIds=['dash-fixture-summary-only'],day=first.replace(day=12).isoformat())])]
 
 
@@ -84,7 +91,13 @@ def self_test(month, zone):
             assert {k:len(v) for k,v in counts.items()}=={10:3,11:1}
             assert len(set().union(*counts.values()))==3
             assert rows[-1]['summaries'][0]['day'].endswith('-12') and 12 not in counts
-            print('PASS: auth, protocol, bounds, routing, paging, exact payload; day10=3 day11=1 unique=3 day12=summary-only')
+            span=next(r for r in rows if r['id']=='dash-fixture-span')
+            assert [m['text'] for m in span['memories']]==['DASH_MEM_ORIGINAL','DASH_MEM_UNCHANGED']
+            source_ids={s['id'] for s in span['segments']}
+            assert [len(m['sourceIds']) for m in span['memories']]==[1,2]
+            assert all(set(m['sourceIds']) <= source_ids for m in span['memories'])
+            assert len({m['id'] for m in span['memories']}) == 2
+            print('PASS: auth, protocol, bounds, routing, paging, exact payload; day10=3 day11=1 unique=3 day12=summary-only; memory fixture 2/2')
         finally: s.shutdown(); t.join(3)
 
 
@@ -249,6 +262,56 @@ def android_ui(case, out):
     seek("기록 1개")
     seek("DASH TEST span")
     cap.save_check(out, case + "-archive-day-drilldown", cap.tree()[0])
+    # Exercise the existing #857 UI, not merely a memory library card. No AI,
+    # summary generation, microphone, fresh permission, or real records.
+    owner = "DASH_OWNER_A · 사실 진술"
+    original = "DASH_MEM_ORIGINAL"
+    corrected = original + "_CORRECTED"
+
+    def enter_memory_edit():
+        tap_label(owner)
+        root = wait_status("기억 귀속 수정", scroll_to_top=False)
+        assert cap.matching_nodes(root, "기억 내용"), "memory editor not visible"
+        return root
+
+    def append_text(root, suffix):
+        fields = [n for n in root.iter("node")
+                  if n.get("package") == cap.PACKAGE and n.get("class", "").endswith("EditText")
+                  and n.get("enabled") == "true" and n.get("text", "") == original]
+        assert len(fields) == 1, "original memory edit field not found"
+        cap.tap_node(fields[0])
+        cap.adb("shell", "input", "keyevent", "123") # MOVE_END, no destructive clearing
+        cap.adb("shell", "input", "text", suffix)
+        root = cap.tree()[1]
+        assert any(n.get("class", "").endswith("EditText") and n.get("text", "") == original + suffix
+                   for n in root.iter("node")), "draft text not observed"
+        cap.adb("shell", "input", "keyevent", "4")
+        wait_status("기억 귀속 수정", scroll_to_top=False)
+
+    tap_label("DASH TEST span")
+    root = enter_memory_edit()
+    append_text(root, "_CANCEL")
+    tap_label("취소")
+    seek(original)
+    root = enter_memory_edit()
+    assert any(n.get("class", "").endswith("EditText") and n.get("text", "") == original
+               for n in root.iter("node")), "cancelled draft was not discarded"
+    append_text(root, "_CORRECTED")
+    tap_label("수정 저장")
+    seek("기억 수정 저장 완료")
+    seek(corrected)
+    seek("DASH_MEM_UNCHANGED")
+    tap_label("연결 원문 1개")
+    seek("원문: DASH TEST after-midnight")
+    cap.save_check(out, case + "-memory-correction-saved", cap.tree()[0])
+    # Return to the day drilldown and reopen; one committed edit survives UI reentry.
+    cap.adb("shell", "input", "keyevent", "4")
+    tap_label("DASH TEST span")
+    seek(corrected)
+    seek("DASH_MEM_UNCHANGED")
+    cap.save_check(out, case + "-memory-correction-reopened", cap.tree()[0])
+    cap.adb("shell", "input", "keyevent", "4")
+    print("MEMORY_CORRECTION_UI_PASS " + case, flush=True)
     # Search scope is deliberately selected after the mode filter, because the
     # existing record library defaults filtered search to all dates.
     root = cap.tree()[1]
@@ -274,7 +337,8 @@ def android_ui(case, out):
     (out / "archive-distribution-result.json").write_text(json.dumps(
         {"case": case, "imported_records": 4, "unique_visible_records": 3,
          "day10": 3, "day11": 1, "day12": "summary-only", "meeting_day10": 1,
-         "actual_ui": True}, ensure_ascii=False, indent=2))
+         "actual_ui": True, "memory_edit_cancel_save_reopen": True,
+         "memory_unrelated_preserved": True, "memory_source_preserved": True}, ensure_ascii=False, indent=2))
     print("ARCHIVE_DISTRIBUTION_UI_PASS " + case, flush=True)
 
 
