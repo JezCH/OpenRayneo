@@ -102,10 +102,11 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 70
+    timeout-minutes: 85
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-java@v4
         with:
@@ -215,6 +216,28 @@ jobs:
             *) exit 1 ;;
           esac
           python3 scripts/capture-android-ui.py --apk "$RUNNER_TEMP/ui-evidence-apk/app-debug.apk" --out "$RUNNER_TEMP/optical-ui" --case "${{ matrix.case }}" --suites $suites --deadline-seconds "$deadline"
+      - name: Check populated archive through existing encrypted migration
+        if: contains(needs.plan.outputs.suites, 'task-first')
+        env:
+          ANDROID_SERIAL: emulator-5554
+          UI_EVENT: ${{ github.event_name }}
+          UI_PROFILE: ${{ needs.plan.outputs.profile }}
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          # The populated migration check is substantially slower than the empty
+          # library smoke check. Run on full regression or archive-relevant PRs;
+          # unknown comparison scope must run the check, not silently skip it.
+          if [ "$UI_EVENT" = pull_request ] && [ "$UI_PROFILE" != full ]; then
+            if changed="$(git diff --name-only HEAD^1 HEAD)"; then
+              if ! printf '%s\n' "$changed" | grep -Eq '(^\.github/workflows/android-ui-evidence\.yml$|^scripts/(edith-record-fixture|capture-android-ui|ui-evidence-scope|ui-evidence-plan-test)\.py$|^android/app/src/main/(res/|AndroidManifest\.xml$)|/(Conversation[^/]*|Record[^/]*|AppModel|AppSettings|BridgeService|MainActivity|CompanionApp|CompanionRoutePolicy|CompanionTheme|Optical[^/]*)\.kt$|^android/.*\.(gradle|gradle\.kts|toml|properties)$)'; then
+                echo "Populated archive not selected: no archive-relevant change (not archive UI acceptance)."
+                exit 0
+              fi
+            fi
+          fi
+          python3 scripts/edith-record-fixture.py
+          python3 scripts/edith-record-fixture.py --android-case "${{ matrix.case }}" --out "$RUNNER_TEMP/optical-ui"
       - name: Preserve emulator exit and host resource evidence
         if: always()
         run: |
