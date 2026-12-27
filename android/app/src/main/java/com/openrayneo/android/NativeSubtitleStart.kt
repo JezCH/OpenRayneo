@@ -54,7 +54,9 @@ internal data class NativeSubtitleStart(
     // Experimental phone-only admission. Never advertise unknown firmware capability.
     val segmentedPresentation: Boolean = false,
     // Phone-only choice; preserve dual-language layout unless explicitly selected.
-    val segmentedClassicTranslation: Boolean = false
+    val segmentedClassicTranslation: Boolean = false,
+    // Keep the modern stock START vocabulary separate from the legacy engine mode.
+    val stockStartMode: String? = null
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -66,14 +68,22 @@ internal data class NativeSubtitleStart(
         if (!captions) return this
         val phone = NativeSpeechLanguage.source(config)
         val classic = copy(source = phone, target = "")
-        if (phoneOriginated || !config.optBoolean("nativeDualCaptions") || available == null ||
+        if (phoneOriginated || stockStartMode != null || !config.optBoolean("nativeDualCaptions") || available == null ||
             language(source) in setOf("zh", "ja") || language(phone) in setOf("zh", "ja")) return classic
         val primary = if (phone == "en-US" || (phone == "auto" && language(source) == "en")) "en-US" else "ko-KR"
         val engine = NativeDualCaptionPolicy.engine(SpeechRounds.engine(config), phone == "ko-KR", available) ?: return classic
         return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", localDualEngine = engine)
     }
 
-    private fun wireSettings() = JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
+    // Modern starts negotiate the non-segmented layout first. The existing Type 10
+    // revision and Type 12 path may switch layouts only after its capability gate.
+    private fun wireMode(): String = when (stockStartMode) {
+        "title", "multi_transcript" -> if (captions) "title" else "bilingual"
+        "multi_classic" -> "classic"
+        "multi_bilingual" -> "bilingual"
+        else -> mode
+    }
+    private fun wireSettings() = JSONObject().put("mode", wireMode()).put("source_language", source).put("target_language", target)
         .put("direction", direction).put("save_audio", false)
     fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings", wireSettings())
 
@@ -120,14 +130,22 @@ internal data class NativeSubtitleStart(
             val settings = body.optJSONObject("settings") ?: rejectNative("settings object")
             for (key in listOf("mode", "source_language", "target_language", "direction"))
                 if (settings.has(key) && settings.opt(key) !is String) rejectNative(key + " type")
-            val mode = settings.optString("mode", "classic")
-            if (mode !in setOf("classic", "bilingual")) rejectNative("subtitle mode")
+            val requestedMode = settings.optString("mode", "classic")
+            // Stock 1.1.0(579) Flutter object pool 0x8be18 / 0x8be28:
+            // title/multi_transcript are transcription; multi_* translation modes
+            // are translation. Keep the older classic/bilingual START behavior.
+            val mode = when (requestedMode) {
+                "classic", "title", "multi_transcript" -> "classic"
+                "bilingual", "multi_bilingual", "multi_classic" -> "bilingual"
+                else -> rejectNative("subtitle mode")
+            }
+            val stockMode = requestedMode.takeIf { it in setOf("title", "multi_transcript", "multi_bilingual", "multi_classic") }
             val source = settings.optString("source_language", "auto")
             val target = settings.optString("target_language", "")
             val direction = settings.optString("direction", "ahead")
             if (direction != "ahead") rejectNative("subtitle direction")
             if (language(source) == null) rejectNative("subtitle source language")
-            val request = NativeSubtitleStart(sid, mode, source, target, direction)
+            val request = NativeSubtitleStart(sid, mode, source, target, direction, stockStartMode = stockMode)
             if (!request.captions && (language(source) !in setOf("ko", "en") ||
                 language(target) !in setOf("ko", "en") || language(source) == language(target))) rejectNative("bilingual language pair")
             if (request.captions && target.isNotEmpty() && language(target) == null) rejectNative("subtitle target language")
