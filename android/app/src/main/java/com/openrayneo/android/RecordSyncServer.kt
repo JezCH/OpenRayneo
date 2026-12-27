@@ -253,10 +253,19 @@ internal class RecordSyncServer(private val settings: AppSettings, private val r
                 if (record == null) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
                 if (record.audioPending) { json(409, JSONObject().put("error", "오디오 기록 중")); return }
                 if (record.transcriptOnly || record.audioSamples == 0L) { json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return }
+                // The declared length comes from the record, but the body comes from the stored file.
+                // Refuse before the response starts when the two cannot match, so a client never gets a
+                // 200 whose body is shorter or longer than the length it was promised.
+                val storedId = record.audioId ?: record.id
+                val storedChannels = runCatching { audio.channelCount(storedId) }.getOrNull()
+                if (storedChannels == null || storedChannels != record.audioChannels ||
+                    record.audioSamples !in 0..((Int.MAX_VALUE - 45L) / (2L * storedChannels))) {
+                    json(404, JSONObject().put("error", "사용 가능한 오디오 없음")); return
+                }
                 operation = "audio"
                 responseStarted = true
                 output.write("HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: ${44 + record.audioSamples * 2 * record.audioChannels}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n".toByteArray())
-                audio.exportWav(record.audioId ?: record.id, record.audioSamples, output); output.flush()
+                audio.exportWav(storedId, record.audioSamples, output); output.flush()
                 noteTransfer(exchange = false, failed = false)
             } else json(404, JSONObject().put("error", "해당 동기화 엔드포인트가 없음"))
         } catch (error: Exception) {
