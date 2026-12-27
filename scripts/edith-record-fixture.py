@@ -101,6 +101,73 @@ def self_test(month, zone):
         finally: s.shutdown(); t.join(3)
 
 
+def fixture_record_title_target(cap, root, token, size):
+    """Identify an exact visible title inside an enabled clickable record row.
+    A bottom-clipped final LazyColumn row cannot become fully inset by scrolling;
+    the title can still be safely tapped if it is fully inside the viewport.
+    This exception is fixture-only and never applies to general actions.
+    """
+    width, height = map(int, size.split("x"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    labels = [n for n in cap.matching_nodes(root, token)
+              if n.get("text") == token and n.get("enabled") == "true"]
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    row = label
+    while row is not None and row.get("clickable") != "true":
+        row = parents.get(row)
+    if row is None or row.get("package") != cap.PACKAGE or row.get("enabled") != "true":
+        return None
+    # Only a separate title of a record card qualifies for this fallback,
+    # not a different nested button or a general clickable text action.
+    if row is label:
+        return None
+    scroll = parents.get(row)
+    while scroll is not None and scroll.get("scrollable") != "true":
+        scroll = parents.get(scroll)
+    if scroll is None or scroll.get("package") != cap.PACKAGE:
+        return None
+    a,b,c,d = cap.bounds(label)
+    x1,y1,x2,y2 = cap.bounds(row)
+    left,top,right,bottom = cap.bounds(scroll)
+    margin = max(2, int((bottom-top)*.06))
+    if (x2-x1 >= width*.08 and y2-y1 >= width*.09 and
+            x1 <= a < c <= x2 and y1 <= b < d <= y2 and
+            max(0,left) <= a < c <= min(width,right) and
+            max(0,top+margin) <= b < d <= min(height,bottom-margin)):
+        return label
+    return None
+
+
+def test_fixture_record_title_target(cap):
+    # Captured #859's failed scroll geometry, using only synthetic test labels.
+    import xml.etree.ElementTree as ET
+    def sample(label_bounds="[77,1321][455,1393]", enabled="true", duplicate=False,
+               text="DASH TEST span", scrollable="true"):
+        root = ET.Element("hierarchy")
+        scroll = ET.SubElement(root, "node", {"package":cap.PACKAGE,
+            "scrollable":scrollable, "bounds":"[0,223][1080,1675]"})
+        row = ET.SubElement(scroll, "node", {"package":cap.PACKAGE,
+            "enabled":enabled,"clickable":"true","bounds":"[44,1288][1036,1678]"})
+        label = ET.SubElement(row, "node", {"package":cap.PACKAGE,"enabled":"true",
+            "clickable":"false","class":"android.widget.TextView","text":text,
+            "bounds":label_bounds})
+        if duplicate:
+            ET.SubElement(row,"node",dict(label.attrib))
+        return root, label
+    root, label = sample()
+    size, token = "1080x1920", "DASH TEST span"
+    assert cap.visible_exact_action(root, token, size, safe_scroll=True) is None
+    assert fixture_record_title_target(cap,root,token,size) is label
+    for kwargs in ({"label_bounds":"[77,1580][455,1675]"}, {"enabled":"false"},
+                   {"duplicate":True}, {"text":"prefix DASH TEST span"},
+                   {"scrollable":"false"}, {"label_bounds":"[0,1321][455,1393]"}):
+        root,_ = sample(**kwargs)
+        assert fixture_record_title_target(cap,root,token,size) is None, kwargs
+    print("PASS: clipped record title accepted; six unsafe targets rejected")
+
+
 def android_ui(case, out):
     """Actual debug APK only, AFTER the existing empty-library checks."""
     import importlib.util
@@ -146,9 +213,25 @@ def android_ui(case, out):
                 if not str(exc).startswith("exact clickable action not reachable:"):
                     raise
         else:
+            cap.save_check(out, case + "-archive-action-failure", cap.tree()[0])
             raise AssertionError("archive action not reachable: " + token)
         cap.tap_node(node)
         return cap.tree()[1]
+
+    def tap_fixture_record(token):
+        # Preserve the strict selector first. The last archive row can be
+        # clipped by a few pixels even at the bottom of the LazyColumn. Tap
+        # only its exact, fully visible title within its clickable ancestor.
+        for _, root, _, _ in cap.scan_scroll_content(cap.tree()[1], size, direction=1, steps=18):
+            node = cap.visible_exact_action(root, token, size, safe_scroll=True)
+            if node is None:
+                node = fixture_record_title_target(cap, root, token, size)
+            if node is not None:
+                cap.save_check(out, case + "-memory-record-target", cap.tree()[0])
+                cap.tap_node(node)
+                return cap.tree()[1]
+        cap.save_check(out, case + "-memory-record-target-failure", cap.tree()[0])
+        raise AssertionError("fixture record title not reachable: " + token)
 
     def day_button(day, expected, click=False):
         tag = "archive-month-day-" + month + "-" + str(day).zfill(2)
@@ -288,7 +371,7 @@ def android_ui(case, out):
         cap.adb("shell", "input", "keyevent", "4")
         wait_status("기억 귀속 수정", scroll_to_top=False)
 
-    tap_label("DASH TEST span")
+    tap_fixture_record("DASH TEST span")
     root = enter_memory_edit()
     append_text(root, "_CANCEL")
     tap_label("취소")
@@ -306,7 +389,7 @@ def android_ui(case, out):
     cap.save_check(out, case + "-memory-correction-saved", cap.tree()[0])
     # Return to the day drilldown and reopen; one committed edit survives UI reentry.
     cap.adb("shell", "input", "keyevent", "4")
-    tap_label("DASH TEST span")
+    tap_fixture_record("DASH TEST span")
     seek(corrected)
     seek("DASH_MEM_UNCHANGED")
     cap.save_check(out, case + "-memory-correction-reopened", cap.tree()[0])
@@ -350,7 +433,13 @@ if __name__=='__main__':
     if a.android_case:
         if a.serve or not a.out: p.error('--android-case requires --out and cannot serve')
         android_ui(a.android_case, a.out)
-    elif not a.serve: self_test(a.month,zone)
+    elif not a.serve:
+        self_test(a.month,zone)
+        import importlib.util
+        from pathlib import Path
+        spec=importlib.util.spec_from_file_location("capture_android_ui", Path(__file__).with_name("capture-android-ui.py"))
+        cap=importlib.util.module_from_spec(spec); spec.loader.exec_module(cap)
+        test_fixture_record_title_target(cap)
     else:
         if not 1024<=a.port<=65535: p.error('port 1024..65535 required')
         token=secrets.token_hex(24)
