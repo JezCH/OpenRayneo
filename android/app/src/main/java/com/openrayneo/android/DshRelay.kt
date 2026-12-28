@@ -527,7 +527,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         request.automaticContext = null
         request.memoryAllowed = null
         request.inheritedMemoryAllowed = null
-        main.post { request.complete(Result.failure(IllegalStateException(reason))) }
+        main.post { request.complete(Result.failure(if (request.input?.optBoolean("realtimeHint") == true)
+            RealtimeHintCancelled(reason) else IllegalStateException(reason))) }
     }
     // Do not replay a durable task that was never claimed in a reasonable time. A task that was
     // claimed is not replayed either; its claim is followed by the timeout below, which records
@@ -963,7 +964,8 @@ internal class DshRelay(private val main: Handler, private val repository: Conve
         request.automaticContext = null
         request.memoryAllowed = null
         request.inheritedMemoryAllowed = null
-        main.post { request.complete(Result.failure(failure)) }
+        main.post { request.complete(Result.failure(if (request.hintDeadline > 0L && request.input?.optBoolean("realtimeHint") == true)
+            RealtimeHintCancelled(failure.message.orEmpty()) else failure)) }
     }
     private fun cancelMatching(matches: (Request) -> Boolean) = synchronized(lock) {
         if (!current()) return@synchronized
