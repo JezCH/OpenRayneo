@@ -5,33 +5,43 @@ import org.json.JSONObject
 
 /** Only bounded protocol metadata, never SID values, audio or arbitrary JSON. */
 private object NativeStartShape {
-    private fun kind(value: Any?): String = when (value) {
+    private fun kind(value: Any?, literal: Boolean = true): String = when (value) {
         null -> "absent"
         JSONObject.NULL -> "null"
         is JSONObject -> "object"
         is org.json.JSONArray -> "array"
         is String -> "string(${value.length})"
-        is Boolean -> value.toString()
-        is Number -> if (value.toDouble() in -1000.0..1000.0) value.toString() else "number"
+        is Boolean -> if (literal) value.toString() else "boolean"
+        is Number -> if (literal && value.toDouble() in -1000.0..1000.0) value.toString() else "number"
         else -> "other"
     }
-    private fun token(value: Any?): String = if (value is String &&
-        value.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,31}"))) value
-        else kind(value)
-    private fun keys(body: JSONObject): String = body.keys().asSequence().take(16)
-        .map { if (it.matches(Regex("[A-Za-z_]{1,32}"))) it else "other" }.joinToString(",")
+    // Syntax alone does not make peer-supplied text safe for reports. Only
+    // the fixed protocol vocabulary may be shown; unknown keys and values
+    // are represented by shape, not their literal content.
+    private val BODY_KEYS = setOf("sid", "code", "trigger", "force", "settings")
+    private val SETTINGS_KEYS = setOf("mode", "source_language", "target_language",
+        "src_lang", "dst_lang", "direction", "save_audio")
+    private val MODES = setOf("classic", "bilingual", "title", "multi_transcript",
+        "multi_classic", "multi_bilingual", "conversation")
+    private val LANGUAGES = setOf("ko", "ko-KR", "en", "en-US", "en-GB", "zh",
+        "zh-CN", "zh-TW", "ja", "ja-JP", "auto")
+    private val DIRECTIONS = setOf("ahead", "around")
+    private fun token(value: Any?, allowed: Set<String>): String =
+        if (value is String && value in allowed) value else kind(value, literal = false)
+    private fun keys(body: JSONObject, allowed: Set<String>): String = body.keys().asSequence().take(16)
+        .map { if (it in allowed) it else "other" }.joinToString(",")
     fun describe(frame: ProtocolCodec.Frame): String {
         if (frame.payload.size !in 1..4096) return "payload=${frame.payload.size}"
         val msg = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return "protobuf invalid"
         val body = runCatching { JSONObject(msg.json ?: return "json absent") }.getOrNull() ?: return "json invalid"
         val settings = body.optJSONObject("settings")
         return "v=${msg.version}, type=${msg.type}, mode=${msg.mode}, binary=${msg.audio?.size ?: 0}; " +
-            "keys=${keys(body)}; sid=${kind(body.opt("sid"))}, code=${kind(body.opt("code"))}, " +
+            "keys=${keys(body, BODY_KEYS)}; sid=${kind(body.opt("sid"), literal = false)}, code=${kind(body.opt("code"))}, " +
             "trigger=${kind(body.opt("trigger"))}, force=${kind(body.opt("force"))}; settings=" +
-            (settings?.let { "keys=${keys(it)}, mode=${token(it.opt("mode"))}, " +
-                "source=${token(it.opt("source_language"))}, target=${token(it.opt("target_language"))}, " +
-                "src_lang=${token(it.opt("src_lang"))}, dst_lang=${token(it.opt("dst_lang"))}, " +
-                "direction=${token(it.opt("direction"))}, save_audio=${kind(it.opt("save_audio"))}" }
+            (settings?.let { "keys=${keys(it, SETTINGS_KEYS)}, mode=${token(it.opt("mode"), MODES)}, " +
+                "source=${token(it.opt("source_language"), LANGUAGES)}, target=${token(it.opt("target_language"), LANGUAGES)}, " +
+                "src_lang=${token(it.opt("src_lang"), LANGUAGES)}, dst_lang=${token(it.opt("dst_lang"), LANGUAGES)}, " +
+                "direction=${token(it.opt("direction"), DIRECTIONS)}, save_audio=${kind(it.opt("save_audio"))}" }
                 ?: kind(body.opt("settings")))
     }
 }
@@ -54,7 +64,9 @@ internal data class NativeSubtitleStart(
     // Experimental phone-only admission. Never advertise unknown firmware capability.
     val segmentedPresentation: Boolean = false,
     // Phone-only choice; preserve dual-language layout unless explicitly selected.
-    val segmentedClassicTranslation: Boolean = false
+    val segmentedClassicTranslation: Boolean = false,
+    // Keep the modern stock START vocabulary separate from the legacy engine mode.
+    val stockStartMode: String? = null
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -66,14 +78,22 @@ internal data class NativeSubtitleStart(
         if (!captions) return this
         val phone = NativeSpeechLanguage.source(config)
         val classic = copy(source = phone, target = "")
-        if (phoneOriginated || !config.optBoolean("nativeDualCaptions") || available == null ||
+        if (phoneOriginated || stockStartMode != null || !config.optBoolean("nativeDualCaptions") || available == null ||
             language(source) in setOf("zh", "ja") || language(phone) in setOf("zh", "ja")) return classic
         val primary = if (phone == "en-US" || (phone == "auto" && language(source) == "en")) "en-US" else "ko-KR"
         val engine = NativeDualCaptionPolicy.engine(SpeechRounds.engine(config), phone == "ko-KR", available) ?: return classic
         return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", localDualEngine = engine)
     }
 
-    private fun wireSettings() = JSONObject().put("mode", mode).put("source_language", source).put("target_language", target)
+    // Modern starts negotiate the non-segmented layout first. The existing Type 10
+    // revision and Type 12 path may switch layouts only after its capability gate.
+    private fun wireMode(): String = when (stockStartMode) {
+        "title", "multi_transcript" -> if (captions) "title" else "bilingual"
+        "multi_classic" -> "classic"
+        "multi_bilingual" -> "bilingual"
+        else -> mode
+    }
+    private fun wireSettings() = JSONObject().put("mode", wireMode()).put("source_language", source).put("target_language", target)
         .put("direction", direction).put("save_audio", false)
     fun reply() = JSONObject().put("sid", sid).put("code", 1).put("final_settings", wireSettings())
 
@@ -120,14 +140,22 @@ internal data class NativeSubtitleStart(
             val settings = body.optJSONObject("settings") ?: rejectNative("settings object")
             for (key in listOf("mode", "source_language", "target_language", "direction"))
                 if (settings.has(key) && settings.opt(key) !is String) rejectNative(key + " type")
-            val mode = settings.optString("mode", "classic")
-            if (mode !in setOf("classic", "bilingual")) rejectNative("subtitle mode")
+            val requestedMode = settings.optString("mode", "classic")
+            // Stock 1.1.0(579) Flutter object pool 0x8be18 / 0x8be28:
+            // title/multi_transcript are transcription; multi_* translation modes
+            // are translation. Keep the older classic/bilingual START behavior.
+            val mode = when (requestedMode) {
+                "classic", "title", "multi_transcript" -> "classic"
+                "bilingual", "multi_bilingual", "multi_classic" -> "bilingual"
+                else -> rejectNative("subtitle mode")
+            }
+            val stockMode = requestedMode.takeIf { it in setOf("title", "multi_transcript", "multi_bilingual", "multi_classic") }
             val source = settings.optString("source_language", "auto")
             val target = settings.optString("target_language", "")
             val direction = settings.optString("direction", "ahead")
-            if (direction != "ahead") rejectNative("subtitle direction")
+            if (direction !in setOf("ahead", "around")) rejectNative("subtitle direction")
             if (language(source) == null) rejectNative("subtitle source language")
-            val request = NativeSubtitleStart(sid, mode, source, target, direction)
+            val request = NativeSubtitleStart(sid, mode, source, target, direction, stockStartMode = stockMode)
             if (!request.captions && (language(source) !in setOf("ko", "en") ||
                 language(target) !in setOf("ko", "en") || language(source) == language(target))) rejectNative("bilingual language pair")
             if (request.captions && target.isNotEmpty() && language(target) == null) rejectNative("subtitle target language")

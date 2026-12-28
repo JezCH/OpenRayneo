@@ -358,6 +358,9 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
                         Text(memory.text, style = opticalReadingStyle())
+                        memory.userCorrectionRevision?.let { revision ->
+                            Note(if (revision == row.revision) "사용자 정정" else "사용자 정정 · 원문 변경 확인 필요")
+                        }
                         Note("${row.title} · ${localDate(row.createdAt)} · 연결 원문 $sourceCount/${memory.sourceIds.size}개")
                         if (sourceCount < memory.sourceIds.size || sourceCount == 0)
                             OpticalStateLine("원문 확인 필요", OpticalStatusTone.ACTION)
@@ -866,6 +869,9 @@ private fun ConversationDetail(model: AppModel, record: ConversationRecord, acti
                     Column(Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("${memory.subject} · ${KoreanLanguage.memoryKind(memory.kind)}", style = MaterialTheme.typography.titleSmall)
                         Text(memory.text, style = opticalReadingStyle())
+                        memory.userCorrectionRevision?.let { revision ->
+                            Note(if (revision == record.revision) "사용자 정정" else "사용자 정정 · 원문 변경 확인 필요")
+                        }
                         if (sources.size < memory.sourceIds.size)
                             OpticalStateLine("일부 원문 누락 · ${sources.size}/${memory.sourceIds.size}", OpticalStatusTone.ACTION)
                     }

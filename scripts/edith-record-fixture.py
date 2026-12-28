@@ -20,17 +20,24 @@ def records(month, zone):
     first = dt.date.fromisoformat(month + '-01')
     def ms(day, hour=0, minute=0):
         return int(dt.datetime(first.year, first.month, day, hour, minute, tzinfo=zone).timestamp() * 1000)
-    def row(suffix, mode, start, end, segments=(), summaries=()):
+    def row(suffix, mode, start, end, segments=(), summaries=(), memories=()):
         return dict(id='dash-fixture-' + suffix, mode=mode, title='DASH TEST ' + suffix,
                     createdAt=start, endedAt=end, revision=1, source='REALTIME',
-                    segments=list(segments), summaries=list(summaries), transcriptOnly=True,
+                    segments=list(segments), summaries=list(summaries), memories=list(memories), transcriptOnly=True,
                     audioSamples=0, audioChannels=1, audioPending=False, processingPending=False)
     def seg(name, begin, end):
         return dict(id='dash-seg-' + name, beginMS=begin, endMS=end, text='DASH TEST ' + name,
                     stable=True, speaker='test')
+    def memory(name, text, source_ids):
+        return dict(id='dash-memory-' + name, subject='DASH_OWNER_' + name,
+                    text=text, sourceIds=source_ids, kind='陈述', updatedAt=ms(10,23,50),
+                    speakerId=None, subjectId=None)
     return [row('daily', 'DAILY', ms(10,9), ms(10,9,10), [seg('daily',0,1000)]),
             row('meeting', 'MEETING', ms(10,12), ms(10,12,10), [seg('meeting',0,1000)]),
-            row('span', 'DAILY', ms(10,23,50), ms(11,0,10), [seg('before-midnight',0,1000),seg('after-midnight',900000,901000)]),
+            row('span', 'DAILY', ms(10,23,50), ms(11,0,10),
+                [seg('before-midnight',0,1000),seg('after-midnight',900000,901000)],
+                memories=[memory('A','DASH_MEM_ORIGINAL',['dash-seg-after-midnight']),
+                          memory('B','DASH_MEM_UNCHANGED',['dash-seg-before-midnight','dash-seg-after-midnight'])]),
             row('summary-only', 'DAILY', ms(12,9), ms(12,9), summaries=[dict(kind='day_end',text='DASH TEST summary only',createdAt=ms(12,23),recordIds=['dash-fixture-summary-only'],day=first.replace(day=12).isoformat())])]
 
 
@@ -84,8 +91,167 @@ def self_test(month, zone):
             assert {k:len(v) for k,v in counts.items()}=={10:3,11:1}
             assert len(set().union(*counts.values()))==3
             assert rows[-1]['summaries'][0]['day'].endswith('-12') and 12 not in counts
-            print('PASS: auth, protocol, bounds, routing, paging, exact payload; day10=3 day11=1 unique=3 day12=summary-only')
+            span=next(r for r in rows if r['id']=='dash-fixture-span')
+            assert [m['text'] for m in span['memories']]==['DASH_MEM_ORIGINAL','DASH_MEM_UNCHANGED']
+            source_ids={s['id'] for s in span['segments']}
+            assert [len(m['sourceIds']) for m in span['memories']]==[1,2]
+            assert all(set(m['sourceIds']) <= source_ids for m in span['memories'])
+            assert len({m['id'] for m in span['memories']}) == 2
+            print('PASS: auth, protocol, bounds, routing, paging, exact payload; day10=3 day11=1 unique=3 day12=summary-only; memory fixture 2/2')
         finally: s.shutdown(); t.join(3)
+
+
+def fixture_record_title_target(cap, root, token, size):
+    """Identify an exact visible title inside an enabled clickable record row.
+    A bottom-clipped final LazyColumn row cannot become fully inset by scrolling;
+    the title can still be safely tapped if it is fully inside the viewport.
+    This exception is fixture-only and never applies to general actions.
+    """
+    width, height = map(int, size.split("x"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    labels = [n for n in cap.matching_nodes(root, token)
+              if n.get("text") == token and n.get("enabled") == "true"]
+    if len(labels) != 1:
+        return None
+    label = labels[0]
+    row = label
+    while row is not None and row.get("clickable") != "true":
+        row = parents.get(row)
+    if row is None or row.get("package") != cap.PACKAGE or row.get("enabled") != "true":
+        return None
+    # Only a separate title of a record card qualifies for this fallback,
+    # not a different nested button or a general clickable text action.
+    if row is label:
+        return None
+    scroll = parents.get(row)
+    while scroll is not None and scroll.get("scrollable") != "true":
+        scroll = parents.get(scroll)
+    if scroll is None or scroll.get("package") != cap.PACKAGE:
+        return None
+    a,b,c,d = cap.bounds(label)
+    x1,y1,x2,y2 = cap.bounds(row)
+    left,top,right,bottom = cap.bounds(scroll)
+    margin = max(2, int((bottom-top)*.06))
+    if (x2-x1 >= width*.08 and y2-y1 >= width*.09 and
+            x1 <= a < c <= x2 and y1 <= b < d <= y2 and
+            max(0,left) <= a < c <= min(width,right) and
+            max(0,top+margin) <= b < d <= min(height,bottom-margin)):
+        return label
+    return None
+
+
+def test_fixture_record_title_target(cap):
+    # Captured #859's failed scroll geometry, using only synthetic test labels.
+    import xml.etree.ElementTree as ET
+    def sample(label_bounds="[77,1321][455,1393]", enabled="true", duplicate=False,
+               text="DASH TEST span", scrollable="true"):
+        root = ET.Element("hierarchy")
+        scroll = ET.SubElement(root, "node", {"package":cap.PACKAGE,
+            "scrollable":scrollable, "bounds":"[0,223][1080,1675]"})
+        row = ET.SubElement(scroll, "node", {"package":cap.PACKAGE,
+            "enabled":enabled,"clickable":"true","bounds":"[44,1288][1036,1678]"})
+        label = ET.SubElement(row, "node", {"package":cap.PACKAGE,"enabled":"true",
+            "clickable":"false","class":"android.widget.TextView","text":text,
+            "bounds":label_bounds})
+        if duplicate:
+            ET.SubElement(row,"node",dict(label.attrib))
+        return root, label
+    root, label = sample()
+    size, token = "1080x1920", "DASH TEST span"
+    assert cap.visible_exact_action(root, token, size, safe_scroll=True) is None
+    assert fixture_record_title_target(cap,root,token,size) is label
+    for kwargs in ({"label_bounds":"[77,1580][455,1675]"}, {"enabled":"false"},
+                   {"duplicate":True}, {"text":"prefix DASH TEST span"},
+                   {"scrollable":"false"}, {"label_bounds":"[0,1321][455,1393]"}):
+        root,_ = sample(**kwargs)
+        assert fixture_record_title_target(cap,root,token,size) is None, kwargs
+    print("PASS: clipped record title accepted; six unsafe targets rejected")
+
+
+def fixture_day_target(cap, root, tag, size, day, expected):
+    """Classify only the exact tagged date control; never accept a clipped count."""
+    width, height = map(int, size.split("x"))
+    parents = {child: parent for parent in root.iter() for child in parent}
+    matches = [n for n in root.iter("node") if n.get("package") == cap.PACKAGE
+               and n.get("resource-id", "").split("/")[-1] == tag]
+    if not matches:
+        return "missing", None, []
+    if len(matches) != 1:
+        return "invalid", None, ["duplicate date control"]
+    node = matches[0]
+    if node.get("clickable") != "true" or node.get("enabled") != "true":
+        return "invalid", node, ["date control is not actionable"]
+    scroll = parents.get(node)
+    while scroll is not None and scroll.get("scrollable") != "true":
+        scroll = parents.get(scroll)
+    if scroll is None or scroll.get("package") != cap.PACKAGE:
+        return "invalid", node, ["scroll container not observed"]
+    x1, y1, x2, y2 = cap.bounds(node)
+    left, top, right, bottom = cap.bounds(scroll)
+    margin = max(2, int((bottom-top)*.03))
+    labels = [v for child in node.iter("node") for v in
+              (child.get("text", ""), child.get("content-desc", "")) if v]
+    if not (max(0,left) <= x1 < x2 <= min(width,right) and
+            max(0,top+margin) <= y1 < y2 <= min(height,bottom-margin) and
+            y2-y1 >= width*.09):
+        return "clipped", node, labels
+    if f"{day}일" not in labels or expected not in labels:
+        return "mismatch", node, labels
+    # Do not accept a second contradictory count or an offscreen text child.
+    counts = [v for v in labels if v == "요약만" or (v.endswith("개 기록") and v[:-4].isdigit())]
+    if counts != [expected]:
+        return "mismatch", node, labels
+    for label in (f"{day}일", expected):
+        visible = [child for child in node.iter("node") if label in
+                   (child.get("text", ""), child.get("content-desc", "")) and
+                   child.get("package") == cap.PACKAGE]
+        if not any(x1 <= a < c <= x2 and y1 <= b < d <= y2 for a,b,c,d in
+                   (cap.bounds(child) for child in visible)):
+            return "clipped", node, labels
+    return "ready", node, labels
+
+
+def test_fixture_day_target(cap):
+    # Geometry from the actual #867 dark-320dp-large day-10 XML.
+    import xml.etree.ElementTree as ET
+    def sample():
+        root = ET.Element("hierarchy")
+        scroll = ET.SubElement(root, "node", {"package":cap.PACKAGE,
+            "scrollable":"true", "bounds":"[0,168][720,1302]"})
+        node = ET.SubElement(scroll, "node", {"package":cap.PACKAGE,
+            "resource-id":"archive-month-day-2026-12-10", "enabled":"true",
+            "clickable":"true", "bounds":"[36,718][266,934]"})
+        ET.SubElement(node, "node", {"package":cap.PACKAGE,
+            "text":"10일", "bounds":"[54,732][173,816]"})
+        count = ET.SubElement(node, "node", {"package":cap.PACKAGE,
+            "text":"3개 기록", "bounds":"[54,823][248,904]"})
+        return root, scroll, node, count
+    def result(root, expected="3개 기록"):
+        return fixture_day_target(cap, root, "archive-month-day-2026-12-10",
+                                  "720x1600", 10, expected)[0]
+    root,scroll,node,count = sample()
+    assert result(root) == "ready"
+    assert result(root, "1개 기록") == "mismatch"
+    count.set("text","13개 기록")
+    assert result(root) == "mismatch"
+    root,scroll,node,count = sample()
+    node.set("bounds","[36,1240][266,1302]")
+    assert result(root) == "clipped"
+    root,scroll,node,count = sample()
+    count.set("bounds","[54,823][248,823]")
+    assert result(root) == "clipped"
+    count.set("text","")
+    assert result(root) == "mismatch"
+    root,scroll,node,count = sample()
+    node.set("enabled","false")
+    assert result(root) == "invalid"
+    node.set("enabled","true")
+    scroll.append(ET.fromstring(ET.tostring(node)))
+    assert result(root) == "invalid"
+    scroll.remove(node)
+    scroll[0].set("resource-id","other")
+    assert result(root) == "missing"
+    print("PASS: archive date target visibility and exact count contract")
 
 
 def android_ui(case, out):
@@ -133,30 +299,52 @@ def android_ui(case, out):
                 if not str(exc).startswith("exact clickable action not reachable:"):
                     raise
         else:
+            cap.save_check(out, case + "-archive-action-failure", cap.tree()[0])
             raise AssertionError("archive action not reachable: " + token)
         cap.tap_node(node)
         return cap.tree()[1]
 
+    def tap_fixture_record(token):
+        # Preserve the strict selector first. The last archive row can be
+        # clipped by a few pixels even at the bottom of the LazyColumn. Tap
+        # only its exact, fully visible title within its clickable ancestor.
+        for _, root, _, _ in cap.scan_scroll_content(cap.tree()[1], size, direction=1, steps=18):
+            node = cap.visible_exact_action(root, token, size, safe_scroll=True)
+            if node is None:
+                node = fixture_record_title_target(cap, root, token, size)
+            if node is not None:
+                cap.save_check(out, case + "-memory-record-target", cap.tree()[0])
+                cap.tap_node(node)
+                return cap.tree()[1]
+        cap.save_check(out, case + "-memory-record-target-failure", cap.tree()[0])
+        raise AssertionError("fixture record title not reachable: " + token)
+
     def day_button(day, expected, click=False):
         tag = "archive-month-day-" + month + "-" + str(day).zfill(2)
-        root = cap.tree()[1]
+        suffix = case + "-archive-day-" + str(day) + "-" + expected.split("개")[0]
+        raw, root = cap.tree()
+        saved_clipped = False
         for direction in (-1, 1):
             for _ in range(24):
-                for node in root.iter("node"):
-                    if (node.get("package") == cap.PACKAGE and
-                            node.get("resource-id", "").split("/")[-1] == tag and
-                            node.get("clickable") == "true" and node.get("enabled") == "true"):
-                        x1, y1, x2, y2 = cap.bounds(node)
-                        width = int(size.split("x")[0])
-                        if x2 > x1 and y2-y1 >= width*.09:
-                            assert expected in cap.nexus_text(node), "day count mismatch: " + tag
-                            if click:
-                                cap.tap_node(node)
-                            return
+                state, node, labels = fixture_day_target(cap, root, tag, size, day, expected)
+                if state == "ready":
+                    if click:
+                        cap.tap_node(node)
+                    return
+                if state in ("mismatch", "invalid"):
+                    cap.save_check(out, suffix + "-failure", raw)
+                    print("ARCHIVE_DAY_OBSERVED " + json.dumps(
+                        {"tag":tag, "expected":expected, "observed":labels, "state":state,
+                         "bounds":cap.bounds(node) if node is not None else None},
+                        ensure_ascii=False), flush=True)
+                    raise AssertionError("day count/target mismatch: " + tag)
+                if state == "clipped" and not saved_clipped:
+                    cap.save_check(out, suffix + "-clipped", raw)
+                    saved_clipped = True
                 cap.scroll_content(root, size, direction)
-                root = cap.tree()[1]
-        cap.save_check(out, case + "-archive-day-control-failure", cap.tree()[0])
-        raise AssertionError("date control not reachable: " + tag)
+                raw, root = cap.tree()
+        cap.save_check(out, suffix + "-unreachable", raw)
+        raise AssertionError("date control not fully reachable: " + tag)
 
     # Do not seed an installed app with existing records, real phone or release build.
     assert cap.adb("shell", "getprop", "ro.kernel.qemu").strip() == b"1", "emulator required"
@@ -249,6 +437,56 @@ def android_ui(case, out):
     seek("기록 1개")
     seek("DASH TEST span")
     cap.save_check(out, case + "-archive-day-drilldown", cap.tree()[0])
+    # Exercise the existing #857 UI, not merely a memory library card. No AI,
+    # summary generation, microphone, fresh permission, or real records.
+    owner = "DASH_OWNER_A · 사실 진술"
+    original = "DASH_MEM_ORIGINAL"
+    corrected = original + "_CORRECTED"
+
+    def enter_memory_edit():
+        tap_label(owner)
+        root = wait_status("기억 귀속 수정", scroll_to_top=False)
+        assert cap.matching_nodes(root, "기억 내용"), "memory editor not visible"
+        return root
+
+    def append_text(root, suffix):
+        fields = [n for n in root.iter("node")
+                  if n.get("package") == cap.PACKAGE and n.get("class", "").endswith("EditText")
+                  and n.get("enabled") == "true" and n.get("text", "") == original]
+        assert len(fields) == 1, "original memory edit field not found"
+        cap.tap_node(fields[0])
+        cap.adb("shell", "input", "keyevent", "123") # MOVE_END, no destructive clearing
+        cap.adb("shell", "input", "text", suffix)
+        root = cap.tree()[1]
+        assert any(n.get("class", "").endswith("EditText") and n.get("text", "") == original + suffix
+                   for n in root.iter("node")), "draft text not observed"
+        cap.adb("shell", "input", "keyevent", "4")
+        wait_status("기억 귀속 수정", scroll_to_top=False)
+
+    tap_fixture_record("DASH TEST span")
+    root = enter_memory_edit()
+    append_text(root, "_CANCEL")
+    tap_label("취소")
+    seek(original)
+    root = enter_memory_edit()
+    assert any(n.get("class", "").endswith("EditText") and n.get("text", "") == original
+               for n in root.iter("node")), "cancelled draft was not discarded"
+    append_text(root, "_CORRECTED")
+    tap_label("수정 저장")
+    seek("기억 수정 저장 완료")
+    seek(corrected)
+    seek("DASH_MEM_UNCHANGED")
+    tap_label("연결 원문 1개")
+    seek("원문: DASH TEST after-midnight")
+    cap.save_check(out, case + "-memory-correction-saved", cap.tree()[0])
+    # Return to the day drilldown and reopen; one committed edit survives UI reentry.
+    cap.adb("shell", "input", "keyevent", "4")
+    tap_fixture_record("DASH TEST span")
+    seek(corrected)
+    seek("DASH_MEM_UNCHANGED")
+    cap.save_check(out, case + "-memory-correction-reopened", cap.tree()[0])
+    cap.adb("shell", "input", "keyevent", "4")
+    print("MEMORY_CORRECTION_UI_PASS " + case, flush=True)
     # Search scope is deliberately selected after the mode filter, because the
     # existing record library defaults filtered search to all dates.
     root = cap.tree()[1]
@@ -274,7 +512,8 @@ def android_ui(case, out):
     (out / "archive-distribution-result.json").write_text(json.dumps(
         {"case": case, "imported_records": 4, "unique_visible_records": 3,
          "day10": 3, "day11": 1, "day12": "summary-only", "meeting_day10": 1,
-         "actual_ui": True}, ensure_ascii=False, indent=2))
+         "actual_ui": True, "memory_edit_cancel_save_reopen": True,
+         "memory_unrelated_preserved": True, "memory_source_preserved": True}, ensure_ascii=False, indent=2))
     print("ARCHIVE_DISTRIBUTION_UI_PASS " + case, flush=True)
 
 
@@ -286,7 +525,14 @@ if __name__=='__main__':
     if a.android_case:
         if a.serve or not a.out: p.error('--android-case requires --out and cannot serve')
         android_ui(a.android_case, a.out)
-    elif not a.serve: self_test(a.month,zone)
+    elif not a.serve:
+        self_test(a.month,zone)
+        import importlib.util
+        from pathlib import Path
+        spec=importlib.util.spec_from_file_location("capture_android_ui", Path(__file__).with_name("capture-android-ui.py"))
+        cap=importlib.util.module_from_spec(spec); spec.loader.exec_module(cap)
+        test_fixture_record_title_target(cap)
+        test_fixture_day_target(cap)
     else:
         if not 1024<=a.port<=65535: p.error('port 1024..65535 required')
         token=secrets.token_hex(24)

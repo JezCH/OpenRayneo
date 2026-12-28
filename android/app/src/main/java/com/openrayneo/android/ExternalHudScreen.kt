@@ -17,8 +17,9 @@ import androidx.compose.ui.unit.dp
 @Composable
 internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
     val draft = model.externalHudDraft
-    val pages = remember(draft) { ExternalHudText.pages(draft) }
-    var page by remember(draft) { mutableIntStateOf(0) }
+    val density = model.externalHudDensity
+    val pages = remember(draft, density) { density.pages(draft) }
+    var page by remember(draft, density) { mutableIntStateOf(0) }
     var inputRejected by remember(draft) { mutableStateOf(false) }
     val transfer = model.externalHudTransfer
     var previewRequested by remember { mutableStateOf(transfer.phase != ExternalHudTransfer.Phase.IDLE) }
@@ -61,7 +62,10 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
     fun previous() { if (!transfer.busy && page > 0) page-- }
     fun next() { if (!transfer.busy && page < pages.lastIndex) page++ }
     fun send() {
-        if (canSend && !phoneInputActive) model.sendExternalHudPage(page)
+        if (canSend && !phoneInputActive) {
+            val text = pages.getOrNull(page) ?: return
+            model.sendExternalHudPage(ExternalHudPageReview(draft, density, page, text))
+        }
     }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(scroll).padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -79,7 +83,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             OpticalPanel {
                 Text("공유받은 텍스트", style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() })
-                val sharedPages = remember(text) { ExternalHudText.pages(text) }
+                val sharedPages = remember(text, density) { density.pages(text) }
                 Note("${text.length}자 · ${sharedPages.size}페이지 · 아직 전송하지 않음")
                 if (sharedPages.isNotEmpty()) {
                     Text(sharedPages.first(), style = opticalReadingStyle())
@@ -95,6 +99,18 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
                     Text("공유 취소 · 기존 입력 유지")
                 }
             }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text("한 페이지 분량", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ExternalHudDensity.entries.forEach { option ->
+                    FilterChip(selected = density == option,
+                        onClick = { model.changeExternalHudDensity(option) },
+                        enabled = !hudBusy && incoming == null,
+                        label = { Text("${option.label} ${option.limit}") })
+                }
+            }
+            Note("페이지당 최대 문자 단위 · 안경 글자 크기는 변경하지 않습니다. 분량을 변경하면 첫 페이지로 돌아갑니다.")
         }
         if (!showingPreview) {
             OutlinedTextField(draft, { value ->
@@ -172,7 +188,7 @@ internal fun ExternalHudScreen(model: AppModel, phoneInputActive: Boolean) {
             // Scope arming to the reviewed draft and current connection eligibility.
             // A new shared text, edit or lost readiness requires explicit reactivation.
             ScopedHudKeyControls(
-                scopeKey = listOf(draft, incoming, problem), mode = HudKeyMode.PAGES,
+                scopeKey = listOf(draft, density, incoming, problem), mode = HudKeyMode.PAGES,
                 eligible = incoming == null && problem == null, busy = transfer.busy,
                 canShow = canSend, hasPrevious = page > 0, hasNext = page < pages.lastIndex,
                 previous = { previous() }, next = { next() }, show = { send() },

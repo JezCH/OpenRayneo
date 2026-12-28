@@ -183,6 +183,7 @@ internal data class CompanionState(
 
 internal class AppModel(application: Application) : AndroidViewModel(application) {
     private val context = application
+    fun phoneNotificationSetup() = PhoneNotificationForwarding.setup(context)
     private val preferences = context.getSharedPreferences("companion_ui", Context.MODE_PRIVATE)
     private val settings = AppSettings(context)
     val updateCheck = AppUpdateCheck(context)
@@ -350,6 +351,9 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     // Explicit external text preview only; never persisted or added to AI history.
     var externalHudDraft by mutableStateOf("")
+    // Session-only amount of text per page. Not a device font setting.
+    var externalHudDensity by mutableStateOf(ExternalHudDensity.STANDARD)
+        private set
     var externalHudIncoming by mutableStateOf<String?>(null)
     var externalHudOpen by mutableStateOf(false)
     // A one-shot foreground navigation intention, not persisted work or consent.
@@ -440,14 +444,23 @@ internal class AppModel(application: Application) : AndroidViewModel(application
         externalHudTransfer = ExternalHudTransfer()
     }
 
-    fun sendExternalHudPage(page: Int) = attempt {
+    fun changeExternalHudDensity(density: ExternalHudDensity) = attempt {
         check(externalHudIncoming == null && !reviewedHudBusy) { "현재 공유 또는 전송을 먼저 확인하세요." }
-        val pages = ExternalHudText.pages(externalHudDraft)
-        require(page in pages.indices && ExternalHudText.validPage(pages[page])) { "표시할 페이지를 확인하세요." }
+        if (density != externalHudDensity) {
+            resetExternalHudTransfer()
+            externalHudDensity = density
+        }
+    }
+
+    fun sendExternalHudPage(review: ExternalHudPageReview) = attempt {
+        check(externalHudIncoming == null && !reviewedHudBusy) { "현재 공유 또는 전송을 먼저 확인하세요." }
+        val text = checkNotNull(review.verified(externalHudDraft, externalHudDensity)) {
+            "텍스트 또는 페이지 분량이 변경되었습니다. 현재 미리보기를 다시 확인하세요."
+        }
         val sequence = ++externalHudTransferSequence
-        externalHudTransfer = ExternalHudTransfer(page, ExternalHudTransfer.Phase.WRITING)
+        externalHudTransfer = ExternalHudTransfer(review.index, ExternalHudTransfer.Phase.WRITING)
         try {
-            service().sendExternalHudText(pages[page]) { result ->
+            service().sendExternalHudText(text) { result ->
                 if (sequence == externalHudTransferSequence) {
                     externalHudTransfer = externalHudTransfer.complete(result.isSuccess)
                 }

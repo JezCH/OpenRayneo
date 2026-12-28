@@ -197,15 +197,21 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
             else -> "안경 마이크·YouTube·재생음 / 원문·번역"
         }, s.captionWorkspace, needsAction = s.captionNeedsAudioCheck)
         val selectedNav = s.navigationEntries.firstOrNull { it.key == s.glasses.navigation.key }
-        addRow("navigation","번역·도구", "길 안내", when {
-            s.navigationSwitchPending -> status(Phase.BUSY, "기록 종료·전환 대기")
-            !s.glasses.navigation.enabled -> off
-            !model.notificationAllowed || !s.notificationConnected || !linked -> status(Phase.BLOCKED, "연결 대기")
-            selectedNav?.safeInstruction == null -> status(Phase.WAITING,"최신 안내 대기")
-            s.glasses.session?.mode == PageMode.NAVIGATION && s.glasses.session?.phase == PagePhase.READY -> status(Phase.ACTIVE,"안내 전송")
-            else -> status(Phase.BUSY,"화면 준비")
-        }, if(s.navigationSwitchStatus.isNotBlank()) s.navigationSwitchStatus else if(s.glasses.navigation.enabled) s.navigationStatus else "네이버지도 안내 연동 · 경로 계산은 네이버지도", "navigation",
-            needsAction = s.glasses.navigation.enabled && (!model.notificationAllowed || !s.notificationConnected))
+        val navPage = s.glasses.session?.takeIf { it.mode == PageMode.NAVIGATION && it.phase == PagePhase.READY }
+        val nav = SystemStatusPolicy.navigation(
+            available = s.available, nativeClosePending = s.glasses.nativeNavigationClosePending,
+            nativeOwned = s.glasses.intent == DisplayIntent.NativeNavigation, nativeRoutePending = s.nativeRoutePending,
+            nativeCheckPending = s.nativeStartTestPending, feedSwitchPending = s.navigationSwitchPending,
+            feedEnabled = s.glasses.navigation.enabled, notificationAllowed = model.notificationAllowed,
+            listenerConnected = s.notificationConnected, linked = linked, instructionPresent = selectedNav?.safeInstruction != null,
+            pageReady = navPage != null, writeMatched = navPage != null && navPage.writtenContent == navPage.content,
+        )
+        addRow("navigation","번역·도구", "길 안내", nav.status, when {
+            nav.native -> "순정 내비 · 휴대폰에서 관측한 세션 상태 · 실물 화면 별도 확인"
+            s.navigationSwitchStatus.isNotBlank() -> s.navigationSwitchStatus
+            s.glasses.navigation.enabled -> s.navigationStatus + " · 실물 화면 별도 확인"
+            else -> "순정 지도 또는 네이버지도 알림 연동"
+        }, "navigation", needsAction = nav.needsAction)
         addRow("teleprompter","번역·도구", "프롬프터", when {
             s.teleprompter.busy -> status(Phase.BUSY,"전송 중")
             s.teleprompter.active != null && s.teleprompter.paused -> status(Phase.BLOCKED,"일시정지")
@@ -215,13 +221,22 @@ private fun rows(model: AppModel, phoneInput: String?): List<SystemRow> {
         addRow("timer","번역·도구", "타이머", active(s.timerRunning), "휴대폰 타이머", "local-clock")
         addRow("stopwatch","번역·도구", "스톱워치", active(s.stopwatchRunning), "휴대폰 시간 측정", "local-clock")
         addRow("focus","자동 기능", "집중 모드", allowed(s.focusMode,true), "자동 알림·힌트 제한", "feature-controls", s.focusMode)
-        addRow("notifications","자동 기능", "휴대폰 알림", allowed(s.appNotificationsEnabled, linked && model.notificationAllowed && s.notificationConnected, blocked = s.focusMode), when {
+        val forwarding = model.phoneNotificationSetup()
+        val forwardingConfigured = forwarding.enabled && forwarding.eligibleCount > 0
+        val phoneOutput = s.appNotificationsEnabled && forwardingConfigured
+        val missingApps = forwarding.enabled && forwarding.eligibleCount == 0 && s.appNotificationsEnabled
+        addRow("notifications","자동 기능", "휴대폰 알림", if (missingApps) status(Phase.WAITING, "전달 앱 선택 필요")
+            else allowed(phoneOutput, linked && model.notificationAllowed && s.notificationConnected, blocked = s.focusMode), when {
+            !s.appNotificationsEnabled -> "안경 알림 출력 꺼짐"
+            forwarding.eligibleCount == 0 -> "전달 허용 앱 없음"
+            !forwarding.enabled -> "휴대폰 알림 전달 꺼짐"
             s.focusMode -> "집중 모드에서 전달 제한"
             !model.notificationAllowed -> "알림 접근 권한 필요"
             !linked -> "안경 연결 대기"
             !s.notificationConnected -> "알림 리스너 연결 대기"
-            else -> "허용 앱 알림 전달 대기"
-        }, "phone-notifications", s.appNotificationsEnabled, s.appNotificationsEnabled && !s.focusMode && linked && (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED))
+            else -> "허용 앱 ${forwarding.eligibleCount}개 · 실제 전달 미확인"
+        }, "phone-notifications", phoneOutput, missingApps || (phoneOutput && !s.focusMode && linked &&
+            (!model.notificationAllowed || s.notificationReadPhase == NotificationReadPhase.FAILED)))
         addRow("foreground-service","자동 기능", "백그라운드 서비스", active(s.foregroundService), "Android 지속 알림 서비스", "device")
         addRow("record-sync","자동 기능", "기록 동기화", when {
             s.recordSync.failure != null && !s.recordSync.enabled -> status(Phase.ERROR,"연결 오류")
@@ -328,7 +343,7 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
             addAll(NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
                 linked = s.hasFullLink, readback = s.deviceSettings.readback.name,
                 audioPhase = s.audioLevels.coordinatorState().phase.name,
-                navigationEnabled = s.glasses.navigation.enabled, notificationsEnabled = s.appNotificationsEnabled,
+                navigationEnabled = s.glasses.navigation.enabled, notificationsEnabled = s.appNotificationsEnabled && model.phoneNotificationSetup().let { it.enabled && it.eligibleCount > 0 },
                 focused = s.focusMode, notificationAllowed = model.notificationAllowed, listenerConnected = s.notificationConnected,
                 captionAudioCheck = s.captionNeedsAudioCheck, mediaSamples = s.mediaCaption.samples.toLong(),
                 approvals = s.aiApprovalCount, attention = s.aiAttentionCount
@@ -364,9 +379,10 @@ private fun nexusSnapshot(model: AppModel, phoneInput: String?): NexusSnapshot {
                 r.id == "firmware-ai" && r.permitted == false -> "FIRMWARE_AI_DISABLED"
                 r.id == "approval" -> "APPROVAL_PENDING"
                 r.id == "caption" && s.captionNeedsAudioCheck -> "CAPTION_AUDIO_CHECK"
-                r.id == "navigation" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
-                r.id == "navigation" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
-                r.id == "navigation" && !s.hasFullLink -> "LINK_NOT_FULL"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
+                r.id == "navigation" && r.status.phase == Phase.BLOCKED && !s.hasFullLink -> "LINK_NOT_FULL"
+                r.id == "notifications" && r.status.label == "전달 앱 선택 필요" -> "NOTIFICATION_APP_SELECTION_REQUIRED"
                 r.id == "notifications" && s.focusMode -> "FOCUS_POLICY"
                 r.id == "notifications" && !model.notificationAllowed -> "NOTIFICATION_PERMISSION"
                 r.id == "notifications" && !s.notificationConnected -> "NOTIFICATION_LISTENER_UNAVAILABLE"
@@ -2694,10 +2710,12 @@ internal fun unifiedDiagnosticReport(model: AppModel, phoneInput: String? = null
         val media = s.mediaCaption
         appendLine("mediaPhase=${media.phase} backend=${media.options.backend} scope=${media.options.scope} language=${media.options.language} translate=${media.options.translateToKorean} model=${media.options.koreanModel} twoPass=${media.options.twoPass} samples=${media.samples} dropped=${media.dropped} firstPcmMs=${media.firstPcmMs} nonzero=${media.heardNonzero} finalCount=${if (media.id != null) s.mediaFinalCount else -1}")
         appendLine("navigationEnabled=${g.navigation.enabled} notificationsConnected=${s.notificationConnected} notificationPhase=${s.notificationReadPhase} sources=${s.navigationEntries.size} switchPending=${s.navigationSwitchPending} routeCanPrepare=${s.nativeRouteCanPrepare} nativeStartCanRun=${s.nativeStartTestCanRun} nativeStartPending=${s.nativeStartTestPending} routePending=${s.nativeRoutePending} presetHandoff=${s.nativePresetHandoffEnabled} presetPending=${s.nativePresetPending} presetCanSync=${s.nativePresetCanSync}")
+        val forwarding = model.phoneNotificationSetup()
+        appendLine("phoneForwardingEnabled=${forwarding.enabled} selectedEligibleApps=${forwarding.eligibleCount} globalOutputEnabled=${s.appNotificationsEnabled} physicalDelivery=unknown")
         s.navigationEvidence.forEach { e ->
             appendLine("navigationSource=${if (e.packageName == NavigationFeed.PACKAGE) "naver" else "other"} observed=${e.observed} recognized=${e.recognized} unrecognized=${e.unrecognized} walkSteps=${e.walkSteps} nowBarSteps=${e.nowBarSteps} nowBarProgress=${e.nowBarProgress}")
         }
-        appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.error != null} resumePending=${s.alwaysOnResumePending}")
+        appendLine("recording=${s.conversation.running} source=${s.conversation.source} mode=${s.conversation.mode} modelReady=${s.conversation.modelReady} recordError=${s.conversation.recordError} resumePending=${s.alwaysOnResumePending}")
         appendLine("phoneAiRunning=${s.phoneRunning} voiceAiPending=${s.voiceAiPending} computerConnected=${s.computerConnected} approvals=${s.aiApprovalCount} activeTasks=${s.aiActiveToolCount} attentionTasks=${s.aiAttentionCount}")
         appendLine("assistantQuestionActive=${s.assistantQuestion != null} assistantQuestionInput=${s.assistantQuestion?.let { if (it.fromVoice) "VOICE" else "PHONE" } ?: "NONE"}")
         appendLine("sharedChatEnabled=${s.chatContinuity.enabled} sharedTurns=${s.chatContinuity.turns.size} wakeArchiveEnabled=${s.chatContinuity.wakeArchiveEnabled} wakeArchiveTurns=${s.chatContinuity.wakeTurns.size} sharedChatError=${s.chatContinuityError.isNotBlank()}")

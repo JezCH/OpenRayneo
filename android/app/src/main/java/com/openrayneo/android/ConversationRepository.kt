@@ -106,10 +106,12 @@ internal class ConversationRepository(context: Context) {
         return change(current)?.let { save(it) }
     }
     /** The commit's meaning is settled by [RecordCommit]; this only stores it and settles other records. */
-    @Synchronized fun save(record: ConversationRecord): ConversationRecord {
+    @Synchronized fun save(record: ConversationRecord): ConversationRecord = saveWithCorrection(record, null)
+
+    private fun saveWithCorrection(record: ConversationRecord, correctedMemoryId: String?): ConversationRecord {
         require(record.mode != ConversationMode.ENROLL)
         val old = records.firstOrNull { it.id == record.id }
-        val plan = RecordCommit.plan(old, record, sequence + 1, old?.let(storedSpeech::of))
+        val plan = RecordCommit.plan(old, record, sequence + 1, old?.let(storedSpeech::of), correctedMemoryId)
         val saved = plan.saved
         // The plan built the stored value while it read the speech, so the record is written once.
         write("session-" + saved.id, plan.stored)
@@ -139,8 +141,8 @@ internal class ConversationRepository(context: Context) {
         check(old.revision == sourceRevision && old.memories.singleOrNull { it.id == previous.id } == previous) {
             "원본 또는 기억이 변경되었습니다. 다시 열어 확인하세요."
         }
-        save(old.copy(memories = old.memories.map { if (it.id == previous.id) it.copy(subjectId = null, subject = subject, text = text,
-            updatedAt = System.currentTimeMillis()) else it }, summaryStale = true))
+        saveWithCorrection(old.copy(memories = old.memories.map { if (it.id == previous.id) it.copy(subjectId = null, subject = subject, text = text,
+            updatedAt = System.currentTimeMillis(), userCorrectionRevision = old.revision) else it }, summaryStale = true), previous.id)
     }
     @Synchronized fun noteMarker(recordId: String, markerId: String, text: String) {
         val old = records.firstOrNull { it.id == recordId } ?: return

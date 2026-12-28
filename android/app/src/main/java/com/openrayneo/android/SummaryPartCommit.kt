@@ -23,7 +23,7 @@ package com.openrayneo.android
  * holds after the part landed.
  */
 internal object SummaryPartCommit {
-    /** A part as it reaches the archive, independent of the model call that wrote it. */
+    /** A part carries only newly extracted memories, never a snapshot of the stored list. */
     class Part(val text: String, val memories: List<AttributedMemory>, val coveredThrough: Long,
                val segmentIds: List<String>, val fingerprint: String)
 
@@ -34,7 +34,7 @@ internal object SummaryPartCommit {
     fun apply(current: ConversationRecord, kind: String, part: Part): ConversationRecord? {
         if (!SummaryCoverage.bound(current, part.segmentIds, part.fingerprint, part.coveredThrough)) return null
         val text = if (current.summary.isBlank()) part.text else current.summary.trimEnd() + "\n\n" + part.text
-        return current.copy(summary = text, memories = part.memories,
+        return current.copy(summary = text, memories = dedupe(current.memories + part.memories).take(MAX_MEMORIES),
             // Covers the record only when no utterance of it is past this part's boundary.
             summaryStale = !SummaryCoverage.upToDate(current, part.coveredThrough),
             summaryCoveredThrough = maxOf(current.summaryCoveredThrough, part.coveredThrough),
@@ -42,4 +42,27 @@ internal object SummaryPartCommit {
             summaries = current.summaries.filterNot { it.kind == kind } +
                 RecordSummary(kind, text, recordIds = listOf(current.id)))
     }
+
+    /** The same fact said twice in two parts is one memory that cites both utterances. */
+    fun dedupe(all: List<AttributedMemory>): List<AttributedMemory> {
+        val seen = HashMap<String, Int>()
+        val out = ArrayList<AttributedMemory>()
+        for (memory in all) {
+            val key = normalize(memory.subject) + '\u0000' + normalize(memory.text) + '\u0000' + memory.kind
+            val at = seen[key]
+            if (at == null) {
+                seen[key] = out.size
+                out += memory
+            } else {
+                val previous = out[at]
+                out[at] = previous.copy(sourceIds = (previous.sourceIds + memory.sourceIds).distinct())
+            }
+        }
+        return out
+    }
+
+    private fun normalize(text: String) = text.replace(Regex("\\s+"), " ").trim().lowercase()
+
+    /** Bound on stored memories when a long record is summarized in many parts. */
+    const val MAX_MEMORIES = 240
 }
