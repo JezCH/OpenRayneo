@@ -3165,14 +3165,16 @@ internal class BridgeService : Service() {
 
     private fun pollAutomaticRecordingCompletion() {
         val pending = pendingAutomaticRecording ?: return
-        // A competing capture/import or a changed consent/link is not a
-        // temporary settings-read delay. Never preempt it or retry later.
-        if (!pending.permission() || !nativeLiveControlAllowed() || nativeLiveRecorder.busy) {
+        // Only a changed consent, a lost link or a closed service ends this
+        // attempt. A capture or import that merely holds the recorder right now
+        // is temporary: the completed recording is still retrievable, so wait
+        // for the next tick instead of discarding the only automatic retrieval.
+        if (!pending.permission() || destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) {
             pendingAutomaticRecording = null
             onLog("자동 녹음 목록 조회 취소 · 원본 및 복구 정보 유지")
             return
         }
-        if (deviceSettings.state.busy) return
+        if (!nativeLiveControlAllowed() || nativeLiveRecorder.busy || deviceSettings.state.busy) return
         pendingAutomaticRecording = null
         completeAutomaticNativeRecording(pending.device, pending.uuid, pending.permission)
     }
@@ -3181,6 +3183,11 @@ internal class BridgeService : Service() {
         val allowed = { permission() && nativeRecorderCaptureFree() && !nativeLiveRecorder.busy }
         val ready = { allowed() && !nativeOfflineImport.busy }
         if (!ready()) {
+            // Capture or an import took the recorder between the tick and this
+            // call. Keep the completed recording for the next tick while the
+            // user's consent and link still hold; never preempt the other work.
+            if (permission() && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting)
+                pendingAutomaticRecording = PendingAutomaticRecording(device, uuid, permission)
             onLog("자동 녹음 목록 조회 대기 불가 · 원본 및 복구 정보 유지")
             return
         }
