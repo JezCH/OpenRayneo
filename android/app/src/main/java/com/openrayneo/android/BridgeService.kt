@@ -2959,14 +2959,14 @@ internal class BridgeService : Service() {
         if (text == currentReplyCoachContext()?.text.orEmpty()) return
         replyCoachContext = if (text.isBlank()) null else ReplyCoachPolicy.ContextNote(scope, ++replyCoachContextSequence, text)
         coachChoiceEvidence = null
-        cancelRealtimeStream()
+        cancelRealtimeStream(HintCancelCause.CONTEXT_CHANGED)
         notifyUI()
     }
     fun clearReplyCoachContext() {
         replyCoachContext = null
         coachChoiceEvidence = null
         coachCaption.clear()
-        cancelRealtimeStream()
+        cancelRealtimeStream(HintCancelCause.CONTEXT_CHANGED)
     }
     var replyCoachPreferenceRevision = 0L
         private set
@@ -4143,7 +4143,7 @@ internal class BridgeService : Service() {
                     // A firmware-owned prompter was actually observed. Stop our capture,
                     // but do not seize the external display or automatically restart recording.
                     cancelAlwaysOnRecovery(); cancelVoiceAlwaysOnStart(); resumeAlwaysOn = null
-                    resetAmbientWake(); cancelRealtimeStream()
+                    resetAmbientWake(); cancelRealtimeStream(HintCancelCause.EXTERNAL_PAGE)
                     conversationOwnsDisplay = false; conversations.stop()
                 }
                 if (previous.session != null && state.session == null && previous.session.mode == PageMode.PROMPT && conversations.state.running && conversations.state.source == ConversationSource.REALTIME && conversationOwnsDisplay &&
@@ -4947,7 +4947,7 @@ internal class BridgeService : Service() {
             return
         }
         cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
-        resetAmbientWake(); cancelRealtimeStream()
+        resetAmbientWake(); cancelRealtimeStream(HintCancelCause.PROMPTER)
         val token = ++prompterLaunchGeneration
         prompterLaunchPending = true
         conversationOwnsDisplay = false; conversations.stop(); dispatch(GlassesEvent.PreparePrompter)
@@ -5520,7 +5520,7 @@ internal class BridgeService : Service() {
             }
         } else {
             reconnectCapture.captureStopped()
-            cancelRealtimeStream()
+            cancelRealtimeStream(HintCancelCause.CAPTURE_STOPPED)
             if (source == ConversationSource.NATIVE && voiceTransport.nativeActive &&
                 voiceTransport.ownsCurrentNativeCapture()) {
                 resumeAlwaysOn = null
@@ -5543,7 +5543,7 @@ internal class BridgeService : Service() {
         val answer = focusPolicy.apply(command)
         if (previous != focusPolicy.generation) {
             if (!focusPolicy.allows(FocusPolicy.Output.PASSIVE_HINT)) {
-                agent.harness.cancelPassiveHints(); cancelRealtimeStream()
+                agent.harness.cancelPassiveHints(); cancelRealtimeStream(HintCancelCause.FOCUS_CHANGED)
             }
             updateNotification(); notifyUI()
         }
@@ -5551,7 +5551,7 @@ internal class BridgeService : Service() {
     }
     private fun resetFocus() {
         focusPolicy.reset()
-        agent.harness.cancelPassiveHints(); cancelRealtimeStream()
+        agent.harness.cancelPassiveHints(); cancelRealtimeStream(HintCancelCause.FOCUS_RESET)
         passiveInputGate.clear()
     }
     private fun sendCompanionNotification(title: String, body: String,
@@ -6190,7 +6190,7 @@ internal class BridgeService : Service() {
                 // not launch a model turn. Mono, mixed, overlapping or backfill
                 // input cannot become new advice.
                 val current = isRealtimeStreamCurrent(input, requireCurrentRequest = false)
-                if (current) cancelRealtimeStream()
+                if (current) cancelRealtimeStream(HintCancelCause.WEARER_REPLY)
                 request.retainInAgentContext = current && request.replyCoachContextEligible
                 return true
             }
@@ -6200,7 +6200,7 @@ internal class BridgeService : Service() {
             }
             // Only an admitted fresh input may supersede a current hint.
             // Capture the display revision after cancelRealtimeStream's possible standby update.
-            cancelRealtimeStream()
+            cancelRealtimeStream(HintCancelCause.NEW_INPUT)
             latestRealtimeRequest = ++nextAnswer
             input.put("displayRevision", state.revision).put("realtimeRequest", latestRealtimeRequest)
             if (!isRealtimeStreamCurrent(input)) { request.retainInAgentContext = false; return true }
@@ -6519,7 +6519,12 @@ internal class BridgeService : Service() {
                 input.optLong("replyCoachContextRevision") == (currentReplyCoachContext()?.revision ?: 0L))) &&
             input.optBoolean("streamHint") == (cfg.optBoolean("fastRealtimeHints") && !input.optBoolean("replyCoach"))
     }
-    fun cancelRealtimeStream() {
+    private enum class HintCancelCause {
+        EXTERNAL, CONTEXT_CHANGED, EXTERNAL_PAGE, PROMPTER, CAPTURE_STOPPED, FOCUS_CHANGED,
+        FOCUS_RESET, WEARER_REPLY, NEW_INPUT, NO_LONGER_CURRENT, CARD_EXPIRED, EXPLICIT_WAKE
+    }
+    fun cancelRealtimeStream() = cancelRealtimeStream(HintCancelCause.EXTERNAL)
+    private fun cancelRealtimeStream(cause: HintCancelCause) {
         val id = realtimeStreamId
         val preview = realtimePreviewRequest != 0L
         val coach = realtimeCoachRevision >= 0L
@@ -6528,21 +6533,32 @@ internal class BridgeService : Service() {
         realtimeStreamId = null; realtimePreviewRequest = 0L; realtimePreviewRevision = -1L; realtimeCoachRevision = -1L
         coachOffer = null
         if (id != null || preview || coach) latestRealtimeRequest = ++nextAnswer
-        if (id != null) agent.harness.cancelRequest(id)
+        if (id != null) {
+            diagnosticEvent("hint-result", "cancelled: cause=${cause.name}")
+            agent.harness.cancelRequest(id)
+        }
         if (ownsPreview && !destroyed && state.link.phase == LinkPhase.FULL && !state.disconnecting &&
             state.intent == DisplayIntent.PromptStandby && state.ownership == DisplayOwnership.APP && conversationOwnsDisplay)
             dispatch(GlassesEvent.StandbyText(if (coach) coachListeningView() else TranslationView("AI 힌트", "듣는 중")))
         else if (coach) notifyUI()
     }
     private fun finishRealtimeStream(input: JSONObject, result: Result<String>) {
-        diagnosticEvent("hint-result", "success=${result.isSuccess} nonempty=${!result.getOrNull().isNullOrBlank()}")
-        result.exceptionOrNull()?.let { diagnosticFailure("hint-result", it) }
         val sequence = input.optLong("realtimeRequest")
-        if (sequence != latestRealtimeRequest) { diagnosticEvent("hint-result", "discarded: superseded request"); return }
-        if (!isRealtimeStreamCurrent(input)) {
-            diagnosticEvent("hint-result", "discarded: expired or ownership changed")
-            cancelRealtimeStream()
-            return
+        val outcome = ProactiveHintPolicy.completion(sequence == latestRealtimeRequest, { isRealtimeStreamCurrent(input) }, result)
+        when (outcome) {
+            ProactiveHintPolicy.Completion.SUPERSEDED -> {
+                diagnosticEvent("hint-result", "discarded: superseded request"); return
+            }
+            ProactiveHintPolicy.Completion.NO_LONGER_CURRENT -> {
+                diagnosticEvent("hint-result", "discarded: expired or ownership changed")
+                cancelRealtimeStream(HintCancelCause.NO_LONGER_CURRENT)
+                return
+            }
+            ProactiveHintPolicy.Completion.CANCELLED -> diagnosticEvent("hint-result", "cancelled: relay")
+            ProactiveHintPolicy.Completion.FAILED, ProactiveHintPolicy.Completion.SUCCEEDED -> {
+                diagnosticEvent("hint-result", "success=${result.isSuccess} nonempty=${!result.getOrNull().isNullOrBlank()}")
+                result.exceptionOrNull()?.let { diagnosticFailure("hint-result", it) }
+            }
         }
         realtimeStreamId = null
         val raw = result.getOrNull()?.trim().orEmpty()
@@ -6570,7 +6586,7 @@ internal class BridgeService : Service() {
                     notifyUI()
                 }
                 main.postDelayed({
-                    if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream()
+                    if (sequence == latestRealtimeRequest && realtimeCoachRevision >= 0L) cancelRealtimeStream(HintCancelCause.CARD_EXPIRED)
                 }, expiry)
             }
         } else if (coach && coachCaptionScope() != null) {
@@ -6578,7 +6594,7 @@ internal class BridgeService : Service() {
             // current live caption or turn it into an AI answer.
             dispatch(GlassesEvent.StandbyText(coachListeningView()))
         } else if (realtimePreviewRequest == sequence) {
-            dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (result.isFailure) "응답 미완료" else "듣는 중")))
+            dispatch(GlassesEvent.StandbyText(TranslationView("AI 힌트", if (outcome == ProactiveHintPolicy.Completion.FAILED) "응답 미완료" else "듣는 중")))
         }
         realtimePreviewRequest = 0L; realtimePreviewRevision = -1L
     }
@@ -7417,7 +7433,7 @@ internal class BridgeService : Service() {
         val token = ++ambientWakeGeneration
         ambientWakeRequest?.let(agent.harness::cancelRequest); ambientWakeRequest = null
         agent.harness.cancelPassiveHints()
-        if (source == ConversationSource.REALTIME) cancelRealtimeStream()
+        if (source == ConversationSource.REALTIME) cancelRealtimeStream(HintCancelCause.EXPLICIT_WAKE)
         fun show(text: String) {
             if (!ambientWakeCurrent(source, recordId)) return
             val preview = if (text.length > 100) text.take(99) + "…" else text
