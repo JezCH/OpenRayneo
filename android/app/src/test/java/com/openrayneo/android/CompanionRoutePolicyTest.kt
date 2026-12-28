@@ -5,6 +5,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class CompanionRoutePolicyTest {
+    @Test fun opticalTabWidthsKeepFullLabelsAndMinimumTargets() {
+        val normal = opticalTabWidths(385f, listOf(48f, 56f, 48f, 48f, 56f))
+        assertEquals(List(5) { 77f }, normal)
+        val large = listOf(48f, 72f, 48f, 48f, 72f)
+        val narrow = opticalTabWidths(312f, large)
+        assertEquals(312f, narrow.sum(), .001f)
+        assertTrue(narrow.zip(large).all { (width, minimum) -> width >= minimum })
+        assertTrue(narrow[1] > narrow[0])
+        val extreme = opticalTabWidths(240f, large)
+        assertEquals(large, extreme)
+        assertTrue(extreme.sum() > 240f)
+        assertEquals(listOf(48f), opticalTabWidths(20f, listOf(12f)))
+        assertTrue(opticalTabWidths(312f, emptyList()).isEmpty())
+    }
+
     @Test fun containsAllExistingDetails() {
         assertEquals(setOf("settings", "work", "feature-controls", "system-status", "nexus", "device-overview", "follow-up-inbox", "app-update",
             "local-clock", "about-you", "model", "computer", "diagnostics", "voice-settings",
