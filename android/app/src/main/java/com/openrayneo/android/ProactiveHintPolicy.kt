@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: Apache-2.0
 package com.openrayneo.android
 
+/** Typed cancellation is limited to realtime passive hints, never ordinary provider errors. */
+internal class RealtimeHintCancelled(message: String) : IllegalStateException(message)
+
 /** Passive hints are perishable, read-only suggestions, not durable task requests. */
 internal object ProactiveHintPolicy {
     const val MAX_AGE_MS = 60_000L
     const val DUPLICATE_MS = 30_000L
+
+    enum class Completion { SUPERSEDED, NO_LONGER_CURRENT, CANCELLED, FAILED, SUCCEEDED }
+
+    // A discarded callback is not a failure of the current feature. Evaluate
+    // the ownership guard only for the current sequence; never revive stale data.
+    fun completion(sequenceCurrent: Boolean, ownerCurrent: () -> Boolean, result: Result<String>): Completion = when {
+        !sequenceCurrent -> Completion.SUPERSEDED
+        !ownerCurrent() -> Completion.NO_LONGER_CURRENT
+        result.exceptionOrNull() is RealtimeHintCancelled -> Completion.CANCELLED
+        result.isFailure -> Completion.FAILED
+        else -> Completion.SUCCEEDED
+    }
 
     fun remainingForSpeech(now: Long, speechAt: Long): Long =
         if (speechAt <= 0L || speechAt > now) 0L else (MAX_AGE_MS - (now - speechAt)).coerceAtLeast(0L)
