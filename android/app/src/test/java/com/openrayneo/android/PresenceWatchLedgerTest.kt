@@ -223,6 +223,31 @@ class PresenceWatchLedgerTest {
         assertTrue("the second reopen admits one attempt", fallback.claim())
     }
 
+    @Test fun foregroundDirectUsesOnlyTheReopenedBudget() {
+        val unused = RecoveryScanFallback()
+        unused.observe(silent(1)); unused.observe(silent(2))
+        assertFalse(unused.claimForegroundDirect())
+        assertTrue(unused.eligible)
+
+        val spent = exhausted()
+        assertFalse(spent.claimForegroundDirect())
+        spent.observe(silent(3), completeWindow = true)
+        assertFalse(spent.claimForegroundDirect())
+        spent.observe(silent(4), completeWindow = true)
+        assertTrue(spent.claimForegroundDirect())
+        assertFalse(spent.eligible)
+        assertFalse(spent.claim())
+        assertFalse(spent.claimForegroundDirect())
+        assertFalse(spent.blindDirectEligible)
+        spent.observe(silent(5), completeWindow = true)
+        spent.observedDuringWatch()
+        spent.observe(silent(6), completeWindow = true)
+        assertFalse(spent.claimForegroundDirect())
+        spent.observe(silent(7), completeWindow = true)
+        assertTrue(spent.claimForegroundDirect())
+        assertFalse(spent.claim())
+    }
+
     @Test fun anObservedAdvertisementBreaksTheSilencePremise() {
         val fallback = exhausted()
         fallback.observe(silent(3))

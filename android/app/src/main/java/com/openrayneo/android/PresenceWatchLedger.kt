@@ -194,6 +194,10 @@ internal class RecoveryScanFallback {
         used = false
         return true
     }
+    /** Spend the existing foreground re-open budget once, on the direct
+     * path. A failed attempt must not leave a second passive probe eligible. */
+    fun claimForegroundDirect(): Boolean = rearmOnForeground() && claim()
+
     /** Positive evidence in an open scan is not a completed recovery window.
      * Clear the silence premise without consuming its watch/window identity. */
     fun observedDuringWatch() { silent = 0; completeSilent = 0 }
