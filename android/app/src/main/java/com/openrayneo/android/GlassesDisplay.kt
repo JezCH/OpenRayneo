@@ -239,9 +239,16 @@ internal class GlassesDisplay(
             message.audio?.takeIf { it.isNotEmpty() }?.let { packet ->
                 val number = json.optLong("seq", -1)
                 if (audioAccepted) deliverAudio(active.id, packet, number, source)
-                else if (awaitingNativeReply && earlyAudio.size < 16 &&
-                    packet.size <= 32_768 - earlyAudioBytes &&
-                    (number < 0 || earlyAudio.none { it.sequence == number })) {
+                else if (awaitingNativeReply) {
+                    // A duplicate is harmless even when the prefix is full.
+                    // A new packet that cannot fit is actual input loss: never
+                    // start transcription with a silently truncated prefix.
+                    if (number >= 0 && earlyAudio.any { it.sequence == number }) return@let
+                    if (earlyAudio.size >= 16 || packet.size > 32_768 - earlyAudioBytes) {
+                        diagnostic("native-start audio buffer overflow")
+                        fail("안경 시작 응답 대기 중 음성 누락 · 자막 또는 힌트를 다시 시작하세요")
+                        return@let
+                    }
                     earlyAudio.addLast(EarlyAudio(packet, number, source))
                     earlyAudioBytes += packet.size
                 }
