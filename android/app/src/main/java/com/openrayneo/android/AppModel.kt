@@ -183,6 +183,7 @@ internal data class CompanionState(
 
 internal class AppModel(application: Application) : AndroidViewModel(application) {
     private val context = application
+    fun phoneNotificationSetup() = PhoneNotificationForwarding.setup(context)
     private val preferences = context.getSharedPreferences("companion_ui", Context.MODE_PRIVATE)
     private val settings = AppSettings(context)
     val updateCheck = AppUpdateCheck(context)
