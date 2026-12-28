@@ -5,33 +5,43 @@ import org.json.JSONObject
 
 /** Only bounded protocol metadata, never SID values, audio or arbitrary JSON. */
 private object NativeStartShape {
-    private fun kind(value: Any?): String = when (value) {
+    private fun kind(value: Any?, literal: Boolean = true): String = when (value) {
         null -> "absent"
         JSONObject.NULL -> "null"
         is JSONObject -> "object"
         is org.json.JSONArray -> "array"
         is String -> "string(${value.length})"
-        is Boolean -> value.toString()
-        is Number -> if (value.toDouble() in -1000.0..1000.0) value.toString() else "number"
+        is Boolean -> if (literal) value.toString() else "boolean"
+        is Number -> if (literal && value.toDouble() in -1000.0..1000.0) value.toString() else "number"
         else -> "other"
     }
-    private fun token(value: Any?): String = if (value is String &&
-        value.matches(Regex("[A-Za-z_][A-Za-z0-9_-]{0,31}"))) value
-        else kind(value)
-    private fun keys(body: JSONObject): String = body.keys().asSequence().take(16)
-        .map { if (it.matches(Regex("[A-Za-z_]{1,32}"))) it else "other" }.joinToString(",")
+    // Syntax alone does not make peer-supplied text safe for reports. Only
+    // the fixed protocol vocabulary may be shown; unknown keys and values
+    // are represented by shape, not their literal content.
+    private val BODY_KEYS = setOf("sid", "code", "trigger", "force", "settings")
+    private val SETTINGS_KEYS = setOf("mode", "source_language", "target_language",
+        "src_lang", "dst_lang", "direction", "save_audio")
+    private val MODES = setOf("classic", "bilingual", "title", "multi_transcript",
+        "multi_classic", "multi_bilingual", "conversation")
+    private val LANGUAGES = setOf("ko", "ko-KR", "en", "en-US", "en-GB", "zh",
+        "zh-CN", "zh-TW", "ja", "ja-JP", "auto")
+    private val DIRECTIONS = setOf("ahead", "around")
+    private fun token(value: Any?, allowed: Set<String>): String =
+        if (value is String && value in allowed) value else kind(value, literal = false)
+    private fun keys(body: JSONObject, allowed: Set<String>): String = body.keys().asSequence().take(16)
+        .map { if (it in allowed) it else "other" }.joinToString(",")
     fun describe(frame: ProtocolCodec.Frame): String {
         if (frame.payload.size !in 1..4096) return "payload=${frame.payload.size}"
         val msg = runCatching { ProtocolCodec.message(frame.payload) }.getOrNull() ?: return "protobuf invalid"
         val body = runCatching { JSONObject(msg.json ?: return "json absent") }.getOrNull() ?: return "json invalid"
         val settings = body.optJSONObject("settings")
         return "v=${msg.version}, type=${msg.type}, mode=${msg.mode}, binary=${msg.audio?.size ?: 0}; " +
-            "keys=${keys(body)}; sid=${kind(body.opt("sid"))}, code=${kind(body.opt("code"))}, " +
+            "keys=${keys(body, BODY_KEYS)}; sid=${kind(body.opt("sid"), literal = false)}, code=${kind(body.opt("code"))}, " +
             "trigger=${kind(body.opt("trigger"))}, force=${kind(body.opt("force"))}; settings=" +
-            (settings?.let { "keys=${keys(it)}, mode=${token(it.opt("mode"))}, " +
-                "source=${token(it.opt("source_language"))}, target=${token(it.opt("target_language"))}, " +
-                "src_lang=${token(it.opt("src_lang"))}, dst_lang=${token(it.opt("dst_lang"))}, " +
-                "direction=${token(it.opt("direction"))}, save_audio=${kind(it.opt("save_audio"))}" }
+            (settings?.let { "keys=${keys(it, SETTINGS_KEYS)}, mode=${token(it.opt("mode"), MODES)}, " +
+                "source=${token(it.opt("source_language"), LANGUAGES)}, target=${token(it.opt("target_language"), LANGUAGES)}, " +
+                "src_lang=${token(it.opt("src_lang"), LANGUAGES)}, dst_lang=${token(it.opt("dst_lang"), LANGUAGES)}, " +
+                "direction=${token(it.opt("direction"), DIRECTIONS)}, save_audio=${kind(it.opt("save_audio"))}" }
                 ?: kind(body.opt("settings")))
     }
 }
