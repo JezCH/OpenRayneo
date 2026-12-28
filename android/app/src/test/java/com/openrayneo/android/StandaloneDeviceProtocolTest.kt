@@ -681,6 +681,50 @@ class StandaloneDeviceProtocolTest {
         }
     }
 
+    @Test fun nativeStartPrefixOverflowNeverAdmitsTruncatedAudio() {
+        for (hint in listOf(false, true)) for (byteLimit in listOf(false, true)) {
+            val sid = "early-overflow"
+            val protocol = if (hint) 0x17 else 0x13
+            val page = PageSession(1, PageMode.PROMPT, PagePhase.STARTING, PageContent("caption", ""),
+                nativeSubtitle = if (hint) null else NativeSubtitleStart(sid, "classic", "ko-KR", "", "ahead"),
+                nativeHint = if (hint) NativeHintStart(sid, "auto", "", "ahead", mode = "classic") else null)
+            val signals = mutableListOf<PageSignal>()
+            val received = mutableListOf<ByteArray>()
+            val scheduled = mutableListOf<Runnable>()
+            val diagnostics = mutableListOf<String>()
+            var reply: ((Result<Unit>) -> Unit)? = null
+            var claimReply: (() -> Boolean)? = null
+            val display = GlassesDisplay({ _, claim, done ->
+                claimReply = claim
+                reply = done
+            }, { task, _ -> scheduled.add(task) }, { scheduled.remove(it) }, {},
+                { _, signal -> signals.add(signal) }, { _, packet -> received.add(packet) }, { fail(it) })
+            display.diagnostic = { diagnostics.add(it) }
+            fun pcm(seq: Int, bytes: Int, peerSid: String = sid) = display.receive(
+                ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(protocol, 1, 4,
+                    """{"sid":"$peerSid","seq":$seq}""", ByteArray(bytes) { 1 })).single(), "SPP")
+            display.start(page)
+            val count = if (byteLimit) 8 else 16
+            val bytes = if (byteLimit) 4096 else 1
+            for (seq in 1..count) pcm(seq, bytes)
+            pcm(count, bytes) // duplicate at the exact bound is harmless
+            pcm(count + 1, 1, "unrelated-sid")
+            assertTrue(signals.isEmpty())
+            assertTrue(received.isEmpty())
+            assertTrue(checkNotNull(claimReply).invoke())
+            pcm(count + 1, 1)
+            assertTrue(signals.single() is PageSignal.Failed)
+            assertEquals(1, diagnostics.count { it == "native-start audio buffer overflow" })
+            assertTrue(scheduled.isEmpty())
+            assertFalse(checkNotNull(claimReply).invoke())
+            checkNotNull(reply).invoke(Result.success(Unit)) // late completion cannot resurrect capture
+            assertTrue(received.isEmpty())
+            assertEquals(1, signals.size)
+            pcm(count + 2, 1)
+            assertEquals(1, signals.size)
+        }
+    }
+
     @Test fun nativePauseBeforeReplyCompletionDoesNotAdmitOrReplayAudio() {
         for (hint in listOf(false, true)) for (resumedBeforeWrite in listOf(false, true)) {
             val sid = "early-pause"
