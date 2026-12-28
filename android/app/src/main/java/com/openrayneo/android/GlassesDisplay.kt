@@ -239,9 +239,15 @@ internal class GlassesDisplay(
             message.audio?.takeIf { it.isNotEmpty() }?.let { packet ->
                 val number = json.optLong("seq", -1)
                 if (audioAccepted) deliverAudio(active.id, packet, number, source)
-                else if (awaitingNativeReply && earlyAudio.size < 16 &&
-                    packet.size <= 32_768 - earlyAudioBytes &&
-                    (number < 0 || earlyAudio.none { it.sequence == number })) {
+                else if (awaitingNativeReply) {
+                    if (number >= 0 && earlyAudio.any { it.sequence == number }) return
+                    // Do not silently compress a lost prefix into later PCM.
+                    // Keep the existing memory bounds and fail this exact page
+                    // before START_REPLY completion can admit truncated audio.
+                    if (earlyAudio.size >= 16 || packet.size > 32_768 - earlyAudioBytes) {
+                        fail("안경 시작 응답 대기 중 음성 수신 한도 초과 · 음성 누락 방지로 세션 종료")
+                        return
+                    }
                     earlyAudio.addLast(EarlyAudio(packet, number, source))
                     earlyAudioBytes += packet.size
                 }
