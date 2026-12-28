@@ -339,8 +339,9 @@ internal class ConversationController(private val context: Context, private val 
                 }
             }
             publish(state.copy(modelReady = true, records = repository.records, people = repository.people,
-                error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null)); worker.post(maintenance); worker.post(asrWatchdog)
-        } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}")) }
+                error = if (recoveryFailures > 0) "녹음 $recoveryFailures 건 복구 보류 · 원본 파일을 유지했습니다" else null,
+                recordError = recoveryFailures > 0)); worker.post(maintenance); worker.post(asrWatchdog)
+        } catch (error: Exception) { publish(state.copy(error = "음성 모델 로드 실패: ${error.message}", recordError = true)) }
         finally { startupReady = true }
     } } }
     @Synchronized fun start(mode: ConversationMode, source: ConversationSource, target: VoicePerson? = null, wakeId: String? = null) {
@@ -368,7 +369,7 @@ internal class ConversationController(private val context: Context, private val 
         nativeOpeningWake = if (source == ConversationSource.NATIVE) wakeId else null
         gating = source == ConversationSource.ALWAYS_ON && cfg.optString("glassesVoiceGate", "true") != "false"
         writer.post { gate.reset() }
-        publish(state.copy(activeRecord = null, running = true, stopping = false, reprocessing = false, liveTranscriptOnly = only, mode = mode, source = source, segments = emptyList(), error = null,
+        publish(state.copy(activeRecord = null, running = true, stopping = false, reprocessing = false, liveTranscriptOnly = only, mode = mode, source = source, segments = emptyList(), error = null, recordError = false,
             status = if (mode == ConversationMode.ENROLL) "등록은 지정 채널의 본인 목소리만 수집합니다" else if (only) "기기 내장 전사 · 원본 음성 미보존" else if (source == ConversationSource.REALTIME) "2채널 유지: 채널 1은 기본 본인, 채널 2는 별도 식별" else "혼합/단일 채널 오디오는 전체 화자 식별",
             enrollmentSeconds = 0f, enrollmentReady = false, enrollmentCanConfirm = false, enrollmentTotalSeconds = 0f, decodedSeconds = 0.0))
         worker.post {
@@ -697,7 +698,7 @@ internal class ConversationController(private val context: Context, private val 
     }
     fun report(message: String) {
         failureObserved?.invoke(state.source, FailureStage.REPORTED)
-        publish(state.copy(error = message))
+        publish(state.copy(error = message, recordError = true))
     }
     private fun classified(channel: Int, begin: Long, end: Long) {
         if (state.mode == ConversationMode.ENROLL) return
@@ -1580,7 +1581,7 @@ internal class ConversationController(private val context: Context, private val 
         nativeReinvokeAudioIncomplete = false; nativeReinvokeTranscriptIncomplete = false
         val token = ++generation
         publish(state.copy(running = true, stopping = false, reprocessing = true, liveTranscriptOnly = false, mode = old.mode, source = old.source, status = "채널별 완료 커서에 따라 각각 보충하며 원문과 수동 수정은 유지됩니다",
-            error = null, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
+            error = null, recordError = false, activeRecord = old, segments = old.segments, decodedSeconds = 0.0))
         worker.post {
             stopWriterReady = false; rawWriteFailed = false; metadataFailed = false
             watchdogRetryUsed = false; watchdogHold = false
@@ -1606,7 +1607,7 @@ internal class ConversationController(private val context: Context, private val 
         if (token != generation || !state.running) return
         if (transcriptOnly) transcriptInterrupted = true
         failureObserved?.invoke(state.source, stage)
-        publish(state.copy(error = message)); stop()
+        publish(state.copy(error = message, recordError = true)); stop()
     }
     private fun publish(next: ConversationState) {
         state = next

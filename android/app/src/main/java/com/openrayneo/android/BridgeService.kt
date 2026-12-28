@@ -4798,7 +4798,7 @@ internal class BridgeService : Service() {
             !navigation.connected -> "알림 리스너 연결이 끊겨 전환 취소됨"
             conversations.activityGeneration != pending.recordGeneration -> "다른 기록이 시작되어 전환 취소됨"
             migration.state.busy || translator.active || mediaCaptionState.busy || voiceTransport.nativeActive || wakePending || prompterReserved -> "다른 기능이 시작되어 전환 취소됨"
-            !c.running && !c.stopping && c.error != null -> "기록 오류 확인 후 길 안내를 다시 선택하세요."
+            !c.running && !c.stopping && c.recordError -> "기록 오류 확인 후 길 안내를 다시 선택하세요."
             !c.running && !c.stopping && state.intent !in setOf(DisplayIntent.Idle, DisplayIntent.Navigation) -> "다른 안경 화면이 시작되어 전환 취소됨"
             else -> null
         }
@@ -5444,7 +5444,7 @@ internal class BridgeService : Service() {
             val cfg = runCatching { settings.read() }.getOrNull()
             val active = conversations.state
             val allowed = !destroyed && foreground && !state.disconnecting && state.link.phase == LinkPhase.FULL &&
-                !voiceTransport.nativeActive && voiceTransport.source == null && !active.running && active.error == null &&
+                !voiceTransport.nativeActive && voiceTransport.source == null && !active.running && !active.recordError &&
                 state.intent == DisplayIntent.Idle && state.session == null && !translator.active &&
                 cfg?.optBoolean("voiceAlwaysOnStart") == true && cfg.optBoolean("nativeAutoAnswer")
             if (voiceAlwaysOnStart.take(SystemClock.elapsedRealtime(), allowed)) {
@@ -6466,8 +6466,10 @@ internal class BridgeService : Service() {
                                 taskResult.fold({ answer ->
                                     if (answer.isNotBlank()) deliverExternalVoice(request.text, answer, taskInput)
                                     else if (current()) respond("AI 작업 응답을 확인하지 못했습니다.")
-                                }, { error ->
-                                    conversations.report(error.message ?: "외부 Agent 작업이 완료되지 않음")
+                                }, { _ ->
+                                    // The Agent outbox owns task failure. A late failure must not
+                                    // mark an independent recording as failed or block its resume.
+                                    diagnosticEvent("ai-routing", "external task failure")
                                     if (current()) respond("AI 작업 결과를 확인하지 못했습니다.")
                                 })
                             }
@@ -8386,7 +8388,7 @@ internal class BridgeService : Service() {
                 mediaCurrent = media.id != null, mediaDropped = media.dropped,
                 navigationClosePending = g.nativeNavigationClosePending, mediaInterrupted = g.mediaSubtitleInterrupted,
                 mediaError = media.phase == MediaCapturePhase.ERROR, hudError = g.error != null,
-                recordError = conversations.state.error != null, chatError = chatContinuity.error.isNotBlank()
+                recordError = conversations.state.recordError, chatError = chatContinuity.error.isNotBlank()
             )) + NexusCurrentIssues.evaluateGuards(NexusCurrentIssues.Guards(
                 linked = g.link.phase == LinkPhase.FULL && !g.disconnecting, readback = deviceSettings.state.readback.name,
                 audioPhase = audio.coordinatorState().phase.name,
@@ -8422,7 +8424,7 @@ internal class BridgeService : Service() {
             .put("bluetoothPermission", permission(android.Manifest.permission.BLUETOOTH_CONNECT) &&
                 permission(android.Manifest.permission.BLUETOOTH_SCAN))
             .put("audioPhase", state.audio.phase.name).put("nativeWakeObserved", voiceTransport.nativeWakeObserved)
-            .put("recording", c.running).put("recordError", c.error != null).put("recordModelReady", c.modelReady)
+            .put("recording", c.running).put("recordError", c.recordError).put("recordModelReady", c.modelReady)
             .put("recordResumePending", alwaysOnResumePending).put("mediaPhase", mediaCaptionState.phase.name)
             .put("translationActive", translator.active).put("offlineTranslationReady", translator.offline.ready)
             .put("koreanWakeActive", translator.wakeActive).put("notificationConnected", navigation.connected)
@@ -9737,7 +9739,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-status", nativeStartTestStatus, true)
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
-            diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.error != null}", true)
+            diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.recordError}", true)
             diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
