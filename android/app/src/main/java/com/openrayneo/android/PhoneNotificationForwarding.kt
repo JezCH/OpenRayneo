@@ -16,6 +16,12 @@ internal object PhoneNotificationForwarding {
     // the user has explicitly set it to off. No selected apps means no forwarding.
     fun enabled(context: Context) = prefs(context).getBoolean("enabled", allowed(context).isNotEmpty())
     fun allowed(context: Context): Set<String> = prefs(context).getStringSet("packages", emptySet()).orEmpty().toSet()
+    private fun eligiblePackage(pkg: String) = !pkg.startsWith("com.openrayneo.") && pkg != NavigationFeed.PACKAGE
+    data class Setup(val enabled: Boolean, val eligibleCount: Int)
+    fun setup(context: Context): Setup {
+        val selected = allowed(context)
+        return Setup(prefs(context).getBoolean("enabled", selected.isNotEmpty()), selected.count(::eligiblePackage))
+    }
     fun lockedMetadata(context: Context) = prefs(context).getBoolean("lockedMetadata", false)
     fun setLockedMetadata(context: Context, value: Boolean) { prefs(context).edit().putBoolean("lockedMetadata", value).apply(); reset() }
     fun previews(context: Context): Set<String> = prefs(context).getStringSet("previews", emptySet()).orEmpty().toSet()
@@ -47,7 +53,7 @@ internal object PhoneNotificationForwarding {
     fun onPosted(context: Context, item: StatusBarNotification) {
         val sink = deliver ?: return
         val pkg = item.packageName
-        if (!enabled(context) || pkg !in allowed(context) || pkg.startsWith("com.openrayneo.") || pkg == NavigationFeed.PACKAGE) return
+        if (!enabled(context) || pkg !in allowed(context) || !eligiblePackage(pkg)) return
         if (item.user != android.os.Process.myUserHandle()) return
         val notification = item.notification
         if (notification.flags and Notification.FLAG_GROUP_SUMMARY != 0 ||

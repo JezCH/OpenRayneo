@@ -4,6 +4,60 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class DiagnosticTimelineTest {
+    @Test fun newerNativeCaptureBoundariesSurviveOlderNavigationAndStructuralFlood() {
+        val t = DiagnosticTimeline(limit = 48, categoryLimit = 10)
+        repeat(6) { t.add(it.toLong(), "navigation-start-wire", "startup settled; write and peer ready confirmed") }
+        repeat(6) { t.add(6L + it, "link-peer", "event=progress") }
+        val boundaries = listOf(
+            "wire-0x13" to "rx=SPP type=1 mode=0 version=1 code=1",
+            "native-menu-13" to "세션 시작",
+            "display-wire" to "write 0x13 type=2 success=true",
+            "display-wire" to "first matching audio packet source=SPP bytes=240",
+            "audio" to "phase=RECEIVING firstPacket=true firstPCM=true",
+            "caption" to "active=true partial=true final=true asrStarted=true media=IDLE mediaSamples=0",
+            "wire-0x13" to "rx=SPP type=3 mode=0 version=1 reason_code=1",
+            "wire-0x17" to "rx=SPP type=1 mode=0 version=1 code=1",
+            "native-menu-17" to "세션 시작",
+            "native-recorder-start" to "stage=response-write result=success admission=true",
+            "recording" to "running=true firstFinalMs=350",
+            "caption-session" to "epoch=1 end=peer-closed samples=10"
+        )
+        boundaries.forEachIndexed { index, (category, detail) -> t.add(20L + index, category, detail) }
+        val flood = listOf("link-lifecycle", "link-peer", "navigation-reply", "navigation-schema", "navigation-wire")
+        flood.forEachIndexed { n, category -> repeat(20) { t.add(100L + n * 20 + it, category, "event=progress") } }
+        assertEquals(48, t.entries().size)
+        boundaries.forEachIndexed { index, (category, detail) ->
+            assertTrue(t.entries().contains("${20L + index} | $category | $detail"))
+        }
+        assertTrue(t.droppedTotal() > 0)
+    }
+    @Test fun retainedWindowCannotBeEntirelyNonStateEventsAfterCurrentSamples() {
+        val t = DiagnosticTimeline()
+        val lanes = NexusTimeline.Lane.entries.filter { it != NexusTimeline.Lane.MEDIA_END }.map { it.category }
+        var at = 1L
+        // Fill the original journal with structural events. A state sample
+        // arriving after this flood previously evicted itself immediately.
+        val high = listOf("link-lifecycle", "link-ingress", "link-peer", "link-phase",
+            "link-presence", "native-gate", "hint-result", "voice-delivery",
+            "recording-failure", "route-provider", "navigation-result",
+            "navigation-handoff", "navigation-wire", "navigation-reply", "navigation-schema")
+        high.forEach { category -> repeat(40) { t.add(at++, category, "progress $it") } }
+        val expected = mutableListOf<String>()
+        for (lane in lanes) {
+            repeat(3) { sample ->
+                val stamp = at++
+                val detail = "sample=$sample"
+                t.add(stamp, lane, detail, snapshot = true)
+                if (sample > 0) expected.add("$stamp | $lane | $detail")
+            }
+        }
+        high.forEach { category -> repeat(40) { t.add(at++, category, "later $it") } }
+        assertEquals(400, t.entries().size)
+        assertTrue(expected.all { it in t.entries() })
+        assertTrue(t.droppedTotal() > 0)
+        assertEquals(lanes.size * 2, expected.size)
+    }
+
     @Test fun boundedDeduplicatedStateAndOrderedEvents() {
         val t = DiagnosticTimeline(limit = 3)
         assertTrue(t.add(1, "audio", "WAITING", true))

@@ -35,9 +35,15 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
         // newest: many chatty categories (caption frames, READY writes, state
         // snapshots) otherwise push a quiet navigation or link boundary out.
         while (rows.size > limit) {
+            // The Nexus projection cannot show current lane transitions if every
+            // retained row is an older wire/lifecycle event. Reserve at most two
+            // newest samples per existing state lane, within the same total cap.
+            // Tiny custom journals keep their original eviction behavior.
+            val protected = newestStateSamples()
             var victim = 0
             var victimRank = Int.MAX_VALUE
             for (index in rows.indices) {
+                if (index in protected) continue
                 val rank = importance(rows[index])
                 // Strict '<' keeps the oldest row of the least important class.
                 if (rank < victimRank) { victimRank = rank; victim = index }
@@ -47,6 +53,21 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
             lost[category] = (lost[category] ?: 0) + 1
         }
         return true
+    }
+    private fun newestStateSamples(): Set<Int> {
+        val perLane = minOf(2, categoryLimit.coerceAtLeast(0))
+        if (perLane == 0 || limit < STATE_LANES.size * 4) return emptySet()
+        val counts = mutableMapOf<String, Int>()
+        val retained = mutableSetOf<Int>()
+        for (index in rows.lastIndex downTo 0) {
+            val category = categoryOf(rows[index])
+            if (category !in STATE_LANES) continue
+            val count = counts[category] ?: 0
+            if (count >= perLane) continue
+            counts[category] = count + 1
+            retained.add(index)
+        }
+        return retained
     }
     fun entries() = rows.toList()
     fun droppedTotal(): Int = lost.values.sum()
@@ -79,6 +100,14 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
                 category == "wire-0x20" && listOf(1, 2, 3, 4, 50).any { " type=$it " in detail } -> 4
                 category == "voice-wire" && detail.startsWith("rx 0x0d type=8 ") -> 4
                 category == "navigation-start-wire" -> 4
+                // Native capture is also a lifecycle boundary. Older navigation
+                // and link traffic must not starve a newer subtitle/hint start.
+                category in setOf("native-menu-13", "native-menu-17", "native-recorder-start", "caption-session") -> 4
+                category in setOf("wire-0x13", "wire-0x17") && (1..4).any { " type=$it " in detail } -> 4
+                category == "display-wire" && (detail.startsWith("first matching audio packet ") ||
+                    detail.startsWith("subtitle-close ") ||
+                    (detail.startsWith("write 0x13 ") || detail.startsWith("write 0x17 ")) &&
+                    (1..4).any { " type=$it " in detail }) -> 4
                 category == "navigation-action" && (detail.startsWith("close pending;") ||
                     detail.startsWith("retired navigation peer END") || detail.startsWith("late correlated native END") ||
                     detail.startsWith("competing preset END correlated")) -> 4
@@ -100,6 +129,8 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
             "native-gate", "hint-result", "voice-delivery", "recording-failure", "route-provider", "navigation-result", "navigation-handoff",
             "navigation-wire", "navigation-reply", "navigation-schema")
         private val PROGRESS = setOf("caption-latency", "media-asr-timing", "caption-session")
+        private val STATE_LANES = NexusTimeline.Lane.entries
+            .filter { it != NexusTimeline.Lane.MEDIA_END }.map { it.category }.toSet()
     }
 }
 
