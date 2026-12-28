@@ -6466,8 +6466,10 @@ internal class BridgeService : Service() {
                                 taskResult.fold({ answer ->
                                     if (answer.isNotBlank()) deliverExternalVoice(request.text, answer, taskInput)
                                     else if (current()) respond("AI 작업 응답을 확인하지 못했습니다.")
-                                }, { error ->
-                                    conversations.report(error.message ?: "외부 Agent 작업이 완료되지 않음")
+                                }, { _ ->
+                                    // The Agent outbox owns task failure. A late failure must not
+                                    // mark an independent recording as failed or block its resume.
+                                    diagnosticEvent("ai-routing", "external task failure")
                                     if (current()) respond("AI 작업 결과를 확인하지 못했습니다.")
                                 })
                             }
