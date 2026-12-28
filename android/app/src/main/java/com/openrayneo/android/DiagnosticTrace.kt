@@ -79,6 +79,19 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
                 category == "wire-0x20" && listOf(1, 2, 3, 4, 50).any { " type=$it " in detail } -> 4
                 category == "voice-wire" && detail.startsWith("rx 0x0d type=8 ") -> 4
                 category == "navigation-start-wire" -> 4
+                // Native capture is also a lifecycle boundary. Older navigation
+                // and link traffic must not starve a newer subtitle/hint start.
+                category in setOf("native-menu-13", "native-menu-17", "native-recorder-start", "caption-session") -> 4
+                category in setOf("wire-0x13", "wire-0x17") && (1..4).any { " type=$it " in detail } -> 4
+                category == "display-wire" && (detail.startsWith("first matching audio packet ") ||
+                    detail.startsWith("subtitle-close ") ||
+                    (detail.startsWith("write 0x13 ") || detail.startsWith("write 0x17 ")) &&
+                    (1..4).any { " type=$it " in detail }) -> 4
+                // Promote only actual native capture snapshots, not media frame
+                // counters or arbitrary text. Same bounds and drop accounting.
+                category == "audio" && "firstPacket=" in detail && "firstPCM=" in detail -> 4
+                category == "caption" && "asrStarted=" in detail && "media=IDLE " in detail -> 4
+                category == "recording" && "running=" in detail && "firstFinalMs=" in detail -> 4
                 category == "navigation-action" && (detail.startsWith("close pending;") ||
                     detail.startsWith("retired navigation peer END") || detail.startsWith("late correlated native END") ||
                     detail.startsWith("competing preset END correlated")) -> 4
