@@ -70,4 +70,25 @@ class RecordFailureDiagnosticContractTest {
         assertEquals(1L, rows.single { it.kind == DiagnosticIncidentKind.RECORD_ASR_FAILURE }.count)
         assertEquals(10L, rows.single { it.kind == DiagnosticIncidentKind.RECORD_INPUT_LOSS }.count)
     }
+
+    @Test fun externalAgentFailureDoesNotPolluteRecordingIncidentHistory() {
+        for (source in listOf("REALTIME", "NATIVE", "ALWAYS_ON")) {
+            val journal = DiagnosticIncidentJournal()
+            journal.observe(1000, "recording-failure", "source=$source stage=ASR", 3886)
+            journal.observe(1001, "recording", "error=true", 3886, true)
+            // A separate external Agent task failure must not manufacture a
+            // recording failure or consume the existing genuine incident.
+            journal.observe(1002, "ai-routing", "external task failure", 3886)
+            val restored = DiagnosticIncidentJournal(journal.json())
+            val rows = requireNotNull(DiagnosticIncidentJournal.readReport(restored.export())).rows
+            assertEquals(2, rows.size)
+            assertEquals(1L, rows.single { it.kind == DiagnosticIncidentKind.RECORD_ASR_FAILURE }.count)
+            assertEquals(1L, rows.single { it.kind == DiagnosticIncidentKind.RECORD_ERROR_STATE }.count)
+            assertFalse(rows.any { it.kind == DiagnosticIncidentKind.RECORD_REPORTED_ERROR })
+            // True capture reports remain visible after the unrelated failure.
+            restored.observe(1003, "recording-failure", "source=$source stage=REPORTED", 3886)
+            val after = requireNotNull(DiagnosticIncidentJournal.readReport(restored.export())).rows
+            assertEquals(1L, after.single { it.kind == DiagnosticIncidentKind.RECORD_REPORTED_ERROR }.count)
+        }
+    }
 }
