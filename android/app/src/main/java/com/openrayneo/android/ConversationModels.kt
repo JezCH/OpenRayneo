@@ -173,6 +173,8 @@ internal data class ConversationState(
     val source: ConversationSource = ConversationSource.REALTIME, val status: String = "일상 또는 회의를 선택해 시작",
     val segments: List<SpeechSegment> = emptyList(), val people: List<VoicePerson> = emptyList(),
     val records: List<ConversationRecord> = emptyList(), val error: String? = null,
+    // True only for recording/capture/persistence failures; summary retry notices keep error text without tripping record-error telemetry.
+    val recordError: Boolean = false,
     val enrollmentSeconds: Float = 0f, val enrollmentReady: Boolean = false, val enrollmentCanConfirm: Boolean = false, val enrollmentTotalSeconds: Float = 0f, val decodedSeconds: Double = 0.0,
     val voiceGate: String = "",
     val modelReady: Boolean = false, val summarizing: Boolean = false, val stopping: Boolean = false,
