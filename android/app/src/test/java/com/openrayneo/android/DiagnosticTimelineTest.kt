@@ -6,7 +6,8 @@ import org.junit.Assert.*
 class DiagnosticTimelineTest {
     @Test fun newerNativeCaptureBoundariesSurviveOlderNavigationAndStructuralFlood() {
         val t = DiagnosticTimeline(limit = 12, categoryLimit = 10)
-        repeat(12) { t.add(it.toLong(), "link-peer", "event=progress") }
+        repeat(6) { t.add(it.toLong(), "navigation-start-wire", "startup settled; write and peer ready confirmed") }
+        repeat(6) { t.add(6L + it, "link-peer", "event=progress") }
         val boundaries = listOf(
             "wire-0x13" to "rx=SPP type=1 mode=0 version=1 code=1",
             "native-menu-13" to "세션 시작",
