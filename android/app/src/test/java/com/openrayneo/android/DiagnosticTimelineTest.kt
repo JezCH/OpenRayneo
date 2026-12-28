@@ -4,6 +4,31 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class DiagnosticTimelineTest {
+    @Test fun newerNativeCaptureBoundariesSurviveOlderNavigationAndStructuralFlood() {
+        val t = DiagnosticTimeline(limit = 12, categoryLimit = 10)
+        repeat(12) { t.add(it.toLong(), "link-peer", "event=progress") }
+        val boundaries = listOf(
+            "wire-0x13" to "rx=SPP type=1 mode=0 version=1 code=1",
+            "native-menu-13" to "세션 시작",
+            "display-wire" to "write 0x13 type=2 success=true",
+            "display-wire" to "first matching audio packet source=SPP bytes=240",
+            "audio" to "phase=RECEIVING firstPacket=true firstPCM=true",
+            "caption" to "active=true partial=true final=true asrStarted=true media=IDLE mediaSamples=0",
+            "wire-0x13" to "rx=SPP type=3 mode=0 version=1 reason_code=1",
+            "wire-0x17" to "rx=SPP type=1 mode=0 version=1 code=1",
+            "native-menu-17" to "세션 시작",
+            "native-recorder-start" to "stage=response-write result=success admission=true",
+            "recording" to "running=true firstFinalMs=350",
+            "caption-session" to "epoch=1 end=peer-closed samples=10"
+        )
+        boundaries.forEachIndexed { index, (category, detail) -> t.add(20L + index, category, detail) }
+        repeat(30) { t.add(100L + it, "link-lifecycle", "event=progress") }
+        assertEquals(12, t.entries().size)
+        boundaries.forEachIndexed { index, (category, detail) ->
+            assertTrue(t.entries().contains("${20L + index} | $category | $detail"))
+        }
+        assertTrue(t.droppedTotal() > 0)
+    }
     @Test fun boundedDeduplicatedStateAndOrderedEvents() {
         val t = DiagnosticTimeline(limit = 3)
         assertTrue(t.add(1, "audio", "WAITING", true))
