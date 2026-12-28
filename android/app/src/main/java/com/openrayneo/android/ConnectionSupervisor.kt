@@ -519,7 +519,10 @@ internal class ConnectionSupervisor(
     fun foregroundResumed() {
         val expected = target ?: return
         if (closed || !waiting || automatic || bleOnly || state.phase != LinkPhase.DISCONNECTED) return
-        if (!observeRecoveryAvailable() || !confirmedBond(expected)) return
+        if (!observeRecoveryAvailable() || !confirmedBond(expected) || !requireCompanionRecovery()) return
+        // A selected peer's current reachability or live-link-loss request owns
+        // the existing retry; do not consume it on a foreground fallback.
+        if (fastReconnectPending || aclWakePending || companionWakeChecks.isNotEmpty()) return
         val now = android.os.SystemClock.elapsedRealtime()
         if (now - maxOf(lastAutomaticAttemptAt, lastCompanionAttemptAt) < 300_000L) return
         // A partial window is not additional silence, but actual observed
@@ -534,12 +537,19 @@ internal class ConnectionSupervisor(
                 return
             }
         }
-        if (!scanFallback.rearmOnForeground()) return
-        // The interrupted window was already closed and reported above; closing it again
-        // would repeat the same row instead of adding evidence.
+        // The passive probe was already spent and fresh windows still saw
+        // nothing. Use its existing foreground re-open budget for the direct
+        // authenticated path instead of repeating a callback-blind autoConnect.
+        if (!scanFallback.claimForegroundDirect()) return
+        clearWatchDeadline()
+        main.removeCallbacks(retry)
+        watchScheduled = false
         transport.stopPresenceWatch()
-        linkEvidenceEvent("link-lifecycle", "event=foreground-passive-recovery")
-        scheduleWatch(0L)
+        watching = false; waiting = false; automatic = true
+        beginAutomaticAttempt()
+        linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=foreground-passive-exhausted")
+        runCatching { transport.connect(expected, automatic = true) }
+            .onFailure { transport.abortConnection(it.message ?: "앱 복귀 후 직접 재연결 실패") }
     }
     fun permissionsChanged() {
         if (closed) return
