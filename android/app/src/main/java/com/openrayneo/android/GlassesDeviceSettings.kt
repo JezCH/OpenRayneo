@@ -161,6 +161,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private var recorderReadbackScheduled = false
     // Read-only re-asks tied to one explicit stock start wait, not to the connection.
     private var startWaitReads = 0
+    private var startWaitActive = false
+    @Volatile private var startWaitGeneration = 0L
+    private var startWaitTask: Runnable? = null
+
     private val recorderDemand = RecorderReadbackDemand()
     @Volatile private var offlineInventoryRevision = 0L
     @Volatile private var closed = false
@@ -306,29 +310,64 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
      */
     fun rereadRecorderForStartWait(active: Boolean) {
         if (closed) return
-        if (!active) { startWaitReads = 0; return }
+        if (!active) {
+            startWaitReads = 0
+            if (startWaitActive) {
+                startWaitActive = false
+                startWaitGeneration++
+                // Only retire the delayed read owned by this explicit wait.
+                // An ordinary connection read or submitted request keeps its
+                // ownership until its existing completion callback.
+                startWaitTask?.let {
+                    main.removeCallbacks(it)
+                    startWaitTask = null
+                    recorderReadbackScheduled = false
+                }
+            }
+            return
+        }
+        startWaitActive = true
         if (state.initialization.recorder.confirmed || recorderReadbackScheduled) return
         val delay = RecorderReadbackPolicy.startWaitDelayMs(startWaitReads) ?: return
         startWaitReads++
         recorderReadbackScheduled = true
         val epoch = connectionEpoch
-        main.postDelayed({
-            if (closed || epoch != connectionEpoch) return@postDelayed
-            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@postDelayed }
+        val waitGeneration = startWaitGeneration
+        val task = Runnable {
+            if (closed || epoch != connectionEpoch || waitGeneration != startWaitGeneration) return@Runnable
+            startWaitTask = null
+            if (state.initialization.recorder.confirmed) { recorderReadbackScheduled = false; return@Runnable }
             val ticket = recorderDemand.revision
-            runCatching { queryRecorderState(epoch, ticket) }.onFailure {
+            val inherited = requests.permission()
+            val dispatched = java.util.concurrent.atomic.AtomicBoolean(false)
+            runCatching {
+                // Revoke an old wait before physical submission, but let an
+                // already submitted read settle normally. The connection
+                // generation still fences link loss and no read is replayed.
+                requests.withPermission({
+                    inherited() && !closed && (waitGeneration == startWaitGeneration || dispatched.get())
+                }) {
+                    queryRecorderState(epoch, ticket) { dispatched.set(true) }
+                }
+            }.onFailure {
                 recorderReadbackScheduled = false
             }
-        }, delay)
+        }
+        startWaitTask = task
+        if (!main.postDelayed(task, delay)) {
+            startWaitTask = null
+            recorderReadbackScheduled = false
+        }
     }
 
     /** True while a read this connection scheduled is still unanswered. Read-only view. */
     val recorderReadScheduled: Boolean get() = recorderReadbackScheduled
 
     /** Firmware 0x0e type 5 action 1 is a read-only query; the report is action 2. */
-    private fun queryRecorderState(epoch: Long, ticket: Long) {
+    private fun queryRecorderState(epoch: Long, ticket: Long, onDispatched: () -> Unit = {}) {
         requests.perform({
-            requests.request(0x0e, 5, JSONObject().put("uuid", "").put("action", 1)) { type, body ->
+            requests.requestWithDispatch(0x0e, 5, JSONObject().put("uuid", "").put("action", 1),
+                onDispatched = onDispatched) { type, body ->
                 NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed
             }
         }) { result ->
@@ -468,12 +507,14 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         state = DeviceSettingsState(offlineImportBusy = state.offlineImportBusy,
             offlineImportNotice = state.offlineImportNotice, nativeLive = state.nativeLive)
         recorderAttempts = 0; recorderReadbackScheduled = false; startWaitReads = 0; recorderDemand.reset()
+        startWaitActive = false; startWaitGeneration++; startWaitTask = null
         main.removeCallbacksAndMessages(null)
         changed()
     }
     /** Service teardown: no pending readback may touch a closed request queue. */
     fun close() {
         closed = true; recorderReadbackScheduled = false
+        startWaitActive = false; startWaitGeneration++; startWaitTask = null
         main.removeCallbacksAndMessages(null)
     }
     private fun readAll(): Pair<JSONObject, JSONObject> {
