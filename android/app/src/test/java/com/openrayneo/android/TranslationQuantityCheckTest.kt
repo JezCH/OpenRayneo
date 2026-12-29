@@ -138,4 +138,14 @@ class TranslationQuantityCheckTest {
         assertEquals("번역 수치 불일치 · 원문 확인", error!!.message)
         assertEquals("500 달러", TranslationQuantityCheck.checked("$5 hundred", "500 달러"))
     }
+
+    @Test fun perHourSlashAndHyphenFormsPassThrough() {
+        assertFalse(TranslationQuantityCheck.contradicts("5 km per-hour", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 kilometres/hour", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km/hour", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5킬로미터/시간", "6km"))
+        // The exact slash form km/h still compares as before.
+        assertTrue(TranslationQuantityCheck.contradicts("5 km/h", "6 km/h"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km/h", "6 km"))
+    }
 }

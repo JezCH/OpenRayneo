@@ -13,9 +13,9 @@ internal object TranslationQuantityCheck {
     private const val RIGHT = "(?![A-Za-z0-9_²³])"
     private val decimal = Regex("[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?")
     private val digit = Regex("[0-9]")
-    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)(?!\\s+per\\s)$RIGHT")
-    private val englishWordUnit = Regex("$LEFT($NUMBER)\\s*(kilometres?|kilometers?|kilograms?|millimetres?|millimeters?|centimetres?|centimeters?|nanometres?|nanometers?|milligrams?|kilowatts?|metres?|meters?|grams?)(?!\\s+per\\s)$RIGHT", RegexOption.IGNORE_CASE)
-    private val koreanWordUnit = Regex("$LEFT($NUMBER)\\s*(킬로그램|밀리그램|킬로미터|밀리미터|센티미터|나노미터|킬로와트|그램|미터)(?!\\s*매)")
+    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)(?!\\s*(?:per[\\s-]|/))$RIGHT")
+    private val englishWordUnit = Regex("$LEFT($NUMBER)\\s*(kilometres?|kilometers?|kilograms?|millimetres?|millimeters?|centimetres?|centimeters?|nanometres?|nanometers?|milligrams?|kilowatts?|metres?|meters?|grams?)(?!\\s*(?:per[\\s-]|/))$RIGHT", RegexOption.IGNORE_CASE)
+    private val koreanWordUnit = Regex("$LEFT($NUMBER)\\s*(킬로그램|밀리그램|킬로미터|밀리미터|센티미터|나노미터|킬로와트|그램|미터)(?!\\s*(?:매|/))")
     private val englishDollar = Regex("$LEFT(?:(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?|($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?\\s*(?:dollars?|USD))(?!\\s+(?:hundred|thousand|million|billion|trillion)(?![A-Za-z]))$RIGHT", RegexOption.IGNORE_CASE)
     private val koreanDollar = Regex("$LEFT($NUMBER)\\s*(?:(억)(?:\\s*($NUMBER)\\s*(천만|백만|만))?|(십억|천만|백만|십만|만|천))?\\s*(?:미국\\s*)?달러")
     private val scales = mapOf("" to 0, "hundred" to 2, "thousand" to 3, "million" to 6, "billion" to 9, "trillion" to 12,
