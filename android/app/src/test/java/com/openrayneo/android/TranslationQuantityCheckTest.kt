@@ -96,6 +96,41 @@ class TranslationQuantityCheckTest {
         assertFalse(TranslationQuantityCheck.contradicts("5 Mg", "6 Mg"))
     }
 
+    @Test fun englishWordUnitsCompareWithAbbreviations() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 kilometres", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 kilometres", "5 km"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 kilometers", "6 kilometres"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 metres", "6 meters"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 metres", "5 meters"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 metres", "500 centimetres"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 kilograms", "6 kg"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 grams", "6 g"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 milligrams", "6 mg"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 millimetres", "6 mm"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 centimetres", "6 cm"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 kilometres", "5000 metres"))
+    }
+
+    @Test fun koreanWordUnitsCompareWithAbbreviations() {
+        assertTrue(TranslationQuantityCheck.contradicts("5킬로미터", "6km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 킬로그램", "5kg"))
+        assertTrue(TranslationQuantityCheck.contradicts("5미터", "6 metres"))
+        assertFalse(TranslationQuantityCheck.contradicts("5밀리그램", "6그램"))
+        assertTrue(TranslationQuantityCheck.contradicts("5그램을", "6g"))
+    }
+
+    @Test fun wordUnitCaseVariantsAndBoundariesStayConservative() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 Kilometres", "6 kilometres"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 METRES", "6 metres"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 metresx", "6 metres"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 meterage", "6 metres"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 m", "6 m"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 kilometres per hour", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km per hour", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5킬로미터 매 시간", "6km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 million", "6 million"))
+    }
+
     @Test fun checkedRejectsAContradictionWithTheSpokenReason() {
         val error = runCatching {
             TranslationQuantityCheck.checked("5천만 달러", "6천만 달러")
