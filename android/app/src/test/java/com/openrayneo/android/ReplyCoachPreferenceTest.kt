@@ -23,6 +23,44 @@ class ReplyCoachPreferenceTest {
         }
     }
 
+    @Test fun politeSceneAndCountGrammar() {
+        val sceneCases = listOf(
+            "응답 제안 업무 모드로 바꿔주세요" to "work",
+            "응답 제안 업무 모드 변경해주세요" to "work",
+            "응답 제안 일반 모드로 설정해 주세요" to "auto",
+            "응답 제안 일상 모드로 설정해주세요!" to "personal",
+            "응답 제안 교류 모드로 바꿔주세요" to "social"
+        )
+        for ((text, value) in sceneCases) {
+            val command = ReplyCoachPolicy.preferenceCommand(text)
+            assertEquals(text, ReplyCoachPolicy.SCENE_KEY, command?.key)
+            assertEquals(text, value, command?.value)
+        }
+        val countCases = listOf(
+            "응답 제안 2개로 설정해주세요" to "2",
+            "응답 제안 후보 두 개로 바꿔주세요" to "2",
+            "응답 제안 초안 삼 개로 변경해주세요" to "3",
+            "응답 제안 세 개로 설정해 주세요" to "3"
+        )
+        for ((text, value) in countCases) {
+            val command = ReplyCoachPolicy.preferenceCommand(text)
+            assertEquals(text, ReplyCoachPolicy.COUNT_KEY, command?.key)
+            assertEquals(text, value, command?.value)
+        }
+    }
+
+    @Test fun politeFormsKeepExistingGuards() {
+        for (text in listOf(
+            "응답 제안 업무 모드로 바꿔주세요?",
+            "응답 제안 업무 모드로 바꾸지 마세요",
+            "응답 제안 업무 모드로 바꿔주세요 그리고 이메일 보내",
+            "응답 제안 켜주세요",
+            "응답 제안 4개로 설정해주세요"
+        )) {
+            assertNull(text, ReplyCoachPolicy.preferenceCommand(text))
+        }
+    }
+
     @Test fun unrelatedOrUncertainSpeechIsNotPreferenceAuthority() {
         for (text in listOf("", "응답 제안 켜줘", "응답 제안 업무 모드로 바꾸지 마",
             "응답 제안 업무 모드?", "응답 제안 업무 모드로 바꿔줘 그리고 이메일 보내",

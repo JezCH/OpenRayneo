@@ -18,8 +18,8 @@ internal object ReplyCoachPolicy {
     /** Explicit preference commands only. They never enable the feature,
      * change a recipient, or start a recording. */
     data class PreferenceCommand(val key: String, val value: String, val label: String)
-    private val sceneCommand = Regex("""^응답제안(일반|업무|일상|관계|모임|교류)모드(?:로)?(?:바꿔줘|변경해줘|설정해줘)?$""")
-    private val countCommand = Regex("""^응답제안(?:후보|초안)?(2|두|이|3|세|삼)개(?:로)?(?:바꿔줘|변경해줘|설정해줘)?$""")
+    private val sceneCommand = Regex("""^응답제안(일반|업무|일상|관계|모임|교류)모드(?:로)?(?:바꿔줘|변경해줘|설정해줘|바꿔주세요|변경해주세요|설정해주세요)?$""")
+    private val countCommand = Regex("""^응답제안(?:후보|초안)?(2|두|이|3|세|삼)개(?:로)?(?:바꿔줘|변경해줘|설정해줘|바꿔주세요|변경해주세요|설정해주세요)?$""")
     fun preferenceCommand(raw: String): PreferenceCommand? {
         if (raw.length !in 1..80 || raw.any { it.isISOControl() || it.isSurrogate() ||
                 Character.getType(it) == Character.FORMAT.toInt() || it in '\u2028'..'\u2029' }) return null
