@@ -13,10 +13,10 @@ internal object TranslationQuantityCheck {
     private val decimal = Regex("[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?")
     private val digit = Regex("[0-9]")
     private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|nm|mm|cm|kg|kW|m²|m³|%)$RIGHT")
-    private val englishDollar = Regex("$LEFT(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(thousand|million|billion|trillion))?$RIGHT")
-    private val koreanDollar = Regex("$LEFT($NUMBER)\\s*(?:(억)(?:\\s*($NUMBER)\\s*만)?|(십억|백만|만|천))?\\s*(?:미국\\s*)?달러")
-    private val scales = mapOf("" to 0, "thousand" to 3, "million" to 6, "billion" to 9, "trillion" to 12,
-        "천" to 3, "만" to 4, "백만" to 6, "억" to 8, "십억" to 9)
+    private val englishDollar = Regex("$LEFT(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?(?!\\s+(?:hundred|thousand|million|billion|trillion)(?![A-Za-z]))$RIGHT")
+    private val koreanDollar = Regex("$LEFT($NUMBER)\\s*(?:(억)(?:\\s*($NUMBER)\\s*(천만|백만|만))?|(십억|천만|백만|십만|만|천))?\\s*(?:미국\\s*)?달러")
+    private val scales = mapOf("" to 0, "hundred" to 2, "thousand" to 3, "million" to 6, "billion" to 9, "trillion" to 12,
+        "천" to 3, "만" to 4, "십만" to 5, "백만" to 6, "천만" to 7, "억" to 8, "십억" to 9)
     private data class Quantity(val unit: String, val value: BigDecimal)
 
     private fun number(value: String): BigDecimal? {
@@ -42,14 +42,17 @@ internal object TranslationQuantityCheck {
         for (m in koreanDollar.findAll(text)) {
             val high = number(m.groupValues[1]) ?: continue
             val lowText = m.groupValues[3]
-            val power = scales[m.groupValues[2].ifEmpty { m.groupValues[4] }] ?: continue
+            val power = scales[m.groupValues[2].ifEmpty { m.groupValues[5] }] ?: continue
             val value = if (lowText.isEmpty()) high.scaleByPowerOfTen(power) else {
                 val low = number(lowText) ?: continue
-                // A compound amount is supported only in unambiguous positive integer form.
+                val lowPower = scales[m.groupValues[4]] ?: continue
+                val lowValue = low.scaleByPowerOfTen(lowPower)
+                // A compound amount is supported only in unambiguous positive integer form
+                // whose low part stays below the high unit (e.g. 1억5천만, never 1억10천만).
                 if (high.signum() < 0 || m.groupValues[1].startsWith("-") || m.groupValues[1].startsWith("−") ||
                     high.stripTrailingZeros().scale() > 0 || low.signum() < 0 ||
-                    low >= BigDecimal(10000) || low.stripTrailingZeros().scale() > 0) continue
-                high.scaleByPowerOfTen(power).add(low.scaleByPowerOfTen(4))
+                    lowValue >= BigDecimal(10).pow(power) || low.stripTrailingZeros().scale() > 0) continue
+                high.scaleByPowerOfTen(power).add(lowValue)
             }
             candidates.add(m to Quantity("dollar", value))
         }
