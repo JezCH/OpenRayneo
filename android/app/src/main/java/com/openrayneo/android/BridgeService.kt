@@ -1645,6 +1645,10 @@ internal class BridgeService : Service() {
         runCatching {
             connection.sendFrame(frame, {
                 awaitingStartup() && !voiceTransport.peerVoiceOpen &&
+                    // The peer recorder can change after reservation while START waits
+                    // for the shared SPP writer. Recheck the same admission facts
+                    // on the last non-submitted boundary, without a new query.
+                    deviceSettings.state.let { !it.mutating && it.initialization.recorder == NativeRecorderState.IDLE } &&
                     nativeRouteSettingsCurrent(probe.live?.route) &&
                     SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
             }) { result ->
