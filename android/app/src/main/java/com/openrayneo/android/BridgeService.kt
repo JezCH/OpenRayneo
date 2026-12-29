@@ -226,6 +226,11 @@ internal class BridgeService : Service() {
         @Volatile var readyObserved = false
         /** A07: the START/preset-reply frame completed its socket write; not a peer reply. */
         var startWriteCompleted = false
+        // Only the SPP worker's final claim or a main-loop pre-claim cancellation may win.
+        // A claim means possible submission, not write completion or peer admission.
+        private val startSubmissionBoundary = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun claimStartSubmission() = startSubmissionBoundary.compareAndSet(false, true)
+        fun cancelBeforeStartSubmission() = startSubmissionBoundary.compareAndSet(false, true)
         val startDeadline = NativeNavigationStartup.WriteDeadline()
         var closeWriteCompleted = false
         var closeReason = ""
@@ -1650,7 +1655,8 @@ internal class BridgeService : Service() {
                     // on the last non-submitted boundary, without a new query.
                     deviceSettings.state.let { !it.mutating && it.initialization.recorder == NativeRecorderState.IDLE } &&
                     nativeRouteSettingsCurrent(probe.live?.route) &&
-                    SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS
+                    SystemClock.elapsedRealtime() - queuedAt < NativeNavigationStartup.WriteDeadline.WRITE_MS &&
+                    probe.claimStartSubmission()
             }) { result ->
                 // RayneoConnection delivers completion on the owner main loop.
                 // Do not repost behind an already-due startup timeout.
@@ -1851,6 +1857,15 @@ internal class BridgeService : Service() {
         probe.closeReason = reason
         if (destroyed || state.link.phase != LinkPhase.FULL || state.disconnecting) {
             finishNativeStartTest(probe, "$reason · 연결 변경으로 종료 전송 없음", false)
+            return
+        }
+        // If cancellation wins before the writer's final claim, no START bytes can
+        // reach the peer. Do not create a close ticket for an unsubmitted phone SID.
+        // A real incoming preset still needs the existing correlated refusal.
+        if (probe.session.phase == NativeNavigationStartup.Session.Phase.STARTING &&
+            !probe.session.startAccepted && probe.cancelBeforeStartSubmission()) {
+            finishNativeStartTest(probe, "$reason · 순정 내비 시작 미전송", false)
+            probe.peerPresetSid?.let { rejectNativePresetStart(it, "순정 내비 시작 미전송") }
             return
         }
         val frame = probe.session.closeFrame(navProbeTransportSequence++ and 65535)
