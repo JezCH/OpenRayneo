@@ -13,11 +13,18 @@ internal object TranslationQuantityCheck {
     private const val RIGHT = "(?![A-Za-z0-9_²³])"
     private val decimal = Regex("[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?")
     private val digit = Regex("[0-9]")
-    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)$RIGHT")
+    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)(?!\\s*(?:per[\\s-]|/))$RIGHT")
+    private val englishWordUnit = Regex("$LEFT($NUMBER)\\s*(kilometres?|kilometers?|kilograms?|millimetres?|millimeters?|centimetres?|centimeters?|nanometres?|nanometers?|milligrams?|kilowatts?|metres?|meters?|grams?)(?!\\s*(?:per[\\s-]|/))$RIGHT", RegexOption.IGNORE_CASE)
+    private val koreanWordUnit = Regex("$LEFT($NUMBER)\\s*(킬로그램|밀리그램|킬로미터|밀리미터|센티미터|나노미터|킬로와트|그램|미터)(?!\\s*(?:매|/))")
     private val englishDollar = Regex("$LEFT(?:(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?|($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?\\s*(?:dollars?|USD))(?!\\s+(?:hundred|thousand|million|billion|trillion)(?![A-Za-z]))$RIGHT", RegexOption.IGNORE_CASE)
     private val koreanDollar = Regex("$LEFT($NUMBER)\\s*(?:(억)(?:\\s*($NUMBER)\\s*(천만|백만|만))?|(십억|천만|백만|십만|만|천))?\\s*(?:미국\\s*)?달러")
     private val scales = mapOf("" to 0, "hundred" to 2, "thousand" to 3, "million" to 6, "billion" to 9, "trillion" to 12,
         "천" to 3, "만" to 4, "십만" to 5, "백만" to 6, "천만" to 7, "억" to 8, "십억" to 9)
+    private val wordUnits = mapOf("kilometre" to "km", "kilometer" to "km", "metre" to "m", "meter" to "m",
+        "kilogram" to "kg", "gram" to "g", "milligram" to "mg", "millimetre" to "mm", "millimeter" to "mm",
+        "centimetre" to "cm", "centimeter" to "cm", "nanometre" to "nm", "nanometer" to "nm", "kilowatt" to "kW")
+    private val koreanWordUnits = mapOf("킬로그램" to "kg", "밀리그램" to "mg", "그램" to "g", "킬로미터" to "km",
+        "미터" to "m", "밀리미터" to "mm", "센티미터" to "cm", "나노미터" to "nm", "킬로와트" to "kW")
     private data class Quantity(val unit: String, val value: BigDecimal)
 
     private fun number(value: String): BigDecimal? {
@@ -34,6 +41,16 @@ internal object TranslationQuantityCheck {
         for (m in technical.findAll(text)) {
             val n = number(m.groupValues[1]) ?: continue
             candidates.add(m to Quantity(m.groupValues[2], n))
+        }
+        for (m in englishWordUnit.findAll(text)) {
+            val n = number(m.groupValues[1]) ?: continue
+            val unit = wordUnits[m.groupValues[2].lowercase(Locale.ROOT).removeSuffix("s")] ?: continue
+            candidates.add(m to Quantity(unit, n))
+        }
+        for (m in koreanWordUnit.findAll(text)) {
+            val n = number(m.groupValues[1]) ?: continue
+            val unit = koreanWordUnits[m.groupValues[2]] ?: continue
+            candidates.add(m to Quantity(unit, n))
         }
         for (m in englishDollar.findAll(text)) {
             val n = number(m.groupValues[1].ifEmpty { m.groupValues[3] }) ?: continue
