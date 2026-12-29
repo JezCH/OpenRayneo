@@ -11,7 +11,9 @@ internal object AlwaysOnVoicePolicy {
         val clean = KoreanLanguage.normalize(text).trim().trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
         val command = clean.removePrefix("안경").let { if (clean.startsWith("안경")) it else clean.removePrefix("레이네오") }
         if (command == clean) return null
-        return when (command) { in start -> Command.START; in stop -> Command.STOP; else -> null }
+        // Polite 해주세요 endings (incl. spaced 해 주세요, already unspaced above)
+        // are the same explicit commands as the 해줘 forms in the sets.
+        return when (command.replace("주세요", "줘")) { in start -> Command.START; in stop -> Command.STOP; else -> null }
     }
     class PendingStart(private val windowMs: Long = 90_000L) {
         private var recordId: String? = null
