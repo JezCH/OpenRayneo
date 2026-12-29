@@ -109,10 +109,17 @@ internal class GlassesRequests(private val main: Handler,
         check(Looper.myLooper() != Looper.getMainLooper()) { "기기 요청이 UI를 막아서는 안 됨" }
         val token = operationGeneration; val allowed = operationAllowed
         val window = RequestWindow(token, allowed)
-        // Launcher replies echo cmd; unrelated commands must not share timeout debt.
+        // Launcher type 18 and the documented type 5 changes below have exact
+        // echoed-command matchers. A timeout for one must not hold the unrelated
+        // command's sole reply. Type 16 stays grouped: sync_ai_settings can
+        // acknowledge different commands. Unknown commands stay grouped too.
         // Keep the weather-only binary encoding and diagnostic classification separate.
-        val launcherCommand = if (protocol == 15 && type == 18)
-            (body?.opt("cmd") as? String)?.takeIf { it.isNotBlank() } else null
+        val launcherCommand = if (protocol == 15)
+            (body?.opt("cmd") as? String)?.takeIf { cmd ->
+                cmd.isNotBlank() && (type == 18 || type == 5 && cmd in setOf(
+                    "display_config", "auto_lock_time", "wakeup_config", "head_gestures",
+                    "crown_config", "language_change", "privacy_config", "system_unints_config"))
+            } else null
         val weatherCommand = launcherCommand?.takeIf {
             it in setOf("dashboard_config", "current_weather_update", "weather_update")
         }
