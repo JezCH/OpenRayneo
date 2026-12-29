@@ -38,7 +38,7 @@ def pair(value):
     left, sep, right = value.partition("=")
     if not sep or not left.strip() or not right.strip():
         raise ReconcileError("Expected LEFT=RIGHT mapping")
-    return left, right
+    return left.strip(), right.strip()
 
 
 def validate_candidate(path, source_tool, file_ids):
