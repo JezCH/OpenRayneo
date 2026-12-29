@@ -26,7 +26,9 @@ internal object FocusPolicy {
         val normalized = KoreanLanguage.normalize(text).trim()
         val clean = normalized.trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
         val body = when { clean.startsWith("안경") -> clean.removePrefix("안경"); clean.startsWith("레이네오") -> clean.removePrefix("레이네오"); else -> return null }
-        val command = commands[body] ?: return null
+        // Polite 해주세요 endings are the same explicit commands as the 해줘 forms
+        // below (whitespace is already removed, so spaced 해 주세요 lands here too).
+        val command = commands[body.replace("주세요", "줘")] ?: return null
         // Match the explicit media-command boundary: ambiguous questions may
         // read current state, but must not change focus or notification delivery.
         if (normalized.any { it == '?' || it == '？' } &&
