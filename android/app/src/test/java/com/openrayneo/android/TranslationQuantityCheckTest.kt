@@ -73,6 +73,29 @@ class TranslationQuantityCheckTest {
         assertFalse(TranslationQuantityCheck.contradicts("5 g", "5000 mg"))
     }
 
+    @Test fun englishDollarCaseVariantsCompare() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 Million Dollars", "6 Million Dollars"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 million Dollars", "6 million Dollars"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 million usd", "6 million usd"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 MILLION USD", "6 MILLION USD"))
+        assertTrue(TranslationQuantityCheck.contradicts("$5 Million", "$6 Million"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 Million Dollars", "6 million dollars"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 Million Dollars", "500만 달러"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 million usd", "$5 million"))
+        assertFalse(TranslationQuantityCheck.contradicts("$5 Million", "500만 달러"))
+    }
+
+    @Test fun stackedEnglishDollarCaseVariantsStayAmbiguousAndPassThrough() {
+        assertFalse(TranslationQuantityCheck.contradicts("5 Hundred Thousand Dollars", "500 달러"))
+        assertFalse(TranslationQuantityCheck.contradicts("$5 Hundred Thousand", "500 달러"))
+    }
+
+    @Test fun technicalUnitsKeepTheirCaseSensitivity() {
+        assertFalse(TranslationQuantityCheck.contradicts("5 KM", "6 KM"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 KM", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 Mg", "6 Mg"))
+    }
+
     @Test fun checkedRejectsAContradictionWithTheSpokenReason() {
         val error = runCatching {
             TranslationQuantityCheck.checked("5천만 달러", "6천만 달러")
