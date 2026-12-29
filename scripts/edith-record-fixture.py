@@ -254,6 +254,75 @@ def test_fixture_day_target(cap):
     print("PASS: archive date target visibility and exact count contract")
 
 
+def fixture_memory_field(cap, root, size, expected, focused=False):
+    """Select only the actual memory editor's exact field and a safe tap area."""
+    width, height = map(int, size.split("x"))
+    if not any(n.get("package") == cap.PACKAGE and n.get("text") == "기억 귀속 수정"
+               for n in root.iter("node")):
+        return "wrong-dialog", None
+    fields = [n for n in root.iter("node") if n.get("package") == cap.PACKAGE
+              and n.get("class", "").endswith("EditText") and n.get("text") == expected]
+    if not fields:
+        return "missing", None
+    if len(fields) != 1:
+        return "invalid", None
+    node = fields[0]
+    if node.get("enabled") != "true" or node.get("clickable") != "true":
+        return "invalid", node
+    x1, y1, x2, y2 = cap.bounds(node)
+    if focused:
+        # Once focused, the IME may resize/clip the editor. Verify actual focus
+        # and exact draft text, not the pre-IME geometry.
+        return ("ready" if node.get("focused") == "true" else "unfocused"), node
+    parents = {child: parent for parent in root.iter() for child in parent}
+    scroll = parents.get(node)
+    while scroll is not None and scroll.get("scrollable") != "true":
+        scroll = parents.get(scroll)
+    left, top, right, bottom = cap.bounds(scroll) if scroll is not None else (0,0,width,height)
+    margin = max(2, int((bottom-top)*.03))
+    if not (max(0,left) <= x1 < x2 <= min(width,right) and
+            max(0,top+margin) <= y1 < y2 <= min(height,bottom-margin) and
+            x2-x1 >= width*.25 and y2-y1 >= width*.09):
+        return "clipped", node
+    return "ready", node
+
+
+def test_fixture_memory_field(cap):
+    # Synthetic dialog geometry: not evidence of the failed emulator field.
+    import xml.etree.ElementTree as ET
+    root = ET.Element("hierarchy")
+    dialog = ET.SubElement(root, "node", {"package":cap.PACKAGE})
+    title = ET.SubElement(dialog, "node", {"package":cap.PACKAGE,"text":"기억 귀속 수정"})
+    scroll = ET.SubElement(dialog, "node", {"package":cap.PACKAGE,
+        "scrollable":"true","bounds":"[72,300][648,1120]"})
+    field = ET.SubElement(scroll, "node", {"package":cap.PACKAGE,
+        "class":"android.widget.EditText","text":"DASH_MEM_ORIGINAL",
+        "enabled":"true","clickable":"true","focused":"false","bounds":"[96,650][624,870]"})
+    def state(expected="DASH_MEM_ORIGINAL", focused=False):
+        return fixture_memory_field(cap, root, "720x1600", expected, focused)[0]
+    assert state() == "ready"
+    assert state(focused=True) == "unfocused"
+    field.set("focused","true")
+    assert state(focused=True) == "ready"
+    field.set("bounds","[96,1080][624,1120]")
+    assert state() == "clipped"
+    assert state(focused=True) == "ready"
+    field.set("text","DASH_MEM_ORIGINAL_CANCEL")
+    assert state(focused=True) == "missing"
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "ready"
+    assert state("DASH_MEM_ORIGINAL_CORRECTED", True) == "missing"
+    field.set("enabled","false")
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "invalid"
+    field.set("enabled","true")
+    duplicate = ET.fromstring(ET.tostring(field))
+    scroll.append(duplicate)
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "invalid"
+    scroll.remove(duplicate)
+    title.set("text","다른 화면")
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "wrong-dialog"
+    print("PASS: memory editor exact field, visibility and focus contract")
+
+
 def android_ui(case, out):
     """Actual debug APK only, AFTER the existing empty-library checks."""
     import importlib.util
@@ -450,18 +519,46 @@ def android_ui(case, out):
         return root
 
     def append_text(root, suffix):
-        fields = [n for n in root.iter("node")
-                  if n.get("package") == cap.PACKAGE and n.get("class", "").endswith("EditText")
-                  and n.get("enabled") == "true" and n.get("text", "") == original]
-        assert len(fields) == 1, "original memory edit field not found"
-        cap.tap_node(fields[0])
+        name = case + "-memory-edit-" + suffix.lstrip("_").lower()
+        raw, root = cap.tree()
+        for direction in (1, -1):
+            for _ in range(12):
+                state, field = fixture_memory_field(cap, root, size, original)
+                if state == "ready":
+                    break
+                if state not in ("missing", "clipped"):
+                    cap.save_check(out, name + "-target-failure", raw)
+                    raise AssertionError("memory field target: " + state)
+                cap.scroll_content(root, size, direction)
+                raw, root = cap.tree()
+            else:
+                continue
+            break
+        else:
+            cap.save_check(out, name + "-target-unreachable", raw)
+            raise AssertionError("memory edit field not fully reachable")
+        cap.save_check(out, name + "-before-focus", raw)
+        cap.tap_node(field)
+        raw, root = cap.tree()
+        state, _ = fixture_memory_field(cap, root, size, original, focused=True)
+        if state != "ready":
+            cap.save_check(out, name + "-focus-failure", raw)
+            raise AssertionError("memory edit field focus not observed: " + state)
         cap.adb("shell", "input", "keyevent", "123") # MOVE_END, no destructive clearing
         cap.adb("shell", "input", "text", suffix)
-        root = cap.tree()[1]
-        assert any(n.get("class", "").endswith("EditText") and n.get("text", "") == original + suffix
-                   for n in root.iter("node")), "draft text not observed"
+        time.sleep(.7)
+        raw, root = cap.tree()
+        state, _ = fixture_memory_field(cap, root, size, original + suffix, focused=True)
+        if state != "ready":
+            cap.save_check(out, name + "-draft-failure", raw)
+            raise AssertionError("exact focused memory draft not observed: " + state)
+        cap.save_check(out, name + "-draft-observed", raw)
         cap.adb("shell", "input", "keyevent", "4")
-        wait_status("기억 귀속 수정", scroll_to_top=False)
+        try:
+            wait_status("기억 귀속 수정", scroll_to_top=False)
+        except AssertionError:
+            cap.save_check(out, name + "-after-ime-failure", cap.tree()[0])
+            raise
 
     tap_fixture_record("DASH TEST span")
     root = enter_memory_edit()
@@ -533,6 +630,7 @@ if __name__=='__main__':
         cap=importlib.util.module_from_spec(spec); spec.loader.exec_module(cap)
         test_fixture_record_title_target(cap)
         test_fixture_day_target(cap)
+        test_fixture_memory_field(cap)
     else:
         if not 1024<=a.port<=65535: p.error('port 1024..65535 required')
         token=secrets.token_hex(24)
