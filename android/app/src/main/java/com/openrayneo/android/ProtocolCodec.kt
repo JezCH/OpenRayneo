@@ -253,6 +253,10 @@ internal object ProtocolCodec {
             for (shift in 0..28 step 7) {
                 require(offset < payload.size) { "Protobuf 필드가 불완전함" }
                 val value = payload[offset++].toInt() and 255
+                // The fifth byte of a uint32 varint has only four value bits.
+                // Reject overflow rather than aliasing an out-of-range wire value
+                // to a normal message type, tag, length or correlation sequence.
+                require(shift != 28 || value and 0xf0 == 0) { "Protobuf 필드가 32비트를 초과함" }
                 result = result or ((value and 127) shl shift)
                 if (value and 128 == 0) return result
             }
