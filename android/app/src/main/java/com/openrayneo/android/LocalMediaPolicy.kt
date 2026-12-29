@@ -25,8 +25,8 @@ internal object LocalMediaPolicy {
 
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
     private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생상태확인", "재생상태알려줘", "지금뭐듣고있어", "지금무슨곡이야")
-    private val explicitPlay = setOf("재생재개", "재생재개해줘", "재생계속해줘")
-    private val explicitPause = setOf("재생일시정지", "재생일시정지해줘")
+    private val explicitPlay = setOf("재생재개", "재생재개해줘", "재생계속해줘", "재생재개해주세요", "재생계속해주세요")
+    private val explicitPause = setOf("재생일시정지", "재생일시정지해줘", "재생일시정지해주세요")
     private val actions = mapOf(
         // Conversational aliases below require the explicit music/media subject.
         // They resume/pause only the existing selected session, never search or switch apps.
@@ -35,8 +35,10 @@ internal object LocalMediaPolicy {
             "계속틀어줘", "계속틀어주세요") + explicitPlay,
         Action.PAUSE to setOf("일시정지", "일시정지해줘", "일시정지해주세요", "멈춰", "멈춰줘", "멈춰주세요",
             "잠깐멈춰줘", "잠깐멈춰주세요", "잠시멈춰줘", "잠시멈춰주세요") + explicitPause,
-        Action.NEXT to setOf("다음곡", "다음곡으로", "다음곡재생해줘", "다음곡으로넘겨줘", "다음곡틀어줘", "다음노래", "다음노래틀어줘", "다음노래재생해줘"),
-        Action.PREVIOUS to setOf("이전곡", "이전곡으로", "이전곡재생해줘", "이전곡으로돌려줘", "이전곡틀어줘", "이전노래", "이전노래틀어줘", "이전노래재생해줘"))
+        Action.NEXT to setOf("다음곡", "다음곡으로", "다음곡재생해줘", "다음곡으로넘겨줘", "다음곡틀어줘", "다음노래", "다음노래틀어줘", "다음노래재생해줘",
+            "다음곡재생해주세요", "다음곡으로넘겨주세요", "다음곡틀어주세요", "다음노래틀어주세요", "다음노래재생해주세요"),
+        Action.PREVIOUS to setOf("이전곡", "이전곡으로", "이전곡재생해줘", "이전곡으로돌려줘", "이전곡틀어줘", "이전노래", "이전노래틀어줘", "이전노래재생해줘",
+            "이전곡재생해주세요", "이전곡으로돌려주세요", "이전곡틀어주세요", "이전노래틀어주세요", "이전노래재생해주세요"))
     // A named search uses an explicit prefix and keeps the actual query intact.
     // Do not turn a general question, a quote or a compound command into playback.
     private val searchPrefix = Regex("^(?:휴대폰\\s*)?음악\\s*검색\\s*재생(?:\\s*[:：]\\s*|\\s+)(.+)$")
