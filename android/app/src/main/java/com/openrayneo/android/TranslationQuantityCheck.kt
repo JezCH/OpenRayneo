@@ -12,8 +12,8 @@ internal object TranslationQuantityCheck {
     private const val RIGHT = "(?![A-Za-z0-9_²³])"
     private val decimal = Regex("[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?")
     private val digit = Regex("[0-9]")
-    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|nm|mm|cm|kg|kW|m²|m³|%)$RIGHT")
-    private val englishDollar = Regex("$LEFT(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?(?!\\s+(?:hundred|thousand|million|billion|trillion)(?![A-Za-z]))$RIGHT")
+    private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)$RIGHT")
+    private val englishDollar = Regex("$LEFT(?:(?:USD\\s*|\\x24\\s*)($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?|($NUMBER)(?:\\s+(hundred|thousand|million|billion|trillion))?\\s*(?:dollars?|USD))(?!\\s+(?:hundred|thousand|million|billion|trillion)(?![A-Za-z]))$RIGHT")
     private val koreanDollar = Regex("$LEFT($NUMBER)\\s*(?:(억)(?:\\s*($NUMBER)\\s*(천만|백만|만))?|(십억|천만|백만|십만|만|천))?\\s*(?:미국\\s*)?달러")
     private val scales = mapOf("" to 0, "hundred" to 2, "thousand" to 3, "million" to 6, "billion" to 9, "trillion" to 12,
         "천" to 3, "만" to 4, "십만" to 5, "백만" to 6, "천만" to 7, "억" to 8, "십억" to 9)
@@ -35,8 +35,8 @@ internal object TranslationQuantityCheck {
             candidates.add(m to Quantity(m.groupValues[2], n))
         }
         for (m in englishDollar.findAll(text)) {
-            val n = number(m.groupValues[1]) ?: continue
-            val power = scales[m.groupValues[2]] ?: continue
+            val n = number(m.groupValues[1].ifEmpty { m.groupValues[3] }) ?: continue
+            val power = scales[m.groupValues[2].ifEmpty { m.groupValues[4] }] ?: continue
             candidates.add(m to Quantity("dollar", n.scaleByPowerOfTen(power)))
         }
         for (m in koreanDollar.findAll(text)) {
