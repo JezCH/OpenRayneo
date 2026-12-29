@@ -188,7 +188,13 @@ internal object ProtocolCodec {
             val size = u16(payload, offset + 1)
             offset += 3
             require(offset + size <= payload.size) { "인증 TLV 내용이 불완전함" }
-            fields[tag] = payload.copyOfRange(offset, offset + size)
+            val value = payload.copyOfRange(offset, offset + size)
+            // Security-sensitive singleton values must not depend on TLV order.
+            // Identical repeats and unrelated extension tags retain compatibility.
+            val previous = fields[tag]
+            if (tag in setOf(16, 17, 25, 26) && previous != null)
+                require(previous.contentEquals(value)) { "인증 TLV의 중복 필드 값이 서로 다름" }
+            fields[tag] = value
             offset += size
         }
         return fields
