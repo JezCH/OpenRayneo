@@ -45,6 +45,34 @@ class TranslationQuantityCheckTest {
         assertFalse(TranslationQuantityCheck.contradicts("$5 hundred thousand", "500 달러"))
     }
 
+    @Test fun bareEnglishDollarAmountsCompare() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 million dollars", "6 million dollars"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 million dollars", "500만 달러"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 million dollars", "$5 million"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 dollars", "6 dollars"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 hundred dollars", "6 hundred dollars"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 hundred dollars", "500 달러"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 million USD", "6 million USD"))
+        assertTrue(TranslationQuantityCheck.contradicts("500 USD", "600 USD"))
+        assertFalse(TranslationQuantityCheck.contradicts("500 USD", "500 dollars"))
+    }
+
+    @Test fun stackedBareDollarScalesStayAmbiguousAndPassThrough() {
+        assertFalse(TranslationQuantityCheck.contradicts("5 hundred thousand dollars", "50만 달러"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 hundred thousand dollars", "500 달러"))
+    }
+
+    @Test fun kmAndGramUnitsCompareWithinSameUnitOnly() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 km", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km", "5 km"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 km/h", "6 km/h"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km/h", "6 km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km", "5000 m"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 g", "6 g"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 mg", "6 mg"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 g", "5000 mg"))
+    }
+
     @Test fun checkedRejectsAContradictionWithTheSpokenReason() {
         val error = runCatching {
             TranslationQuantityCheck.checked("5천만 달러", "6천만 달러")
