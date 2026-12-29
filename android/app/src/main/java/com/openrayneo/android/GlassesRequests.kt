@@ -35,8 +35,12 @@ internal class GlassesRequests(private val main: Handler,
         private val deadline = SystemClock.elapsedRealtime() + 6_000L
         @Volatile private var closed = false
         @Volatile var dispatched = false; private set
+        // A terminal transport failure belongs to this exact still-open attempt
+        // even if its permission was revoked. It can end the wait, never admit
+        // a successful write or a reply after revocation.
+        fun acceptsFailure(currentGeneration: Int): Boolean = !closed && generation == currentGeneration
         fun valid(currentGeneration: Int): Boolean =
-            !closed && generation == currentGeneration && SystemClock.elapsedRealtime() < deadline && allowed()
+            acceptsFailure(currentGeneration) && SystemClock.elapsedRealtime() < deadline && allowed()
         // Claim the actual transport submission, not just the main-thread enqueue.
         // If the claim wins the race with timeout, a physical write may already
         // be in flight: never promise that it was cancelled or replay it.
@@ -159,7 +163,8 @@ internal class GlassesRequests(private val main: Handler,
                 trace(operation, "transport-enqueue", "wait=$wait")
                 sender(frame, { window.claimTransport(generation).also { if (it) onDispatched() } }) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
-                    if (window.valid(generation) && operation.latch.count > 0L) {
+                    if (operation.latch.count > 0L &&
+                        (if (result.isFailure) window.acceptsFailure(generation) else window.valid(generation))) {
                         if (result.isFailure) { operation.error = result.exceptionOrNull(); operation.latch.countDown() }
                         else if (!wait) operation.latch.countDown()
                     }
@@ -196,7 +201,8 @@ internal class GlassesRequests(private val main: Handler,
             try {
                 trackWrite(window, latch) { error = it }
                 write(frame, { window.claimTransport(generation) }) { result ->
-                    if (window.valid(generation) && latch.count > 0L) {
+                    if (latch.count > 0L &&
+                        (if (result.isFailure) window.acceptsFailure(generation) else window.valid(generation))) {
                         error = result.exceptionOrNull(); latch.countDown()
                     }
                 }
