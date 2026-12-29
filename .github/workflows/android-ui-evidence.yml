@@ -7,6 +7,7 @@ on:
     paths:
       - 'android/**'
       - 'scripts/capture-android-ui.py'
+      - 'scripts/edith-record-fixture.py'
       - 'scripts/ui-evidence-scope.py'
       - 'scripts/ui-evidence-plan-test.py'
       - '.github/workflows/android-ui-evidence.yml'

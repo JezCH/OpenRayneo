@@ -27,6 +27,7 @@ CASES = ("dark-393dp", "light-393dp", "dark-320dp-large")
 PREFIX = "android/app/src/main/java/com/openrayneo/android/"
 PIPELINE = {".github/workflows/android-ui-evidence.yml",
             "scripts/capture-android-ui.py",
+            "scripts/edith-record-fixture.py",
             "scripts/ui-evidence-scope.py",
             "scripts/ui-evidence-plan-test.py"}
 SHARED = {"AppModel", "AppSettings", "CompanionApp", "CompanionTheme",

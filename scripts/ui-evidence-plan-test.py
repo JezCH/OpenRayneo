@@ -125,6 +125,14 @@ def main():
         return scope.classify(paths, composable, "BASE")
     check(suites_for(".github/workflows/android-ui-evidence.yml") == scope.ALL,
           "a pipeline change must identify every affected suite")
+    check(suites_for("scripts/edith-record-fixture.py") == scope.ALL,
+          "the populated-archive fixture is pipeline: its change must run UI evidence")
+    for pipeline_script in ("scripts/capture-android-ui.py", "scripts/edith-record-fixture.py",
+                            "scripts/ui-evidence-scope.py", "scripts/ui-evidence-plan-test.py"):
+        check(pipeline_script in scope.PIPELINE,
+              "workflow archive-relevant script missing from PIPELINE: " + pipeline_script)
+    check("'scripts/edith-record-fixture.py'" in workflow,
+          "UI evidence workflow must trigger on populated-archive fixture changes")
     check(suites_for("android/app/src/main/res/values/strings.xml") == scope.ALL,
           "a resource change must run every suite")
     check(suites_for("android/app/build.gradle.kts") == scope.ALL,
