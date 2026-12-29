@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+package com.openrayneo.android
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class LocalDeviceQueryTest {
+    @Test fun attachedEndingsStillParse() {
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 잔량 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 알려줘")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_UP,
+            LocalDeviceQuery.parseExplicit("밝기를 올려줘")?.kind)
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.BRIGHTNESS_SET, 5),
+            LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해줘"))
+    }
+
+    @Test fun politeReadEndingsParse() {
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 확인해주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("화면 밝기 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("밝기 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 확인해주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 표시등 자동밝기 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면높이 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면높이 확인해주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면거리 알려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 알려주세요")?.kind)
+    }
+
+    @Test fun politeMutationEndingsParse() {
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_UP,
+            LocalDeviceQuery.parseExplicit("안경 밝기 올려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_UP,
+            LocalDeviceQuery.parseExplicit("안경 밝기 높여주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_UP,
+            LocalDeviceQuery.parseExplicit("안경 밝기 한단계 올려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_UP,
+            LocalDeviceQuery.parseExplicit("안경 밝기 한단계 높여주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_DOWN,
+            LocalDeviceQuery.parseExplicit("안경 밝기 내려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_DOWN,
+            LocalDeviceQuery.parseExplicit("안경 밝기 낮춰주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_DOWN,
+            LocalDeviceQuery.parseExplicit("안경 밝기 한단계 내려주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_DOWN,
+            LocalDeviceQuery.parseExplicit("안경 밝기 한단계 낮춰주세요")?.kind)
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.BRIGHTNESS_SET, 5),
+            LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해주세요"))
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.BRIGHTNESS_SET, 5),
+            LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 맞춰주세요"))
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.BRIGHTNESS_SET, 5),
+            LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 바꿔주세요"))
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_SET, 3),
+            LocalDeviceQuery.parseExplicit("안경 화면높이 3단계로 설정해주세요"))
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_SET, 2),
+            LocalDeviceQuery.parseExplicit("안경 화면거리 2단계로 바꿔주세요"))
+        assertEquals(LocalDeviceQuery.Command(LocalDeviceQuery.Kind.AUTO_LOCK_SET, 10),
+            LocalDeviceQuery.parseExplicit("안경 자동잠금 10초로 설정해주세요"))
+    }
+
+    @Test fun questionAndScopeGuardsUnchanged() {
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 알려주세요?")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 올려주세요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("휴대폰 밝기 알려주세요"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 올려주세요 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리"))
+        assertNull(LocalDeviceQuery.parseExplicit("배터리가"))
+    }
+}
