@@ -27,7 +27,7 @@ internal object KoreanCommandNumbers {
         if (sections.size == 1) return section(token)
         val high = if (sections[0].isEmpty()) 1 else section(sections[0]) ?: return null
         val low = if (sections[1].isEmpty()) 0 else section(sections[1]) ?: return null
-        if (high <= 0 || high > 9) return null
+        if (high <= 0 || high > 9999) return null
         return high * 10_000 + low
     }
     private fun section(value: String): Int? {
