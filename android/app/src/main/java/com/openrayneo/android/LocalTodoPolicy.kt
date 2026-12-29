@@ -21,9 +21,9 @@ internal object LocalTodoPolicy {
         "레이네오할일목록", "레이네오할일목록보여줘", "레이네오할일목록알려줘",
         "레이네오할일보여줘", "레이네오할일알려줘")
     private val suffixes = listOf(
-        Regex("\\s*완료\\s*취소(?:해\\s*줘|해\\s*주세요)$") to Kind.RESTORE,
-        Regex("\\s*완료(?:해\\s*줘|해\\s*주세요)$") to Kind.COMPLETE,
-        Regex("\\s*추가(?:해\\s*줘|해\\s*주세요)$") to Kind.ADD)
+        Regex("\\s*완료\\s*취소\\s*(?:해\\s*줘|해\\s*주세요)$") to Kind.RESTORE,
+        Regex("\\s*완료\\s*(?:해\\s*줘|해\\s*주세요)$") to Kind.COMPLETE,
+        Regex("\\s*추가\\s*(?:해\\s*줘|해\\s*주세요)$") to Kind.ADD)
     private val ambiguous = Regex("하지\\s*말|하지\\s*마|하지\\s*않|말고|그리고|대신|아니면|한꺼번에")
     fun parse(text: String, source: ConversationSource, backfill: Boolean): Command? =
         if (source == ConversationSource.NATIVE && !backfill) parseExplicit(text) else null
