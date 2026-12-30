@@ -24,13 +24,13 @@ internal object LocalMediaPolicy {
     }
 
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
-    private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생상태확인", "재생상태알려줘", "지금뭐듣고있어", "지금무슨곡이야")
+    private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생정보알려주세요", "재생상태확인", "재생상태알려줘", "재생상태알려주세요", "지금뭐듣고있어", "지금무슨곡이야")
     private val explicitPlay = setOf("재생재개", "재생재개해줘", "재생계속해줘", "재생재개해주세요", "재생계속해주세요")
     private val explicitPause = setOf("재생일시정지", "재생일시정지해줘", "재생일시정지해주세요")
     private val actions = mapOf(
         // Conversational aliases below require the explicit music/media subject.
         // They resume/pause only the existing selected session, never search or switch apps.
-        Action.PLAY to setOf("재생", "재생해줘", "재생해주세요", "계속재생해줘", "다시재생해줘",
+        Action.PLAY to setOf("재생", "재생해줘", "재생해주세요", "계속재생해줘", "계속재생해주세요", "다시재생해줘", "다시재생해주세요",
             "틀어줘", "틀어주세요", "이어서틀어줘", "이어서틀어주세요", "이어서재생해줘", "이어서재생해주세요",
             "계속틀어줘", "계속틀어주세요") + explicitPlay,
         Action.PAUSE to setOf("일시정지", "일시정지해줘", "일시정지해주세요", "멈춰", "멈춰줘", "멈춰주세요",
