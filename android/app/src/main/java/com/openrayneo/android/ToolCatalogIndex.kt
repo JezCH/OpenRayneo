@@ -246,10 +246,7 @@ internal object ToolCatalogIndex {
         val query = normalize(text)
         if (query.isEmpty()) return emptyList()
         val hits = ArrayList<Hit>()
-        // A city is an argument, not an intent. Keep a standalone/ambiguous city available
-        // for follow-up weather questions, but do not attach weather schemas to an otherwise
-        // recognized non-weather request merely because it mentions a city.
-        var cityHit: Hit? = null
+        var explicitCitySearch = false
         for (entry in entries) {
             var best: Hit? = null
             for (alias in entry.aliases) {
@@ -258,33 +255,29 @@ internal object ToolCatalogIndex {
                     query.contains(alias) -> CONTAINED + minOf(alias.length, 20)
                     else -> continue
                 }
-                val hit = Hit(entry.name, alias, score)
-                if (entry.name == "weather_search_cities" && alias in CITY_NAMES) {
-                    if (score > (cityHit?.score ?: -1)) cityHit = hit
-                    continue
-                }
-                if (best == null || score > best.score) best = hit
+                if (entry.name == "weather_search_cities" && alias !in CITY_NAMES) explicitCitySearch = true
+                if (best == null || score > best.score) best = Hit(entry.name, alias, score)
             }
             val subject = entry.subjects.firstOrNull { query.contains(it) }
             val verb = entry.verbs.firstOrNull { query.contains(it) }
             if (subject != null && verb != null) {
+                if (entry.name == "weather_search_cities") explicitCitySearch = true
                 val score = SUBJECT_AND_VERB + minOf(subject.length + verb.length, 20)
                 if (best == null || score > best.score) best = Hit(entry.name, subject + "+" + verb, score)
             }
             if (best != null) hits.add(best)
         }
-        cityHit?.let { city ->
-            // Explicit weather wording (including an explicit city search) wins over any
-            // competing intent. Unknown wording stays conservative, as before.
-            if (hits.isEmpty() || hits.any { it.name.startsWith("weather_") }) {
-                val existing = hits.indexOfFirst { it.name == city.name }
-                if (existing < 0) hits.add(city)
-                else if (city.score > hits[existing].score) hits[existing] = city
-            }
-        }
-        return hits.sortedWith(
+        val ranked = hits.sortedWith(
             compareByDescending<Hit> { it.score }.thenBy { orderIndex[it.name] ?: Int.MAX_VALUE }
         ).take(limit)
+        // A city name alone is not a weather intent. Filter after ranking and capping, so
+        // deferral cannot pull another tool into the plan. Preserve any contextual cue or hit:
+        // removing the only context hit otherwise expands the recalled group to every schema.
+        val city = ranked.firstOrNull { it.name == "weather_search_cities" } ?: return ranked
+        if (explicitCitySearch || ranked.size <= 1 ||
+            ToolSchemaScope.Group.CONTEXT in ToolSchemaScope.scopeFor(text) ||
+            hits.any { it.name != city.name && byName.getValue(it.name).group == ToolSchemaScope.Group.CONTEXT }) return ranked
+        return ranked.filterNot { it.name == city.name }
     }
 
     /**
