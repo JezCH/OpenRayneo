@@ -54,9 +54,15 @@ class LifeLogMetadataLossTest {
     }
     @Test fun validLegacyAndBatchKeepAudioAndActivity() {
         val h=H(); h.start()
-        h.frame(163,"{}",ByteArray(240))
-        h.frame(163,JSONObject().put("taskId",h.task).put("frameCount",2).put("vpuMask",1).put("vadMask",2).toString(),ByteArray(480))
-        assertEquals(3,h.audio.size); assertEquals(listOf(null),h.activities[0]); assertEquals(listOf(true,true),h.activities[1]); assertTrue(h.losses.isEmpty())
+        // TOC 0x08 describes a single 20ms Opus frame. Zero-filled
+        // TOC 0x00 describes 10ms and correctly bypasses 20ms activity masks.
+        val frame=ByteArray(240).apply { this[0]=0x08 }
+        h.frame(163,"{}",frame)
+        h.frame(163,JSONObject().put("taskId",h.task).put("frameCount",2).put("vpuMask",1).put("vadMask",2).toString(),frame+frame)
+        assertEquals(3,h.audio.size)
+        assertEquals(listOf(null),h.activities[0])
+        assertEquals(listOf(true,true),h.activities[1])
+        assertTrue(h.losses.isEmpty())
     }
     @Test fun malformedMetadataDoesNotInventControlOrExposePayload() {
         val h=H(); h.start()
