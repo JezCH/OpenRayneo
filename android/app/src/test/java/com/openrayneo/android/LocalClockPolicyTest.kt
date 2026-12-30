@@ -82,6 +82,19 @@ class LocalClockPolicyTest {
             parse("안경 타이머 5분 시작해주세요 이름은 공부"))
     }
 
+    @Test fun politeTimerReadQuestionParses() {
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("안경 타이머 남은시간 얼마예요?")?.kind)
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("안경 타이머 남은시간 얼마예요")?.kind)
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("안경 타이머 남은시간 얼마야?")?.kind)
+        // No informal question counterpart exists for the stopwatch read, so none is invented.
+        assertNull(parse("안경 스톱워치 시간 얼마예요?"))
+        assertNull(parse("타이머 남은시간 얼마예요?"))
+        assertNull(parse("안경 타이머 남은시간 얼마예요? 그리고 스톱워치 시작해주세요"))
+    }
+
     @Test fun guardsStayStrict() {
         // Questions can read, never mutate.
         assertNull(parse("안경 타이머 취소해주세요?"))
