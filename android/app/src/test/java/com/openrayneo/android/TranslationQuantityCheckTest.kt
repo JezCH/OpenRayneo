@@ -142,6 +142,21 @@ class TranslationQuantityCheckTest {
         assertFalse(TranslationQuantityCheck.contradicts("5 million", "6 million"))
     }
 
+    @Test fun compoundNounsAndRatesAreNotAbsoluteQuantities() {
+        assertFalse(TranslationQuantityCheck.contradicts("5미터기", "6 metres"))
+        assertFalse(TranslationQuantityCheck.contradicts("5그램당", "6 g"))
+        assertFalse(TranslationQuantityCheck.contradicts("5키로그램당", "6 kg"))
+        assertFalse(TranslationQuantityCheck.contradicts("5kg당", "6 kg"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 달러당", "6 dollars"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 dollars per hour", "6 dollars"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 km/h당", "6 km/h"))
+        assertTrue(TranslationQuantityCheck.contradicts("5키로그램을", "6 kg"))
+        assertTrue(TranslationQuantityCheck.contradicts("5미터에서", "6 metres"))
+        assertTrue(TranslationQuantityCheck.contradicts("5그램", "6 g"))
+        assertTrue(TranslationQuantityCheck.contradicts("5달러입니다", "6 dollars"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 km/h", "6 km/h"))
+    }
+
     @Test fun checkedRejectsAContradictionWithTheSpokenReason() {
         val error = runCatching {
             TranslationQuantityCheck.checked("5천만 달러", "6천만 달러")
