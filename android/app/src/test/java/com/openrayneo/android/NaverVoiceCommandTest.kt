@@ -111,4 +111,11 @@ class NaverVoiceCommandTest {
             ""
         ).forEach { assertNull(it, c.control(it)) }
     }
+    @Test fun politeTakeMeThereRouteParses() {
+        val c = NaverVoiceCommand
+        assertEquals("강남역", c.parse("강남역까지 데려다주세요")?.destination)
+        assertEquals("강남역", c.parse("강남역까지 데려다줘")?.destination)
+        assertEquals("집", c.parse("집까지 데려다주세요")?.destination)
+        assertNull(c.parse("강남역까지 데려다주지 마세요"))
+    }
 }
