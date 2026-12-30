@@ -35,6 +35,49 @@ internal fun a05CanonicalReplyValue(value: Any?): String = when (value) {
     else -> error("지원하지 않는 JSON 응답 값")
 }
 
+/** The two snapshot types that may open a native menu/recorder admission
+ * gate. Keep their A05 observation separate from ordinary unsolicited events. */
+internal enum class A05ReadbackKind(val key: RequestCorrelation.Key) {
+    SETTINGS(RequestCorrelation.Key(0x0f, 4)),
+    RECORDER(RequestCorrelation.Key(0x0e, 5));
+
+    private fun action(uncertain: Boolean): A05ReadbackAction = when {
+        !uncertain -> A05ReadbackAction.OBSERVE
+        this == SETTINGS -> A05ReadbackAction.INVALIDATE_MIC
+        else -> A05ReadbackAction.INVALIDATE_RECORDER
+    }
+    fun unmatched(priorDebt: Boolean): A05ReadbackAction = action(priorDebt)
+    fun outsideWindow(priorDebt: Boolean, dispatchedKey: RequestCorrelation.Key?): A05ReadbackAction =
+        action(priorDebt || key == dispatchedKey)
+    fun matched(decision: RequestCorrelation.Decision): A05ReadbackAction = action(
+        decision == RequestCorrelation.Decision.HELD || decision == RequestCorrelation.Decision.CONFLICTED)
+}
+
+internal enum class A05ReadbackAction { OBSERVE, INVALIDATE_MIC, INVALIDATE_RECORDER }
+
+internal fun a05ReadbackKind(protocol: Int, type: Int, body: JSONObject): A05ReadbackKind? = when {
+    protocol == 0x0f && type == 4 && body.optJSONObject("generalSettings") != null -> A05ReadbackKind.SETTINGS
+    protocol == 0x0e && NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed ->
+        A05ReadbackKind.RECORDER
+    else -> null
+}
+
+internal fun a05DeliverReadback(action: A05ReadbackAction?,
+                               observe: () -> Unit, invalidateMic: () -> Unit,
+                               invalidateRecorderControl: () -> Unit, invalidateRecorderState: () -> Unit) {
+    when (action) {
+        A05ReadbackAction.OBSERVE -> observe()
+        A05ReadbackAction.INVALIDATE_MIC -> invalidateMic()
+        A05ReadbackAction.INVALIDATE_RECORDER -> {
+            // Invalidate the native control snapshot before notifying the
+            // admission/readiness owner. Do not synthesize a recorder event.
+            invalidateRecorderControl()
+            invalidateRecorderState()
+        }
+        null -> Unit
+    }
+}
+
 /** One device-operation queue for both UI and Agent calls; wire callbacks remain on the main thread. */
 internal class GlassesRequests(private val main: Handler,
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
@@ -260,45 +303,30 @@ internal class GlassesRequests(private val main: Handler,
             val value = body.optJSONObject("payload")?.opt("value") as? Number
             runCatching { diagnostic("weather-rx route=$source type=${message.type} cmd=${body.optString("cmd")} value=${value ?: "missing"}") }
         }
-        val settingsReply = frame.protocol == 0x0f && message.type == 4 &&
-            body.optJSONObject("generalSettings") != null
-        val recorderReply = frame.protocol == 0x0e &&
-            NativeRecorderState.fromReport(message.type, body.opt("action"), body.opt("state")).confirmed
-        val attributedReadback = settingsReply || recorderReply
-        val readbackKey = when {
-            settingsReply -> RequestCorrelation.Key(0x0f, 4)
-            recorderReply -> RequestCorrelation.Key(0x0e, 5)
-            else -> null
+        val readback = a05ReadbackKind(frame.protocol, message.type, body)
+        fun observeReadback(action: A05ReadbackAction?) {
+            if (action == null) return
+            a05DeliverReadback(action, { observe(frame.protocol, message.type, body) }, { ambiguousSettings(body) },
+                ambiguousRecorderControl, ambiguousRecorderState)
         }
-        fun observeReadback(uncertain: Boolean) {
-            if (!attributedReadback) return
-            if (!uncertain) observe(frame.protocol, message.type, body)
-            else if (settingsReply) ambiguousSettings(body)
-            else {
-                // Invalidate the native control snapshot before notifying the
-                // admission/readiness owner. Do not synthesize a recorder event.
-                ambiguousRecorderControl()
-                ambiguousRecorderState()
-            }
-        }
-        if (!attributedReadback) observe(frame.protocol, message.type, body)
+        if (readback == null) observe(frame.protocol, message.type, body)
         val current = pending
-        val priorReadbackDebt = readbackKey?.let {
+        val priorReadbackDebt = readback?.key?.let {
             correlation.unansweredCount(it, SystemClock.elapsedRealtime()) > 0
         } == true
         if (current == null) {
-            observeReadback(priorReadbackDebt)
+            observeReadback(readback?.unmatched(priorReadbackDebt))
             return
         }
         if (!current.window.valid(generation) || current.latch.count == 0L) {
-            observeReadback(priorReadbackDebt || (current.correlationKey == readbackKey && current.window.dispatched))
+            observeReadback(readback?.outsideWindow(priorReadbackDebt, current.correlationKey.takeIf { current.window.dispatched }))
             trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
             // Retirement belongs to the waiter or link-cancel path. Clearing
             // here would discard a dispatched request's late-reply uncertainty.
             return
         }
         if (!current.window.dispatched) {
-            observeReadback(priorReadbackDebt)
+            observeReadback(readback?.unmatched(priorReadbackDebt))
             trace(current, "reply-before-transport", "rxRoute=$source replyType=${message.type}")
             return
         }
@@ -306,27 +334,25 @@ internal class GlassesRequests(private val main: Handler,
             if (current.matches(message.type, body)) {
                 // The matcher alone cannot say which attempt a reply belongs to; the
                 // correlation decides whether this value can be attributed (A05).
-                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), a05CanonicalReplyValue(body))) {
+                val decision = correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), a05CanonicalReplyValue(body))
+                observeReadback(readback?.matched(decision))
+                when (decision) {
                     RequestCorrelation.Decision.CURRENT -> {
-                        observeReadback(false)
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
                         correlation.accepted(current.correlationKey)
                         current.result = body; pending = null; current.latch.countDown()
                     }
                     RequestCorrelation.Decision.HELD -> {
-                        observeReadback(true)
                         current.sawReply = true
                         trace(current, "reply-held-unattributed",
                             "rxRoute=$source replyType=${message.type} reason=earlier-attempt-unanswered")
                     }
                     RequestCorrelation.Decision.CONFIRMED -> {
-                        observeReadback(false)
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=repeated-value")
                         correlation.accepted(current.correlationKey)
                         current.result = body; pending = null; current.latch.countDown()
                     }
                     RequestCorrelation.Decision.CONFLICTED -> {
-                        observeReadback(true)
                         trace(current, "reply-conflict", "rxRoute=$source replyType=${message.type} reason=late-and-current-values-differ")
                         correlation.accepted(current.correlationKey)
                         current.error = IllegalStateException("이전 요청의 늦은 응답과 현재 응답이 달라 기기 값을 확정할 수 없습니다. 재조회가 필요합니다")
@@ -334,10 +360,10 @@ internal class GlassesRequests(private val main: Handler,
                     }
                 }
             } else {
-                observeReadback(priorReadbackDebt)
+                observeReadback(readback?.unmatched(priorReadbackDebt))
                 trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
             }
-        } else observeReadback(priorReadbackDebt)
+        } else observeReadback(readback?.unmatched(priorReadbackDebt))
     }
     /** The earlier BLE probe may answer after FULL over either route.
      * Called before the normal request worker is given this link's initial reads. */
