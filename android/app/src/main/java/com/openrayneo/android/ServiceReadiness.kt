@@ -65,10 +65,12 @@ internal enum class FactOutcome {
 
     /** The read itself failed or was abandoned; nothing was learned. */
     FAILED,
+    /** Explicit invalidation of an observed value; stored as ABSENT, not a failed later read. */
+    INVALIDATED,
     ;
 
     /** A settled fact is no longer in flight, whether or not it was learned. */
-    val settled: Boolean get() = this == REPORTED || this == ABSENT || this == FAILED
+    val settled: Boolean get() = this == REPORTED || this == ABSENT || this == FAILED || this == INVALIDATED
 }
 
 /** A glass-facing surface that may act only on the facts it actually needs. */
@@ -216,6 +218,10 @@ internal class InitializationLedger {
     /** Record what a finished read found. Only settled outcomes are accepted. */
     @Synchronized fun settle(fact: InitializationFact, outcome: FactOutcome) {
         require(outcome.settled) { "정착되지 않은 사실 상태는 기록하지 않습니다: $outcome" }
+        if (outcome == FactOutcome.INVALIDATED) {
+            outcomes[fact] = FactOutcome.ABSENT
+            return
+        }
         // A failed subsequent read does not erase an observed fact on this link.
         // The value itself is owned by the current-link device report handler.
         if (outcomes[fact] != FactOutcome.REPORTED || outcome == FactOutcome.REPORTED)
@@ -254,7 +260,7 @@ internal class InitializationLedger {
             FactOutcome.UNREQUESTED -> "미요청"
             FactOutcome.PENDING -> "대기"
             FactOutcome.REPORTED -> "확인"
-            FactOutcome.ABSENT -> "회신없음"
+            FactOutcome.ABSENT, FactOutcome.INVALIDATED -> "회신없음"
             FactOutcome.FAILED -> "실패"
         }
     }
