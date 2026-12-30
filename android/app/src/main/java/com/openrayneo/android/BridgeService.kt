@@ -2679,6 +2679,7 @@ internal class BridgeService : Service() {
             else "기기 지원 기능 조회 중"
         fun current() = capabilityWriteAllowed() && generation == connection.connectionGeneration &&
             revision == peerCapabilityRevision && peerCapabilityAwaiting
+        fun notificationUsable() = peerCapabilityListObserved && !currentCapabilityEvidence().peerOrderingAmbiguous
         var sendFailed = false
         fun failed() {
             if (!current()) return
@@ -2688,8 +2689,8 @@ internal class BridgeService : Service() {
         }
         runCatching {
             connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535),
-                { current() && (!retry || !peerCapabilityListObserved || currentCapabilityEvidence().peerOrderingAmbiguous) }) { result ->
-                if (result.isFailure && !(retry && peerCapabilityListObserved)) failed()
+                { current() && (!retry || !notificationUsable()) }) { result ->
+                if (result.isFailure && !(retry && notificationUsable())) failed()
             }
         }.onFailure { failed() }
         // One bounded read-only re-query, using the existing five-second interval.
@@ -2697,13 +2698,13 @@ internal class BridgeService : Service() {
         // notification cancels retries; neither establishes request correlation.
         main.postDelayed({
             if (current()) {
-                if (peerCapabilityListObserved && !currentCapabilityEvidence().peerOrderingAmbiguous) {
+                if (notificationUsable()) {
                     peerCapabilityAwaiting = false
                     peerCapabilityStatus = "기기 기능 변경 통지 관측 · Type2 회신 미확인 · 재조회 불필요"
                     notifyUI()
                     return@postDelayed
                 }
-                if (!sendFailed) peerCapabilityStatus = "5초 내 기기 기능 회신 미확인"
+                peerCapabilityStatus = if (sendFailed) "조회 전송 실패" else "5초 내 기기 기능 회신 미확인"
                 if (!retry) queryPeerCapabilities(retry = true)
                 else {
                     peerCapabilityAwaiting = false
@@ -2744,7 +2745,7 @@ internal class BridgeService : Service() {
         }
         // Pre-FULL type-1 handling belongs to the existing BLE queue.
         if (message.type != 1 || !full) return
-        sendHostCapabilities(reply = true, capabilities = hostCapabilitySnapshot())
+        sendHostCapabilities(reply = true)
     }
     private fun resetHostCapabilityState() {
         capabilityRevision++
@@ -2800,23 +2801,26 @@ internal class BridgeService : Service() {
             sendHostCapabilities(reply = false, capabilities = capabilities)
         }
     }
-    private fun sendHostCapabilities(reply: Boolean, capabilities: Map<String, String>, retriedUnsentReply: Boolean = false) {
+    private fun sendHostCapabilities(reply: Boolean, capabilities: Map<String, String>? = null,
+                                     retriedUnsentReply: Boolean = false) {
         val generation = connection.connectionGeneration
         if (!initialization.beginCapabilityGeneration(generation)) return
-        val snapshot = capabilities.toMap()
         val revision = ++capabilityRevision
         hostCapabilityPending = true
-        capabilityStatus = if (snapshot.isNotEmpty()) "휴대폰 지원 목록 ${snapshot.size}개 전송 중"
-            else "빈 지원 목록 전송 중"
-        fun finish(success: Boolean, written: Map<String, String> = snapshot) {
+        capabilityStatus = when {
+            capabilities == null -> "기기 요청의 휴대폰 지원 목록 응답 대기"
+            capabilities.isNotEmpty() -> "휴대폰 지원 목록 ${capabilities.size}개 전송 중"
+            else -> "빈 지원 목록 전송 중"
+        }
+        fun finish(written: Map<String, String>?) {
             if (!capabilityWriteAllowed() || generation != connection.connectionGeneration) return
             // Record each actual successful write, even if another type-1
             // response was queued before its callback. The latest revision
             // alone controls pending and retry state.
-            if (success) initialization.hostCapabilityWritten(generation, ble = false, capabilities = written)
+            if (written != null) initialization.hostCapabilityWritten(generation, ble = false, capabilities = written)
             if (revision != capabilityRevision) return
             hostCapabilityPending = false
-            if (success) {
+            if (written != null) {
                 hostCapabilityRetryAt = 0L
                 if (hostCapabilitySnapshot() != written) hostCapabilityDirty = true
                 capabilityStatus = if (written.isNotEmpty()) "휴대폰 지원 목록 ${written.size}개 전송 · 안경 적용 미확인"
@@ -2845,10 +2849,10 @@ internal class BridgeService : Service() {
                     generation == connection.connectionGeneration) {
                     // A required response rejected before submission is not
                     // satisfied by a later unsolicited Type3 publication.
-                    sendHostCapabilities(reply = true, capabilities = hostCapabilitySnapshot(), retriedUnsentReply = true)
-                } else finish(result.isSuccess, written ?: snapshot)
+                    sendHostCapabilities(reply = true, retriedUnsentReply = true)
+                } else finish(written)
             }
-        }.onFailure { finish(false) }
+        }.onFailure { finish(null) }
         notifyUI()
     }
     fun setHostVisible(visible: Boolean) {
