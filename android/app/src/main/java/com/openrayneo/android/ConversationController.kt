@@ -164,6 +164,12 @@ internal class ConversationController(private val context: Context, private val 
     private val asrWatchdog = object : Runnable {
         override fun run() {
             if (disposed) return
+            try { tick() } catch (e: Exception) {
+                android.util.Log.w("ConversationController", "ASR watchdog tick failed; will retry", e)
+            }
+            if (!disposed) worker.postDelayed(this, 2_000L)
+        }
+        private fun tick() {
             if (state.running && !closing && !captureIncomplete && state.mode != ConversationMode.ENROLL) {
                 val now = android.os.SystemClock.elapsedRealtime()
                 // A finishing round is no longer an audio input owner, but
@@ -183,7 +189,6 @@ internal class ConversationController(private val context: Context, private val 
                     if (!retireOldNativeAsr(round, info)) localAsrFault(reason)
                 }
             }
-            if (!disposed) worker.postDelayed(this, 2_000L)
         }
     }
     private val rounds = linkedMapOf<SpeechRound, Round>()
@@ -276,6 +281,14 @@ internal class ConversationController(private val context: Context, private val 
     private val maintenance = object : Runnable {
         override fun run() {
             if (disposed) return
+            // One failing tick must not take the process down or end the loop: the tick is the only
+            // thing that resumes paused backfill, retries summaries and drains the agent queue.
+            try { tick() } catch (e: Exception) {
+                android.util.Log.w("ConversationController", "maintenance tick failed; will retry", e)
+            }
+            if (!disposed) worker.postDelayed(this, 15_000)
+        }
+        private fun tick() {
             if (state.running && !closing) {
                 val constraint = if (savingAudio || replaying || transcriptOnly)
                     resourceConstraint(liveTranscriptOnly = transcriptOnly && !replaying) else null
@@ -295,7 +308,7 @@ internal class ConversationController(private val context: Context, private val 
                 drainAgent()
             } else if (!closing && state.modelReady) resumePending()
             scheduleRecordSummaries()
-            if (!disposed) { scheduleDaySummaries(false); worker.postDelayed(this, 15_000) }
+            if (!disposed) scheduleDaySummaries(false)
         }
     }
     init { ownership.whenReady { worker.post {
