@@ -77,6 +77,29 @@ internal class TeleprompterSpeechMatcher(text: String) {
     companion object {
         private fun normalize(s: String): IntArray = Normalizer.normalize(s, Normalizer.Form.NFKD)
             .lowercase(Locale.ROOT).codePoints().filter { Character.isLetterOrDigit(it) }.toArray()
+        /** Android layout reports logical UTF-16 starts, including RTL paragraphs.
+         * Keep wire positions in the original UTF-8 text and snap any wrap inside
+         * a character cluster backwards to the same boundary used by resume.
+         * Duplicate snapped starts are one page anchor, not extra empty lines. */
+        fun logicalLineOffsets(text: String, starts: IntArray): IntArray {
+            val clusters = BreakIterator.getCharacterInstance(Locale.KOREAN).apply { setText(text) }
+            var previous = clusters.first()
+            var next = clusters.next()
+            var bytes = 0
+            val offsets = ArrayList<Int>()
+            var lastStart = -1
+            for (start in starts) {
+                require(start in 0..text.length && start >= lastStart)
+                lastStart = start
+                while (next != BreakIterator.DONE && next <= start) {
+                    bytes += text.substring(previous, next).toByteArray(Charsets.UTF_8).size
+                    previous = next
+                    next = clusters.next()
+                }
+                if (offsets.lastOrNull() != bytes) offsets.add(bytes)
+            }
+            return if (offsets.isEmpty()) intArrayOf(0) else offsets.toIntArray()
+        }
         fun pageStart(lineStarts: IntArray, offset: Int): Int {
             val index = lineStarts.indexOfLast { it <= offset }.coerceAtLeast(0)
             return lineStarts[(index - 1).coerceAtLeast(0)]

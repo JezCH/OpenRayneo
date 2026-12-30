@@ -29,5 +29,18 @@ fun main() {
     val lines=intArrayOf(0,12,24,48)
     for ((offset,page) in listOf(0 to 0, 11 to 0,12 to 0,24 to 12,47 to 12,48 to 24,100 to 24)) verify(TeleprompterSpeechMatcher.pageStart(lines,offset)==page)
     verify(TeleprompterSpeechMatcher("").match("안녕하세요")==null)
+    // RTL scripts remain in logical source order, not visual glyph order.
+    val arabic = "س\u064Eلام ABC"
+    val arabicLines = TeleprompterSpeechMatcher.logicalLineOffsets(arabic, intArrayOf(0,1,2,5,6))
+    verify(arabicLines.contentEquals(intArrayOf(0,bytes("سَ"),bytes("سَلام"),bytes("سَلام "))))
+    val hebrew = "ש\u05B8לום XYZ"
+    verify(TeleprompterSpeechMatcher.logicalLineOffsets(hebrew,intArrayOf(0,1,2,5,6))
+        .contentEquals(intArrayOf(0,bytes("שָ"),bytes("שָלום"),bytes("שָלום "))))
+    val mixed = "😀한글"
+    verify(TeleprompterSpeechMatcher.logicalLineOffsets(mixed,intArrayOf(0,1,2,3,4,5,6))
+        .contentEquals(intArrayOf(0,bytes("😀"),bytes("😀한"),bytes(mixed))))
+    verify(TeleprompterSpeechMatcher.logicalLineOffsets("",intArrayOf()).contentEquals(intArrayOf(0)))
+    verify(runCatching { TeleprompterSpeechMatcher.logicalLineOffsets("abc",intArrayOf(0,2,1)) }.isFailure)
+    verify(runCatching { TeleprompterSpeechMatcher.logicalLineOffsets("abc",intArrayOf(0,4)) }.isFailure)
     println("$n assertions passed")
 }
