@@ -273,7 +273,11 @@ def fixture_memory_field(cap, root, size, expected, focused=False):
     if focused:
         # Once focused, the IME may resize/clip the editor. Verify actual focus
         # and exact draft text, not the pre-IME geometry.
-        return ("ready" if node.get("focused") == "true" else "unfocused"), node
+        if node.get("focused") != "true":
+            return "unfocused", node
+        focused_fields = [n for n in root.iter("node") if n.get("package") == cap.PACKAGE
+                          and n.get("class", "").endswith("EditText") and n.get("focused") == "true"]
+        return ("ready" if focused_fields == [node] else "invalid"), node
     parents = {child: parent for parent in root.iter() for child in parent}
     scroll = parents.get(node)
     while scroll is not None and scroll.get("scrollable") != "true":
@@ -285,6 +289,40 @@ def fixture_memory_field(cap, root, size, expected, focused=False):
             x2-x1 >= width*.25 and y2-y1 >= width*.09):
         return "clipped", node
     return "ready", node
+
+
+def replace_fixture_memory_draft(cap, size, out, name, original, suffix):
+    # Only the synthetic debug fixture is editable here. Never infer a caret
+    # offset from DPAD_RIGHT/MOVE_END in a visually wrapped Compose field.
+    assert original == "DASH_MEM_ORIGINAL" and suffix in ("_CANCEL", "_CORRECTED")
+    raw, root = cap.tree()
+    state, _ = fixture_memory_field(cap, root, size, original, focused=True)
+    if state != "ready":
+        cap.save_check(out, name + "-replace-focus-failure", raw)
+        raise AssertionError("original focused memory draft not observed: " + state)
+    try:
+        cap.adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
+        cap.adb("shell", "input", "keyevent", "KEYCODE_DEL")
+    except Exception:
+        cap.save_check(out, name + "-clear-command-failure", cap.tree()[0])
+        raise
+    raw, root = cap.tree()
+    state, _ = fixture_memory_field(cap, root, size, "", focused=True)
+    if state != "ready":
+        cap.save_check(out, name + "-clear-failure", raw)
+        raise AssertionError("empty focused memory draft not observed: " + state)
+    cap.save_check(out, name + "-clear-observed", raw)
+    try:
+        cap.adb("shell", "input", "text", original + suffix)
+    except Exception:
+        cap.save_check(out, name + "-input-command-failure", cap.tree()[0])
+        raise
+    raw, root = cap.tree()
+    state, _ = fixture_memory_field(cap, root, size, original + suffix, focused=True)
+    if state != "ready":
+        cap.save_check(out, name + "-draft-failure", raw)
+        raise AssertionError("exact focused memory draft not observed: " + state)
+    return raw, root
 
 
 def test_fixture_memory_field(cap):
@@ -318,6 +356,19 @@ def test_fixture_memory_field(cap):
     scroll.append(duplicate)
     assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "invalid"
     scroll.remove(duplicate)
+    field.set("text","")
+    assert state("", True) == "ready"
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "missing"
+    field.set("focused","false")
+    assert state("", True) == "unfocused"
+    field.set("focused","true")
+    other = ET.SubElement(scroll, "node", {"package":cap.PACKAGE,"class":"android.widget.EditText",
+        "text":"DASH_OWNER_A","enabled":"true","clickable":"true","focused":"true"})
+    assert state("", True) == "invalid"
+    scroll.remove(other)
+    field.set("text","DASH_MEM_ORIGINA_CANCELL")
+    assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "missing"
+    field.set("text","DASH_MEM_ORIGINAL_CANCEL")
     title.set("text","다른 화면")
     assert state("DASH_MEM_ORIGINAL_CANCEL", True) == "wrong-dialog"
     print("PASS: memory editor exact field, visibility and focus contract")
@@ -544,23 +595,7 @@ def android_ui(case, out):
         if state != "ready":
             cap.save_check(out, name + "-focus-failure", raw)
             raise AssertionError("memory edit field focus not observed: " + state)
-        # MOVE_END stops at the visual line end in a wrapped Compose field.
-        # This is a fixed ASCII/LTR fixture, not user text: advance by at most
-        # the original length plus one (also collapses any selection).
-        assert original == "DASH_MEM_ORIGINAL"
-        cap.adb("shell", "input", "keyevent", *(["22"] * (len(original) + 1)))
-        raw, root = cap.tree()
-        state, _ = fixture_memory_field(cap, root, size, original, focused=True)
-        if state != "ready":
-            cap.save_check(out, name + "-caret-failure", raw)
-            raise AssertionError("memory editor no longer focused on original draft: " + state)
-        cap.adb("shell", "input", "text", suffix)
-        time.sleep(.7)
-        raw, root = cap.tree()
-        state, _ = fixture_memory_field(cap, root, size, original + suffix, focused=True)
-        if state != "ready":
-            cap.save_check(out, name + "-draft-failure", raw)
-            raise AssertionError("exact focused memory draft not observed: " + state)
+        raw, root = replace_fixture_memory_draft(cap, size, out, name, original, suffix)
         cap.save_check(out, name + "-draft-observed", raw)
         cap.adb("shell", "input", "keyevent", "4")
         try:
