@@ -69,10 +69,8 @@ internal object KakaoWalkingRoute {
         // is_end only marks the last page, not completeness of the search result.
         // A truncated, capped or malformed result must not auto-select or trigger
         // a second lookup as though the first returned a verified empty result.
-        val complete = meta.opt("is_end") == true &&
-            (meta.opt("total_count") as? Number)?.toDouble() == docs.length().toDouble() &&
-            (meta.opt("pageable_count") as? Number)?.toDouble() == docs.length().toDouble() &&
-            places.size == docs.length()
+        val complete = KakaoSearchCompleteness.complete(meta.opt("is_end"),
+            meta.opt("total_count"), meta.opt("pageable_count"), docs.length(), places.size)
         // A sole fuzzy search hit is not proof of the spoken destination. Normalize only
         // whitespace and canonical Unicode (not syllables, punctuation or branch names).
         fun canonical(value: String) = java.text.Normalizer.normalize(value, java.text.Normalizer.Form.NFC)
@@ -170,13 +168,6 @@ internal object KakaoWalkingRoute {
         val docs = root.getJSONArray("documents")
         if (docs.length() > 10) fail("주소 검색 응답 범위 오류")
         val meta = root.getJSONObject("meta")
-        val complete = meta.opt("is_end") == true &&
-            meta.optInt("total_count", -1) == docs.length() &&
-            meta.optInt("pageable_count", -1) == docs.length()
-        if (docs.length() == 0) {
-            if (complete) return null
-            fail("주소 검색 응답을 확인할 수 없습니다.")
-        }
         fun safe(value: String) = value.filterNot(Char::isISOControl).trim().take(160)
         val places = (0 until docs.length()).mapNotNull { i ->
             runCatching {
@@ -190,6 +181,12 @@ internal object KakaoWalkingRoute {
                 Candidate("address-$i", address, road.ifBlank { address }, target,
                     distance(start, target).roundToInt())
             }.getOrNull()
+        }
+        val complete = KakaoSearchCompleteness.complete(meta.opt("is_end"),
+            meta.opt("total_count"), meta.opt("pageable_count"), docs.length(), places.size)
+        if (docs.length() == 0) {
+            if (complete) return null
+            fail("주소 검색 응답을 확인할 수 없습니다.")
         }
         if (!requireChoice && complete && docs.length() == 1 && places.size == 1) {
             val only = places.single()
@@ -381,7 +378,8 @@ internal object KakaoCandidateVoicePolicy {
     fun parse(raw: String): Int? {
         val text = java.text.Normalizer.normalize(raw, java.text.Normalizer.Form.NFKC)
             .filterNot(Char::isWhitespace).trimEnd('.', '!', '?', '。', '！', '？')
-        if (text in setOf("목적지후보알려줘", "목적지후보보여줘", "목적지후보목록")) return 0
+        if (text in setOf("목적지후보알려줘", "목적지후보알려주세요",
+                "목적지후보보여줘", "목적지후보보여주세요", "목적지후보목록")) return 0
         // Reserve the whole explicit index grammar, including invalid indices.
         // An invalid index must not fall through to the general place parser.
         Regex("^([0-9]{1,2})번목적지(?:를)?선택(?:해줘|해주세요)?$").matchEntire(text)
