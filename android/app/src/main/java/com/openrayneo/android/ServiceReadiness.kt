@@ -135,8 +135,21 @@ internal data class LinkCapabilityEvidence(
     val firstPreFullReply: PeerCapabilityObservation? = null,
     val firstPreFullChange: PeerCapabilityObservation? = null,
 ) {
+    /** Different transports have no proved shared delivery order. A conflicting
+     * successful reply and change are evidence of two observations, not proof
+     * that either registry is currently authoritative. Never prefer a type
+     * unconditionally; retain both raw observations and permit convergence. */
+    val peerOrderingAmbiguous: Boolean
+        get() {
+            val reply = peerReply ?: return false
+            val change = peerChange ?: return false
+            return reply.result == "OK" && change.result == null &&
+                reply.source != change.source && reply.capabilities != change.capabilities
+        }
+
     val peerCapabilities: Map<String, String>?
-        get() = latestPeer?.takeIf { it.result == null || it.result == "OK" }?.capabilities
+        get() = if (peerOrderingAmbiguous) null
+            else latestPeer?.takeIf { it.result == null || it.result == "OK" }?.capabilities
 
     fun summary(): String {
         fun support(value: Map<String, String>?) = when {
@@ -148,7 +161,7 @@ internal data class LinkCapabilityEvidence(
             value?.let { "${it.source} ${it.result ?: "UPDATE"} ${it.capabilities.size}개" } ?: "미수신"
         return "세대=${generation ?: "-"} · BLE=${support(bleHostCapabilities)} · SPP=${support(sppHostCapabilities)}" +
             " · FULL 전 첫 회신=${peer(firstPreFullReply)} · FULL 전 첫 통지=${peer(firstPreFullChange)}" +
-            " · 기기 최신 회신=${peer(peerReply)} · 최신 변경 통지=${peer(peerChange)} · 안경 등록 적용 미확인"
+            " · 기기 최신 회신=${peer(peerReply)} · 최신 변경 통지=${peer(peerChange)} · 순서=${if (peerOrderingAmbiguous) "미확인" else "수신순"} · 안경 등록 적용 미확인"
     }
 }
 

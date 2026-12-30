@@ -2658,6 +2658,7 @@ internal class BridgeService : Service() {
     private var hostCapabilityRetryAt = 0L
     @Volatile private var peerCapabilityRevision = 0L
     @Volatile private var peerCapabilityAwaiting = false
+    @Volatile private var peerCapabilityListObserved = false
     private var peerCapabilityQueryGeneration: Int? = null
     var peerCapabilityStatus = "현재 연결의 기능 조회 대기"; private set
     /** The socket can remain open during graceful close. Recheck at actual dispatch,
@@ -2673,6 +2674,7 @@ internal class BridgeService : Service() {
         val revision = ++peerCapabilityRevision
         peerCapabilityQueryGeneration = generation
         peerCapabilityAwaiting = true
+        if (!retry) peerCapabilityListObserved = false
         peerCapabilityStatus = if (retry) "기기 지원 기능 재조회 중 · 이전 $peerCapabilityStatus"
             else "기기 지원 기능 조회 중"
         fun current() = capabilityWriteAllowed() && generation == connection.connectionGeneration &&
@@ -2685,8 +2687,9 @@ internal class BridgeService : Service() {
             notifyUI()
         }
         runCatching {
-            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535), ::current) { result ->
-                if (result.isFailure) failed()
+            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535),
+                { current() && (!retry || !peerCapabilityListObserved || currentCapabilityEvidence().peerOrderingAmbiguous) }) { result ->
+                if (result.isFailure && !(retry && peerCapabilityListObserved)) failed()
             }
         }.onFailure { failed() }
         // One bounded read-only re-query, using the existing five-second interval.
@@ -2694,6 +2697,12 @@ internal class BridgeService : Service() {
         // notification cancels retries; neither establishes request correlation.
         main.postDelayed({
             if (current()) {
+                if (peerCapabilityListObserved && !currentCapabilityEvidence().peerOrderingAmbiguous) {
+                    peerCapabilityAwaiting = false
+                    peerCapabilityStatus = "기기 기능 변경 통지 관측 · Type2 회신 미확인 · 재조회 불필요"
+                    notifyUI()
+                    return@postDelayed
+                }
                 if (!sendFailed) peerCapabilityStatus = "5초 내 기기 기능 회신 미확인"
                 if (!retry) queryPeerCapabilities(retry = true)
                 else {
@@ -2724,8 +2733,10 @@ internal class BridgeService : Service() {
                     peerCapabilityAwaiting = false
                     peerCapabilityStatus = "기기 기능 회신 관측 · ${message.result} · ${message.capabilities.size}개 · 상관/적용 미확인"
                 } else if (peerCapabilityAwaiting) {
-                    peerCapabilityAwaiting = false
-                    peerCapabilityStatus = "기기 기능 변경 통지 관측 · ${message.capabilities.size}개 · 조회 응답/적용 미확인"
+                    // A notification can satisfy registry availability but cannot
+                    // cancel the initial query or masquerade as a Type2 receipt.
+                    peerCapabilityListObserved = true
+                    peerCapabilityStatus = "기기 기능 변경 통지 관측 · ${message.capabilities.size}개 · 조회 회신 대기"
                 }
             }
             notifyUI()
@@ -2742,6 +2753,7 @@ internal class BridgeService : Service() {
         hostCapabilityRetryAt = 0L
         peerCapabilityRevision++
         peerCapabilityAwaiting = false
+        peerCapabilityListObserved = false
         peerCapabilityQueryGeneration = null
         capabilityStatus = "현재 연결의 협상 요청 미수신"
         peerCapabilityStatus = "현재 연결의 기능 조회 대기"
@@ -2788,7 +2800,7 @@ internal class BridgeService : Service() {
             sendHostCapabilities(reply = false, capabilities = capabilities)
         }
     }
-    private fun sendHostCapabilities(reply: Boolean, capabilities: Map<String, String>) {
+    private fun sendHostCapabilities(reply: Boolean, capabilities: Map<String, String>, retriedUnsentReply: Boolean = false) {
         val generation = connection.connectionGeneration
         if (!initialization.beginCapabilityGeneration(generation)) return
         val snapshot = capabilities.toMap()
@@ -2796,18 +2808,18 @@ internal class BridgeService : Service() {
         hostCapabilityPending = true
         capabilityStatus = if (snapshot.isNotEmpty()) "휴대폰 지원 목록 ${snapshot.size}개 전송 중"
             else "빈 지원 목록 전송 중"
-        fun finish(success: Boolean) {
+        fun finish(success: Boolean, written: Map<String, String> = snapshot) {
             if (!capabilityWriteAllowed() || generation != connection.connectionGeneration) return
             // Record each actual successful write, even if another type-1
             // response was queued before its callback. The latest revision
             // alone controls pending and retry state.
-            if (success) initialization.hostCapabilityWritten(generation, ble = false, capabilities = snapshot)
+            if (success) initialization.hostCapabilityWritten(generation, ble = false, capabilities = written)
             if (revision != capabilityRevision) return
             hostCapabilityPending = false
             if (success) {
                 hostCapabilityRetryAt = 0L
-                if (hostCapabilitySnapshot() != snapshot) hostCapabilityDirty = true
-                capabilityStatus = if (snapshot.isNotEmpty()) "휴대폰 지원 목록 ${snapshot.size}개 전송 · 안경 적용 미확인"
+                if (hostCapabilitySnapshot() != written) hostCapabilityDirty = true
+                capabilityStatus = if (written.isNotEmpty()) "휴대폰 지원 목록 ${written.size}개 전송 · 안경 적용 미확인"
                     else "빈 지원 목록 전송 · 안경 적용 미확인"
             } else {
                 hostCapabilityDirty = true
@@ -2818,15 +2830,23 @@ internal class BridgeService : Service() {
             notifyUI()
         }
         runCatching {
-            val frame = ProtocolCodec.hostCapabilities(capabilitySequence++ and 65535, reply, snapshot)
-            runCatching {
-                val decoded = ProtocolCodec.StreamDecoder().append(frame).single()
-                diagnosticEvent("wire-capability-tx", "SPP " + DiagnosticCapabilityShape.describe(decoded.payload))
-            }
-            connection.sendFrame(frame, ::capabilityWriteAllowed) { result ->
+            connection.sendCapabilityFrame(capabilitySequence++ and 65535, reply,
+                { capabilityWriteAllowed() && generation == connection.connectionGeneration },
+                onPrepared = { frame ->
+                    runCatching {
+                        val decoded = ProtocolCodec.StreamDecoder().append(frame).single()
+                        diagnosticEvent("wire-capability-tx", "SPP " + DiagnosticCapabilityShape.describe(decoded.payload))
+                    }
+                }) { result ->
                 val notSubmitted = result.exceptionOrNull() is RayneoConnection.WriteNotSubmitted
-                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply count=${snapshot.size} success=${result.isSuccess} notSubmitted=$notSubmitted")
-                finish(result.isSuccess)
+                val written = result.getOrNull()
+                diagnosticEvent("wire-capability-tx-result", "SPP reply=$reply count=${written?.size ?: "미확인"} success=${result.isSuccess} notSubmitted=$notSubmitted")
+                if (reply && notSubmitted && !retriedUnsentReply && capabilityWriteAllowed() &&
+                    generation == connection.connectionGeneration) {
+                    // A required response rejected before submission is not
+                    // satisfied by a later unsolicited Type3 publication.
+                    sendHostCapabilities(reply = true, capabilities = hostCapabilitySnapshot(), retriedUnsentReply = true)
+                } else finish(result.isSuccess, written ?: snapshot)
             }
         }.onFailure { finish(false) }
         notifyUI()
@@ -7109,7 +7129,7 @@ internal class BridgeService : Service() {
             val peer = currentCapabilityEvidence()
             val segmented = config.optBoolean("nativeSeparateChannels", false) &&
                 NativeCaptionLayout.supportsVerifiedSegments(deviceSettings.state.initialization.firmwareVersion,
-                    peer.peerCapabilities, peer.latestPeer?.result?.let { it != "OK" } == true) &&
+                    peer.peerCapabilities, peer.peerOrderingAmbiguous || peer.latestPeer?.result?.let { it != "OK" } == true) &&
                 (baseRequest.captions || translator.canUseNativeSegmentedTranslation(config, baseRequest))
             val negotiated = baseRequest.copy(segmentedPresentation = segmented,
                 segmentedClassicTranslation = segmented && !baseRequest.captions &&

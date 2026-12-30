@@ -43,12 +43,41 @@ class ServiceReadinessTest {
         assertTrue(ledger.observePeerCapability(7, 2, reply))
         assertEquals(reply, ledger.capabilityEvidence().peerReply)
         assertEquals(change, ledger.capabilityEvidence().peerChange)
-        assertEquals(reply.capabilities, ledger.capabilityEvidence().peerCapabilities)
+        assertTrue(ledger.capabilityEvidence().peerOrderingAmbiguous)
+        assertNull(ledger.capabilityEvidence().peerCapabilities)
+        assertEquals(reply, ledger.capabilityEvidence().latestPeer)
         val error = PeerCapabilityObservation("TEMP_UNAVAILABLE", emptyMap(), "SPP")
         assertTrue(ledger.observePeerCapability(7, 2, error))
         assertNull(ledger.capabilityEvidence().peerCapabilities)
         assertFalse(ledger.observePeerCapability(7, 3, PeerCapabilityObservation(null, emptyMap(), "BLE")))
         assertEquals(emptyMap<String, String>(), ledger.capabilityEvidence().peerCapabilities)
+    }
+
+    @Test fun crossTransportConflictIsUncertainInEitherArrivalOrderAndCanConverge() {
+        val old = mapOf("small.aisubtitle.segment" to "1.0.0.0")
+        val current = emptyMap<String, String>()
+        val reply = PeerCapabilityObservation("OK", old, "SPP")
+        val change = PeerCapabilityObservation(null, current, "BLE")
+        for (replyFirst in listOf(true, false)) {
+            val ledger = InitializationLedger()
+            ledger.beginCapabilityGeneration(7)
+            if (replyFirst) {
+                ledger.observePeerCapability(7, 2, reply)
+                ledger.observePeerCapability(7, 3, change)
+            } else {
+                ledger.observePeerCapability(7, 3, change)
+                ledger.observePeerCapability(7, 2, reply)
+            }
+            assertTrue(ledger.capabilityEvidence().peerOrderingAmbiguous)
+            assertNull(ledger.capabilityEvidence().peerCapabilities)
+            assertEquals(reply, ledger.capabilityEvidence().peerReply)
+            assertEquals(change, ledger.capabilityEvidence().peerChange)
+            ledger.observePeerCapability(7, 2, PeerCapabilityObservation("OK", current, "SPP"))
+            assertFalse(ledger.capabilityEvidence().peerOrderingAmbiguous)
+            assertEquals(current, ledger.capabilityEvidence().peerCapabilities)
+            ledger.beginCapabilityGeneration(8)
+            assertFalse(ledger.capabilityEvidence().peerOrderingAmbiguous)
+        }
     }
 
     @Test fun capabilityEvidenceCannotCarryIntoNewLink() {
