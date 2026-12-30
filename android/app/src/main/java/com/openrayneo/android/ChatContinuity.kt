@@ -188,11 +188,23 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         }
         val recent = turns.takeLast(CONTEXT_TURNS - 1)
         val older = turns.dropLast(recent.size)
-        // At most one older lexical match replaces the oldest of the four recent turns.
-        val relevant = older.asReversed().map { item ->
-            item to AutomaticMemoryPolicy.continuityScore(question, item.question, item.answer)
-        }.filter { it.second > 0 }.maxByOrNull { it.second }?.first ?: older.lastOrNull()
-        return Ticket(owner, issuedEpoch, question, listOfNotNull(relevant) + recent, includeMemory, wearable) {
+        // Preserve contiguous recent context for generic continuations. For a
+        // named topic absent from the recent window, retain both the strongest
+        // older evidence and the newest other matching turn (possible correction).
+        // Never expand the four-turn budget or the consent-filtered input.
+        fun score(item: Turn) = AutomaticMemoryPolicy.continuityScore(question, item.question, item.answer)
+        val matches = older.indices.reversed().map { index -> index to score(older[index]) }
+            .filter { it.second > 0 }
+        val strongest = matches.maxByOrNull { it.second }
+        val correction = if (strongest != null && strongest.second >= 2 &&
+            recent.size == CONTEXT_TURNS - 1 && recent.none { score(it) > 0 })
+            matches.firstOrNull { it.first > strongest.first } else null
+        val selected = if (correction != null && strongest != null) {
+            listOf(older[strongest.first], older[correction.first]) + recent.takeLast(CONTEXT_TURNS - 2)
+        } else {
+            listOfNotNull(strongest?.let { older[it.first] } ?: older.lastOrNull()) + recent
+        }
+        return Ticket(owner, issuedEpoch, question, selected, includeMemory, wearable) {
             epoch == issuedEpoch && error.isEmpty()
         }
     }
