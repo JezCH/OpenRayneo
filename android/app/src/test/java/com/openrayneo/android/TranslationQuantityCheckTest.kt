@@ -119,6 +119,17 @@ class TranslationQuantityCheckTest {
         assertTrue(TranslationQuantityCheck.contradicts("5그램을", "6g"))
     }
 
+    @Test fun colloquialKiroWordUnitsCompare() {
+        assertTrue(TranslationQuantityCheck.contradicts("5 kilometres", "6 키로미터"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 kilometres", "5 킬로미터"))
+        assertTrue(TranslationQuantityCheck.contradicts("5키로미터", "6km"))
+        assertTrue(TranslationQuantityCheck.contradicts("5 kilograms", "6 키로그램"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 킬로그램", "5kg"))
+        assertTrue(TranslationQuantityCheck.contradicts("5키로그램을", "6kg"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 킬로미터 매 시간", "6km"))
+        assertFalse(TranslationQuantityCheck.contradicts("5 킬로그램", "6그램"))
+    }
+
     @Test fun wordUnitCaseVariantsAndBoundariesStayConservative() {
         assertTrue(TranslationQuantityCheck.contradicts("5 Kilometres", "6 kilometres"))
         assertTrue(TranslationQuantityCheck.contradicts("5 METRES", "6 metres"))
