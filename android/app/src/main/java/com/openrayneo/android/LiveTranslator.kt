@@ -354,6 +354,10 @@ internal class LiveTranslator(
 
     /** On-glasses captions use installed ASR. Translation uses the selected model. */
     fun startNativeSubtitle(settings: JSONObject, request: NativeSubtitleStart) {
+        if (request.automaticKorean) {
+            startAmbientKorean(settings, prepareBundled = true)
+            return
+        }
         val separateChannels = settings.optBoolean("nativeSeparateChannels", false)
         request.localDualEngine?.let { engine ->
             val koreanStream = SpeechEnginePolicy.koreanOnly(engine)
@@ -470,18 +474,19 @@ internal class LiveTranslator(
         MediaTranslationRoute.required(options.language, options.translateToKorean), options.language,
         autoKorean = options.language == MediaTranslationRoute.AUTO && options.translateToKorean)
 
-    fun startAmbientKorean(credentials: JSONObject = JSONObject()) =
+    fun startAmbientKorean(credentials: JSONObject = JSONObject(), prepareBundled: Boolean = false) =
         startSpeech(mediaCaptionConfig(MediaTranslationRoute.AUTO, credentials = credentials, translateToKorean = true)
             .put("ambientKoreanPreview", true)
             .put("mediaAdaptiveInterim", true)
-            .put("mediaTranslationDrafts", true), true, false, autoKorean = true)
+            .put("mediaTranslationDrafts", true), true, false, autoKorean = true,
+            prepareAutoKorean = prepareBundled)
 
     private fun startSpeech(speech: JSONObject, captions: Boolean, local: Boolean, mediaId: String? = null,
                             translateMedia: Boolean = false, mediaSourceLanguage: String = "en",
                             wakeOptions: KoreanWakeOptions? = null, wakeCallback: ((String) -> Unit)? = null,
                             keywordWake: Boolean = false, bundledBilingual: Boolean = false, autoKorean: Boolean = false,
                             nativeDualMode: Boolean = false, nativeChannels: Boolean = false,
-                            nativeSegmented: Boolean = false) {
+                            nativeSegmented: Boolean = false, prepareAutoKorean: Boolean = false) {
         // Only LocalASR currently delivers authoritative detected-language callbacks.
         // Do not start an apparently active automatic translation that discards every
         // untagged interim and cannot route foreign-language finals.
@@ -526,11 +531,13 @@ internal class LiveTranslator(
             resampler = ConversationAudio()
         }
         history.clear(); latestFinal = 0; sourceLine = ""; targetLine = ""; sourceFinal = false; failures = 0
-        // Publish an active capture only after acquiring the required translation lease.
-        // begin() can reject an unprepared or occupied engine before ASR submission.
-        // Retire partial setup rather than leaving a phantom capture that blocks other features.
+        // The glasses START cannot wait for a cold bundled model load. Only its
+        // automatic Korean route may start tagged local ASR with an unleased MT
+        // engine; foreign finals use the existing original-text fallback until ready.
+        val coldAutoKorean = autoKorean && prepareAutoKorean &&
+            !mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)
         try {
-            autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
+            if (!coldAutoKorean) autoKoreanSession?.let { mediaTranslation.begin(it, MediaTranslationRoute.AUTO) }
             if (mediaTranslate) mediaTranslation.begin(checkNotNull(mediaId), mediaLanguage)
             conversationTranslationId?.let { mediaTranslation.begin(it, MediaTranslationRoute.BILINGUAL) }
         } catch (error: Exception) {
@@ -543,7 +550,7 @@ internal class LiveTranslator(
             wakeAction = wakeCallback
             keywordWakeOptions = wakeOptions.takeIf { keywordWake }
         }
-        status = listening()
+        status = if (coldAutoKorean) "내장 번역 준비 중 · 원문 우선" else listening()
         openASR()
         // A microphone subtitle/translation page must not open after a failed
         // initial ASR submission. active alone includes the recovery window.
@@ -555,7 +562,35 @@ internal class LiveTranslator(
             stop(reason)
             error(reason)
         }
+        if (coldAutoKorean) prepareNativeAutoKorean()
         changed()
+    }
+
+    /** Reuse the existing local model worker; never restart ASR, HUD or peer SID.
+     * Only the still-active initiating generation may acquire the eventual lease. */
+    private fun prepareNativeAutoKorean() {
+        val id = autoKoreanSession ?: return
+        val token = generation
+        nativePreparing = true
+        try {
+            mediaTranslation.prepare(MediaTranslationRoute.AUTO) {
+                if (!active || generation != token || autoKoreanSession != id) return@prepare
+                nativePreparing = false
+                if (mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO)) {
+                    try {
+                        mediaTranslation.begin(id, MediaTranslationRoute.AUTO)
+                    } catch (error: Exception) {
+                        stop(error.message ?: "자동 한국어 번역 시작 실패")
+                        gaveUp()
+                        return@prepare
+                    }
+                }
+                status = listening(); changed()
+            }
+        } catch (_: Exception) {
+            nativePreparing = false
+            status = listening(); changed()
+        }
     }
 
     fun startWake(settings: JSONObject, keyword: Boolean = false, action: (String) -> Unit) {
@@ -916,7 +951,11 @@ internal class LiveTranslator(
     private fun listening() = when {
         nativeAudioPaused -> "안경에서 일시정지 · 음성 인식 중지"
         wakeActive -> "한국어 호출 대기"
-        autoKoreanSession != null -> if (mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR) "내장 번역 오류 · 한국어 원문 인식 유지" else "언어 자동 감지 · 한국어 자막"
+        autoKoreanSession != null -> when {
+            nativePreparing -> "내장 번역 준비 중 · 원문 우선"
+            !mediaTranslation.state.readyFor(MediaTranslationRoute.AUTO) -> "내장 번역 미준비 · 원문 표시"
+            else -> "언어 자동 감지 · 한국어 자막"
+        }
         mediaTranslate && mediaTranslation.state.phase == LocalMediaTranslationPhase.ERROR -> "내장 번역 오류 · 원문 표시"
         mediaTranslate -> "휴대폰 재생음 · 내장 한국어 번역"
         mediaSessionId != null -> "휴대폰 재생음 · 로컬 원문 자막"
@@ -1083,8 +1122,8 @@ internal class LiveTranslator(
                 changed()
             }
             if (!accepted) {
-                status = "한국어 번역 준비 실패 · 내장 모델 확인"
-                showOriginalFallback("번역 대기 · 원문")
+                status = if (nativePreparing) "내장 번역 준비 중 · 원문 우선" else "한국어 번역 준비 실패 · 내장 모델 확인"
+                showOriginalFallback(if (nativePreparing) "번역 준비 중 · 원문" else "번역 대기 · 원문")
                 changed()
             }
             return

@@ -6,6 +6,42 @@ import org.junit.Assert.*
 import org.json.JSONObject
 
 class NativeDualCaptionPolicyTest {
+    @Test fun glassesTranscriptionReusesKoreanOutputWithoutChangingStartOrLayoutContract() {
+        val config = JSONObject()
+        for ((mode, replyMode) in listOf("classic" to "classic", "title" to "title", "multi_transcript" to "title")) {
+            val json = JSONObject().put("sid", "peer-sid").put("code", 1).put("settings",
+                JSONObject().put("mode", mode).put("source_language", "en-US").put("target_language", "")
+                    .put("direction", "ahead").put("save_audio", false))
+            val frame = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x13, 1, 1, json.toString())).single()
+            val request = checkNotNull(NativeSubtitleStart.parse(frame))
+            val negotiated = request.withUnifiedKoreanOutput(config, taggedInstalled = true)
+            assertTrue(negotiated.automaticKorean)
+            assertTrue(negotiated.captions)
+            assertFalse(negotiated.phoneOriginated)
+            assertFalse(negotiated.segmentedPresentation)
+            assertEquals(request.stockStartMode, negotiated.stockStartMode)
+            assertEquals("peer-sid", negotiated.sid)
+            val reply = negotiated.reply()
+            assertEquals("peer-sid", reply.getString("sid"))
+            assertEquals(1, reply.getInt("code"))
+            val settings = reply.getJSONObject("final_settings")
+            assertEquals(replyMode, settings.getString("mode"))
+            assertEquals("ko-KR", settings.getString("source_language"))
+            assertEquals("", settings.getString("target_language"))
+            assertFalse(settings.getBoolean("save_audio"))
+            assertFalse(settings.has("automaticKorean"))
+            val display = negotiated.displayResult("안녕하세요", null, true)
+            assertEquals(3, display.getInt("mode"))
+            assertEquals("안녕하세요", display.getJSONObject("content").getString("source_transcript"))
+            assertEquals(request, request.withUnifiedKoreanOutput(config, taggedInstalled = false))
+            assertEquals(request, request.withUnifiedKoreanOutput(JSONObject().put("nativeSeparateChannels", true), true))
+        }
+        val explicit = NativeSubtitleStart("peer-sid", "bilingual", "en-US", "ko-KR", "ahead")
+        assertEquals(explicit, explicit.withUnifiedKoreanOutput(config, true))
+        val phone = NativeSubtitleStart.phone("en-US")
+        assertEquals(phone, phone.withUnifiedKoreanOutput(config, true))
+    }
+
     @Test fun stockClassicMultispeakerTranslationIsSeparateFromBilingualAndTranscription() {
         val classic = NativeCaptionLayout.choose(captions = false, segmented = true, classicTranslation = true)
         assertEquals("multi_classic", classic.setting)
