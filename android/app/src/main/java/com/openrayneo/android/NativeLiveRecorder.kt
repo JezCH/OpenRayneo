@@ -80,6 +80,12 @@ internal class NativeLiveRecorder(
         val seconds = (body.opt("time") as? Number)?.toDouble()?.takeIf { it.isFinite() && it >= 0 }
         return Report(state, uuid, mode, seconds)
     }
+    init {
+        // An unattributed type5 snapshot is not a foreign UUID or a stop.
+        // Fence unsubmitted controls/markers, preserving accepted audio and
+        // the current durable session until a real report/control arrives.
+        requests.ambiguousRecorderControl = ::activityHint
+    }
     val busy get() = session != null || armed != null
     private fun publish(s: Session?, message: String) {
         if (closed) return

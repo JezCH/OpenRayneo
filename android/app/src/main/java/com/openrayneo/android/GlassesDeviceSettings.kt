@@ -158,8 +158,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             if (!closed && epoch == connectionEpoch) {
                 // The cached current-link value may have been invalidated after
                 // the worker obtained its reply, before this callback runs.
-                val current = if (fact == InitializationFact.MICROPHONE && outcome == FactOutcome.REPORTED &&
-                    state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == null)
+                val current = if (outcome == FactOutcome.REPORTED && (
+                    fact == InitializationFact.MICROPHONE &&
+                        state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == null ||
+                    fact == InitializationFact.RECORDER && !state.initialization.recorder.confirmed))
                     FactOutcome.ABSENT else outcome
                 factObserver(fact, current)
             }
@@ -167,6 +169,19 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
     init {
         requests.ambiguousSettings = ::invalidateAmbiguousMicrophone
+        requests.ambiguousRecorderState = ::invalidateAmbiguousRecorder
+    }
+
+    private fun invalidateAmbiguousRecorder() {
+        if (closed || !state.initialization.recorder.confirmed) return
+        // No unknown response may make the recorder available. A queued
+        // import/list/navigation must check a fresh observed IDLE instead.
+        state = state.copy(initialization = state.initialization.copy(recorder = NativeRecorderState.UNKNOWN))
+        invalidateOfflineInventory()
+        factObserver(InitializationFact.RECORDER, FactOutcome.INVALIDATED)
+        changed()
+        // Reuse the bounded existing read-only budget; never restart it here.
+        refreshRecorderIfUnconfirmed()
     }
 
     private fun invalidateAmbiguousMicrophone(body: JSONObject) {
