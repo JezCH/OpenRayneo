@@ -52,11 +52,33 @@ class LifeLogMetadataLossTest {
         val h=H(); h.start(); h.frame(163,"{\"taskId\":\"old\"}",ByteArray(7))
         assertTrue(h.losses.isEmpty()); assertTrue(h.audio.isEmpty())
     }
+    // libopus encoded 960 silent samples at 48 kHz (f8 ff fe),
+    // then opus_packet_pad to exactly 240 bytes. This is a 20 ms frame,
+    // unlike the original all-zero packet (10 ms).
+    private fun opus20ms() = ByteArray(240).apply {
+        this[0] = 0xfb.toByte(); this[1] = 0x41; this[2] = 0xeb.toByte()
+        this[3] = 0xff.toByte(); this[4] = 0xfe.toByte()
+    }
     @Test fun validLegacyAndBatchKeepAudioAndActivity() {
         val h=H(); h.start()
-        h.frame(163,"{}",ByteArray(240))
-        h.frame(163,JSONObject().put("taskId",h.task).put("frameCount",2).put("vpuMask",1).put("vadMask",2).toString(),ByteArray(480))
-        assertEquals(3,h.audio.size); assertEquals(listOf(null),h.activities[0]); assertEquals(listOf(true,true),h.activities[1]); assertTrue(h.losses.isEmpty())
+        val packet = opus20ms()
+        assertEquals(20_000L, opusPacketDurationUs(packet, 0, packet.size))
+        h.frame(163,"{}",packet)
+        h.frame(163,JSONObject().put("taskId",h.task).put("frameCount",2).put("vpuMask",1).put("vadMask",2).toString(),packet + packet)
+        assertEquals(3,h.audio.size)
+        assertEquals(listOf(listOf(null), listOf(true,true)), h.activities)
+        assertTrue(h.audio.all { it.contentEquals(packet) })
+        assertTrue(h.losses.isEmpty())
+    }
+    @Test fun non20msAudioStillReachesRecorderWithoutMisalignedFlags() {
+        val h=H(); h.start()
+        val packet = ByteArray(240)
+        assertEquals(10_000L, opusPacketDurationUs(packet, 0, packet.size))
+        h.frame(163,"{}",packet)
+        h.frame(163,JSONObject().put("taskId",h.task).put("frameCount",2).put("vpuMask",1).put("vadMask",2).toString(),opus20ms() + packet)
+        assertEquals(3,h.audio.size)
+        assertEquals(listOf(emptyList<Boolean?>(), emptyList<Boolean?>()), h.activities)
+        assertTrue(h.losses.isEmpty())
     }
     @Test fun malformedMetadataDoesNotInventControlOrExposePayload() {
         val h=H(); h.start()
