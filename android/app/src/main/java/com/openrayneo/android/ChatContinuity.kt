@@ -189,15 +189,17 @@ internal class ChatContinuity(private val load: () -> State, private val save: (
         val recent = turns.takeLast(CONTEXT_TURNS - 1)
         val older = turns.dropLast(recent.size)
         // Preserve contiguous recent context for generic continuations. For a
-        // named topic absent from the recent window, retain both the strongest
-        // older evidence and the newest other matching turn (possible correction).
+        // named topic without equally strong recent evidence, retain both the strongest
+        // older evidence and the newest other matching turn (possible correction),
+        // but only when the recent turn displaced by it has no topic match.
         // Never expand the four-turn budget or the consent-filtered input.
         fun score(item: Turn) = AutomaticMemoryPolicy.continuityScore(question, item.question, item.answer)
         val matches = older.indices.reversed().map { index -> index to score(older[index]) }
             .filter { it.second > 0 }
         val strongest = matches.maxByOrNull { it.second }
         val correction = if (strongest != null && strongest.second >= 2 &&
-            recent.size == CONTEXT_TURNS - 1 && recent.none { score(it) > 0 })
+            recent.size == CONTEXT_TURNS - 1 && score(recent.first()) == 0 &&
+            recent.none { score(it) >= strongest.second })
             matches.firstOrNull { it.first > strongest.first } else null
         val selected = if (correction != null && strongest != null) {
             listOf(older[strongest.first], older[correction.first]) + recent.takeLast(CONTEXT_TURNS - 2)
