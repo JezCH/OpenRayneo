@@ -596,8 +596,13 @@ internal class RayneoConnection(private val context: Context, private val listen
         val session = generation
         // A failed snapshot computation is not a successful empty reply.
         val capabilities = runCatching { listener.hostCapabilities(session).toMap() }.getOrElse {
-            earlyCapabilityStatus = "BLE 지원 목록 준비 실패 · 새 요청 대기"
-            pendingCapability = null
+            // The host can still be settling during authenticated pre-FULL
+            // initialization. Keep the actual peer query until the existing
+            // queue drain/FULL transition, with its original five-second age.
+            // Never send an empty list or retry a submitted write.
+            earlyCapabilityStatus = if (!ready) "BLE 지원 목록 준비 대기"
+                else "BLE 지원 목록 준비 실패 · 새 요청 대기"
+            if (ready) pendingCapability = null
             log("BLE 기능 협상: $earlyCapabilityStatus")
             return
         }
