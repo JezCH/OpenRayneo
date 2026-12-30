@@ -13,7 +13,7 @@ internal object LocalScheduleRead {
     data class PendingTodo(val title: String, val important: Boolean)
     private val endings = setOf("일정알려줘", "일정알려주세요", "일정보여줘", "일정보여주세요",
         "일정확인해줘", "일정확인해주세요", "일정뭐있어", "일정있어", "일정목록",
-        "일정목록알려줘", "일정목록보여줘")
+        "일정목록알려줘", "일정목록보여줘", "일정목록알려주세요", "일정목록보여주세요")
     /** An explicit, read-only request; never infer a briefing from a passive transcript. */
     fun briefing(text: String): Boolean {
         if (text.length > 120 || text.any { it.isISOControl() }) return false
