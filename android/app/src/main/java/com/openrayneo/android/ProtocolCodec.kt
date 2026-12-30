@@ -78,7 +78,13 @@ internal object ProtocolCodec {
     /** Only explicit launcher settings/readback and enabling commands, one ATT payload.
      * AIX IO/Turbo IO demonstrate BLE launcher traffic; no guessed capability or account writes. */
     fun isBleLauncherControl(bytes: ByteArray, maxPayload: Int): Boolean {
-        if (bytes.size !in 1..maxPayload) return false
+        if (bytes.size !in 10..maxPayload) return false
+        // A stream decoder may resynchronize past damaged or incomplete input.
+        // The BLE control allowlist covers exactly the bytes we submit, not
+        // merely one recoverable frame somewhere inside those bytes.
+        if (bytes[0] != 0xaa.toByte() || bytes[1] != 0x55.toByte() ||
+            u16(bytes, 2) != bytes.size - 6 ||
+            crcRange(bytes, 4, bytes.size - 2) != u16(bytes, bytes.size - 2)) return false
         return runCatching {
             val frame = StreamDecoder().append(bytes).single()
             if (frame.protocol != 15 || frame.acknowledgement) return@runCatching false
