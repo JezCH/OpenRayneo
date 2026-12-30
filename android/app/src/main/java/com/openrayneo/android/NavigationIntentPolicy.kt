@@ -200,10 +200,10 @@ internal object NavigationIntentPolicy {
         return Folded(builder.toString(), text, origin.toIntArray())
     }
 
-    private val FOLLOWUPS = setOf("그래안내해", "그래안내해줘", "그래길안내해", "그래길안내해줘",
-        "응안내해", "응안내해줘", "응길안내해", "응길안내해줘",
-        "그럼안내해", "그럼안내해줘", "그럼길안내해", "그럼길안내해줘",
-        "그러면안내해", "그러면안내해줘", "그러면길안내해", "그러면길안내해줘")
+    private val FOLLOWUPS = setOf("그래안내해", "그래안내해줘", "그래안내해주세요", "그래길안내해", "그래길안내해줘", "그래길안내해주세요",
+        "응안내해", "응안내해줘", "응안내해주세요", "응길안내해", "응길안내해줘", "응길안내해주세요",
+        "그럼안내해", "그럼안내해줘", "그럼안내해주세요", "그럼길안내해", "그럼길안내해줘", "그럼길안내해주세요",
+        "그러면안내해", "그러면안내해줘", "그러면안내해주세요", "그러면길안내해", "그러면길안내해줘", "그러면길안내해주세요")
     fun isFollowup(raw: String): Boolean = compact(normalize(raw)) in FOLLOWUPS
 
     /** Only the caller holding a current failed-search turn may use this short form.
@@ -360,8 +360,8 @@ internal object PhoneNavigationTurn {
                 compact in setOf("어그래", "그래", "응", "네", "예", "좋아", "맞아")))
             return Command.Confirm
         if (hasNavigationContext && question.none { it in "?？\"“”‘’" } &&
-            compact in setOf("다시길안내해줘", "다시길안내해", "다시해", "다시해줘",
-                "다시시도해", "다시시도해줘", "재시도해", "재시도해줘", "다시실행해", "다시실행해줘"))
+            compact in setOf("다시길안내해줘", "다시길안내해주세요", "다시길안내해", "다시해", "다시해줘", "다시해주세요",
+                "다시시도해", "다시시도해줘", "다시시도해주세요", "재시도해", "재시도해줘", "재시도해주세요", "다시실행해", "다시실행해줘", "다시실행해주세요"))
             return Command.Retry
         if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
         if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "어디부분에서중단된건지확인해봐",
