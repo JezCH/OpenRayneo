@@ -46,7 +46,7 @@ internal object PhoneNotificationForwarding {
     data class Preview(val title: String, val body: String, val sourceAppId: String, val sourcePostedAt: Long)
     var deliver: ((Preview) -> Boolean)? = null
     private val deliveryGate = NotificationDeliveryGate()
-    private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|승인번호|확인\\s?코드|핀\\s?번호|verification|passcode|password|one.time|\\botp\\b|\\bpin\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
+    private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|승인\\s*번호|확인\\s*코드|핀\\s*번호|verification|passcode|password|one.time|\\botp\\b|\\bpin\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
     fun reset(keepRecent: Boolean = false) = deliveryGate.reset(keepRecent)
     fun removed(key: String) = deliveryGate.removed(key)
