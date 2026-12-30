@@ -37,6 +37,7 @@ import java.util.Locale
 import java.time.LocalDate
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeParseException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -77,6 +78,7 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
     var dateText by rememberSaveable { mutableStateOf(LocalDate.now().toString()) }
     var monthly by rememberSaveable { mutableStateOf(false) }
     var monthDistributionExpanded by rememberSaveable { mutableStateOf(false) }
+    var undatedSummariesExpanded by rememberSaveable { mutableStateOf(false) }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val openAudio = state.records.any { it.audioPending && it.endedAt == null }
     LaunchedEffect(state.running, openAudio) {
@@ -443,11 +445,18 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
         val recordsByDay = records.flatMap { row -> calendarRecordDays(row, begin, end, now).map { it to row } }
             .groupBy({ it.first }, { it.second })
         // A day-end aggregate may span record modes. Never present it as a mode-specific summary.
-        val summariesByDay = (if (modeFilter == null) matchingRecords else emptyList()).flatMap { it.summaries }.filter { it.kind == "day_end" && it.day.isNotBlank() }
+        val dailySummaryRecords = if (modeFilter == null) matchingRecords else emptyList()
+        val summariesByDay = dailySummaryRecords.flatMap { it.summaries }.filter { it.kind == "day_end" }
             .sortedBy { it.stale }.distinctBy { it.day to it.text }
-            .map { LocalDate.parse(it.day) to it }
+            .mapNotNull { summary -> archiveSummaryDay(summary.day)?.let { it to summary } }
             .filter { (day, _) -> day >= localDate(begin) && day < localDate(end) }
             .groupBy({ it.first }, { it.second })
+        // Legacy/imported summaries may lack a valid date. Keep the source record
+        // reachable without assigning an invented day or counting it in the chart.
+        val undatedSummaryRecords = dailySummaryRecords.mapNotNull { row ->
+            val count = row.summaries.count { it.kind == "day_end" && archiveSummaryDay(it.day) == null }
+            if (count > 0) row to count else null
+        }
         val days = (recordsByDay.keys + summariesByDay.keys).sorted()
         val visibleRecordCount = archiveVisibleRecordCount(recordsByDay)
         item(key = "memory-period") {
@@ -523,19 +532,41 @@ internal fun ConversationScreen(model: AppModel, actions: UiActions, open: (Stri
                     }
                 }
             }
+            if (undatedSummaryRecords.isNotEmpty()) {
+                TextButton(onClick = { undatedSummariesExpanded = !undatedSummariesExpanded },
+                    modifier = Modifier.heightIn(min = 48.dp)) {
+                    Text("날짜 미확인 요약 · 원본 기록 ${undatedSummaryRecords.size}개")
+                    Icon(if (undatedSummariesExpanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore, null)
+                }
+            }
             if (days.isEmpty()) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     OpticalFrameGlyph(2, MaterialTheme.colorScheme.onSurfaceVariant, Modifier.size(24.dp))
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(if (!searchActive) "이 기간에 기록이 없습니다."
-                            else "일치하는 기록이 없습니다.", style = MaterialTheme.typography.titleSmall)
+                        Text(when {
+                            undatedSummaryRecords.isNotEmpty() -> "이 기간에 날짜가 확인된 기록이 없습니다."
+                            !searchActive -> "이 기간에 기록이 없습니다."
+                            else -> "일치하는 기록이 없습니다."
+                        }, style = MaterialTheme.typography.titleSmall)
                         if (searchActive) Note("검색어, 기록 유형, 인물 또는 기간을 바꿔 보세요.")
                     }
                 }
                 if (searchActive) TextButton(onClick = { query = ""; personFilterId = null; modeFilter = null }) { Text("검색 조건 해제") }
             }
           }
+        }
+        if (undatedSummariesExpanded && undatedSummaryRecords.isNotEmpty()) {
+            item(key = "undated-summary-label") { Note("요약 날짜가 없거나 올바르지 않아 선택 기간의 집계에서 제외했습니다. 원본 기록에서 확인할 수 있습니다.") }
+            items(undatedSummaryRecords, key = { "undated-summary:${it.first.id}" }) { (row, count) ->
+                OpticalArchiveEntry(onClick = { selected = row.id }) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(row.title, style = MaterialTheme.typography.titleMedium)
+                        Note("날짜 미확인 일일 요약 ${count}개 · 원본 기록 시작 ${localDate(row.createdAt)}")
+                    }
+                }
+            }
         }
         days.forEach { day ->
             val dayRecords = recordsByDay[day].orEmpty()
@@ -1039,6 +1070,12 @@ internal fun calendarRecordDays(record: ConversationRecord, begin: Long, end: Lo
     if (until <= start) return emptyList()
     val lastDay = localDate(until - 1)
     return generateSequence(localDate(start)) { day -> day.plusDays(1).takeIf { it <= lastDay } }.toList()
+}
+/** An untrusted/legacy summary day is not a reason to fail the whole archive. */
+internal fun archiveSummaryDay(day: String): LocalDate? = try {
+    LocalDate.parse(day)
+} catch (_: DateTimeParseException) {
+    null
 }
 /** Count only records that have a visible day row, once across the entire period. */
 internal fun archiveVisibleRecordCount(recordsByDay: Map<LocalDate, List<ConversationRecord>>): Int =
