@@ -11,6 +11,30 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
+internal fun a05LauncherCorrelationCommand(protocol: Int, type: Int, body: JSONObject?): String? =
+    if (protocol == 15)
+        (body?.opt("cmd") as? String)?.takeIf { cmd ->
+            cmd.isNotBlank() && (type == 18 || type == 5 && cmd in setOf(
+                "display_config", "auto_lock_time", "wakeup_config", "head_gestures",
+                "crown_config", "language_change", "privacy_config", "system_unints_config"))
+        } else null
+
+// JSON object key order is not business data. Keep full nested values,
+// array order, nulls and primitive types; only normalize object ordering.
+internal fun a05CanonicalReplyValue(value: Any?): String = when (value) {
+    null, JSONObject.NULL -> "null"
+    is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") {
+        JSONObject.quote(it) + ":" + a05CanonicalReplyValue(value.get(it))
+    }
+    is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") {
+        a05CanonicalReplyValue(value.get(it))
+    }
+    is String -> JSONObject.quote(value)
+    is Number -> JSONObject.numberToString(value)
+    is Boolean -> value.toString()
+    else -> error("지원하지 않는 JSON 응답 값")
+}
+
 /** One device-operation queue for both UI and Agent calls; wire callbacks remain on the main thread. */
 internal class GlassesRequests(private val main: Handler,
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
@@ -119,12 +143,7 @@ internal class GlassesRequests(private val main: Handler,
         // command's sole reply. Type 16 stays grouped: sync_ai_settings can
         // acknowledge different commands. Unknown commands stay grouped too.
         // Keep the weather-only binary encoding and diagnostic classification separate.
-        val launcherCommand = if (protocol == 15)
-            (body?.opt("cmd") as? String)?.takeIf { cmd ->
-                cmd.isNotBlank() && (type == 18 || type == 5 && cmd in setOf(
-                    "display_config", "auto_lock_time", "wakeup_config", "head_gestures",
-                    "crown_config", "language_change", "privacy_config", "system_unints_config"))
-            } else null
+        val launcherCommand = a05LauncherCorrelationCommand(protocol, type, body)
         val weatherCommand = launcherCommand?.takeIf {
             it in setOf("dashboard_config", "current_weather_update", "weather_update")
         }
@@ -250,7 +269,7 @@ internal class GlassesRequests(private val main: Handler,
             if (current.matches(message.type, body)) {
                 // The matcher alone cannot say which attempt a reply belongs to; the
                 // correlation decides whether this value can be attributed (A05).
-                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), canonicalReplyValue(body))) {
+                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), a05CanonicalReplyValue(body))) {
                     RequestCorrelation.Decision.CURRENT -> {
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
                         correlation.accepted(current.correlationKey)
@@ -275,21 +294,6 @@ internal class GlassesRequests(private val main: Handler,
                 }
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
-    }
-    // JSON object key order is not business data. Keep full nested values,
-    // array order, nulls and primitive types; only normalize object ordering.
-    private fun canonicalReplyValue(value: Any?): String = when (value) {
-        null, JSONObject.NULL -> "null"
-        is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") {
-            JSONObject.quote(it) + ":" + canonicalReplyValue(value.get(it))
-        }
-        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") {
-            canonicalReplyValue(value.get(it))
-        }
-        is String -> JSONObject.quote(value)
-        is Number -> JSONObject.numberToString(value)
-        is Boolean -> value.toString()
-        else -> error("지원하지 않는 JSON 응답 값")
     }
     /** The earlier BLE probe may answer after FULL over either route.
      * Called before the normal request worker is given this link's initial reads. */
