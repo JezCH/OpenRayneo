@@ -31,6 +31,7 @@ internal class NotificationRecovery(
     private val changed: (NotificationReadState) -> Unit,
     private val replace: (List<NavigationFeed.Entry>, NotificationReadState) -> Unit,
     private val log: (String) -> Unit,
+    private val nowMs: () -> Long = { android.os.SystemClock.elapsedRealtime() },
 ) {
     var state = NotificationReadState()
         private set
@@ -38,6 +39,7 @@ internal class NotificationRecovery(
     private var reader: NavigationNotificationReader? = null
     private var attempts = 0
     private var pending = false
+    private var exhaustedAt: Long? = null
     private val timeout = Runnable {
         pending = false
         retry()
@@ -59,7 +61,7 @@ internal class NotificationRecovery(
             clearTimers()
             val previous = reader
             reader = null
-            attempts = 0
+            attempts = 0; exhaustedAt = null
             publish(NotificationReadPhase.DISCONNECTED, "알림 리스너 재연결 중")
             runCatching { if (previous != null) previous.unbind() else resetBinding() }
                 .onFailure { log("알림 리스너 해제 실패: ${it.javaClass.simpleName}") }
@@ -69,7 +71,14 @@ internal class NotificationRecovery(
         } else if (reader != null) {
             synchronize()
         } else if (!pending) {
-            if (manual) attempts = 0
+            // The existing periodic refresh runs only for an active consumer.
+            // Do not leave an approved listener permanently dead after one
+            // exhausted burst. Reuse that refresh after a bounded cooldown;
+            // no new timer, permission change or replay of old notifications.
+            if (manual || exhaustedAt?.let { nowMs() - it >= 300_000L } == true) {
+                attempts = 0
+                exhaustedAt = null
+            }
             if (attempts < 3) requestBind()
         }
     }
@@ -95,7 +104,7 @@ internal class NotificationRecovery(
             val entries = active.snapshot()
             if (reader !== active || !checkPermission()) return
             clearTimers()
-            attempts = 0
+            attempts = 0; exhaustedAt = null
             // Publish the snapshot and readiness together, without briefly rendering stale
             // directions.
             state = NotificationReadState(NotificationReadPhase.CONNECTED, "알림 리스너 연결됨")
@@ -149,14 +158,15 @@ internal class NotificationRecovery(
 
     private fun failed() {
         clearTimers()
-        publish(NotificationReadPhase.FAILED, "알림 권한은 허용되었지만 리스너가 연결되지 않았습니다. '알림 읽기 복구'를 누르세요")
+        exhaustedAt = nowMs()
+        publish(NotificationReadPhase.FAILED, "알림 권한은 허용되었지만 리스너가 연결되지 않았습니다. 활성 기능은 5분 후 복구 재시도 · 즉시 복구 가능")
     }
 
     private fun checkPermission(): Boolean {
         if (authorized()) return true
         clearTimers()
         reader = null
-        attempts = 0
+        attempts = 0; exhaustedAt = null
         publish(NotificationReadPhase.NOT_GRANTED, "알림 접근 권한이 아직 꺼져 있음")
         return false
     }
