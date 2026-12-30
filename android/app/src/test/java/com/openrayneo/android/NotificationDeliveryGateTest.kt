@@ -9,6 +9,19 @@ class NotificationDeliveryGateTest {
                       posted: Long = 100, text: String = "새 알림", packageName: String? = null) =
         NotificationDeliveryGate.Event(key, uid, id, channel, posted, NotificationDeliveryGate.digest(text), packageName)
 
+    @Test fun idleAndCurrentPassiveCaptureAllowNotificationsButInteractiveOrStoppingDoesNot() {
+        for (running in listOf(false, true)) for (stopping in listOf(false, true))
+            for (passive in listOf(false, true)) {
+                val expected = when {
+                    stopping -> false
+                    !running -> true
+                    else -> passive
+                }
+                assertEquals("running=$running stopping=$stopping passive=$passive", expected,
+                    NotificationDeliveryGate.captureAllows(running, stopping, passive))
+            }
+    }
+
     @Test fun newPostWithSameTextIsNotAnOldCallback() {
         val gate = NotificationDeliveryGate()
         assertTrue(gate.deliverIfNew(event(), 0) { true })
