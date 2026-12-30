@@ -246,6 +246,10 @@ internal object ToolCatalogIndex {
         val query = normalize(text)
         if (query.isEmpty()) return emptyList()
         val hits = ArrayList<Hit>()
+        // A city is an argument, not an intent. Keep a standalone/ambiguous city available
+        // for follow-up weather questions, but do not attach weather schemas to an otherwise
+        // recognized non-weather request merely because it mentions a city.
+        var cityHit: Hit? = null
         for (entry in entries) {
             var best: Hit? = null
             for (alias in entry.aliases) {
@@ -254,7 +258,12 @@ internal object ToolCatalogIndex {
                     query.contains(alias) -> CONTAINED + minOf(alias.length, 20)
                     else -> continue
                 }
-                if (best == null || score > best.score) best = Hit(entry.name, alias, score)
+                val hit = Hit(entry.name, alias, score)
+                if (entry.name == "weather_search_cities" && alias in CITY_NAMES) {
+                    if (score > (cityHit?.score ?: -1)) cityHit = hit
+                    continue
+                }
+                if (best == null || score > best.score) best = hit
             }
             val subject = entry.subjects.firstOrNull { query.contains(it) }
             val verb = entry.verbs.firstOrNull { query.contains(it) }
@@ -263,6 +272,15 @@ internal object ToolCatalogIndex {
                 if (best == null || score > best.score) best = Hit(entry.name, subject + "+" + verb, score)
             }
             if (best != null) hits.add(best)
+        }
+        cityHit?.let { city ->
+            // Explicit weather wording (including an explicit city search) wins over any
+            // competing intent. Unknown wording stays conservative, as before.
+            if (hits.isEmpty() || hits.any { it.name.startsWith("weather_") }) {
+                val existing = hits.indexOfFirst { it.name == city.name }
+                if (existing < 0) hits.add(city)
+                else if (city.score > hits[existing].score) hits[existing] = city
+            }
         }
         return hits.sortedWith(
             compareByDescending<Hit> { it.score }.thenBy { orderIndex[it.name] ?: Int.MAX_VALUE }
