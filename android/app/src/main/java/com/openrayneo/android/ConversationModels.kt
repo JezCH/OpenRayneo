@@ -82,15 +82,21 @@ internal data class AttributedMemory(
     val text: String, val kind: String = "陈述", val updatedAt: Long = System.currentTimeMillis(),
     // Provenance of an explicit user correction, not a grant to share or execute.
     val userCorrectionRevision: Int? = null,
+    // Exact superseded claims, bound to their source versions. Never a sharing grant.
+    val supersededClaimHashes: List<String> = emptyList(),
 ) {
     fun json() = JSONObject().put("id", id).put("sourceIds", JSONArray(sourceIds)).put("speakerId", speakerId)
         .put("subjectId", subjectId).put("subject", subject).put("text", text).put("kind", kind).put("updatedAt", updatedAt)
         .apply { userCorrectionRevision?.let { put("userCorrectionRevision", it) } }
+        .apply { if (supersededClaimHashes.isNotEmpty()) put("supersededClaimHashes", JSONArray(supersededClaimHashes)) }
     companion object {
         fun parse(v: JSONObject) = AttributedMemory(v.getString("id"), v.getJSONArray("sourceIds").let { a -> List(a.length()) { a.getString(it) } },
             v.optString("speakerId").takeUnless { it.isBlank() || it == "null" }, v.optString("subjectId").takeUnless { it.isBlank() || it == "null" },
             v.getString("subject"), v.getString("text"), v.optString("kind", "陈述"), v.getLong("updatedAt"),
-            v.optInt("userCorrectionRevision", 0).takeIf { it > 0 })
+            v.optInt("userCorrectionRevision", 0).takeIf { it > 0 },
+            v.optJSONArray("supersededClaimHashes")?.let { a -> (0 until minOf(a.length(), 64)).mapNotNull { i ->
+                (a.opt(i) as? String)?.takeIf { hash -> hash.length == 64 && hash.all { ch -> ch in '0'..'9' || ch in 'a'..'f' } }
+            }.distinct() } ?: emptyList())
     }
 }
 /** Relative audio bookmark, not a transcript or wall-clock start estimate. */

@@ -86,19 +86,31 @@ class RecordCommitTest {
         val corrected = original.copy(text = "정정한 내용", userCorrectionRevision = old.revision)
         val edit = RecordCommit.plan(old, old.copy(memories = listOf(corrected)), 2,
             correctedMemoryId = original.id)
-        assertEquals(corrected, edit.storedRecord().memories.single())
+        val savedCorrection = edit.storedRecord().memories.single()
+        assertEquals(corrected, savedCorrection.copy(supersededClaimHashes = emptyList()))
+        assertEquals(1, savedCorrection.supersededClaimHashes.size)
         assertEquals(old.revision, edit.saved.revision)
         val newFact = original.copy(id = "m2", text = "다른 사실")
         val duplicate = corrected.copy(id = "m3", userCorrectionRevision = null)
-        val rebuilt = RecordCommit.plan(edit.saved, edit.saved.copy(memories = listOf(newFact, duplicate)), 3)
-        assertEquals(listOf(newFact, corrected), rebuilt.storedRecord().memories)
+        val regeneratedOld = original.copy(id = "m4")
+        val rebuilt = RecordCommit.plan(edit.saved, edit.saved.copy(memories = listOf(newFact, duplicate, regeneratedOld)), 3)
+        assertEquals(listOf(newFact, savedCorrection), rebuilt.storedRecord().memories)
         val late = RecordCommit.plan(rebuilt.saved, old, 4)
-        assertEquals(corrected, late.saved.memories.single())
-        val correctedAgain = corrected.copy(text = "다시 정정")
+        assertEquals(savedCorrection, late.saved.memories.single())
+        val correctedAgain = savedCorrection.copy(text = "다시 정정")
         val reedit = RecordCommit.plan(late.saved, late.saved.copy(memories = listOf(correctedAgain)), 5,
             correctedMemoryId = original.id)
-        assertEquals(correctedAgain, reedit.storedRecord().memories.single())
-        assertEquals(null, AttributedMemory.parse(original.json()).userCorrectionRevision)
+        val latest = reedit.storedRecord().memories.single()
+        assertEquals(correctedAgain, latest.copy(supersededClaimHashes = savedCorrection.supersededClaimHashes))
+        assertEquals(2, latest.supersededClaimHashes.size)
+        val oldVersions = listOf(regeneratedOld, corrected.copy(id = "m5", userCorrectionRevision = null))
+        assertEquals(listOf(latest), RecordCommit.plan(reedit.saved, reedit.saved.copy(memories = oldVersions), 6).storedRecord().memories)
+        val changedSource = reedit.saved.copy(segments = reedit.saved.segments.map { it.copy(text = "변경된 원문", revision = it.revision + 1) },
+            memories = listOf(regeneratedOld))
+        assertEquals(listOf(regeneratedOld, latest), RecordCommit.plan(reedit.saved, changedSource, 7).storedRecord().memories)
+        val legacy = AttributedMemory.parse(original.json())
+        assertEquals(null, legacy.userCorrectionRevision)
+        assertTrue(legacy.supersededClaimHashes.isEmpty())
     }
 
     @Test
