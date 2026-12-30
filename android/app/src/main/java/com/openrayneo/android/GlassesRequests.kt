@@ -6,6 +6,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import org.json.JSONObject
+import org.json.JSONArray
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -249,7 +250,7 @@ internal class GlassesRequests(private val main: Handler,
             if (current.matches(message.type, body)) {
                 // The matcher alone cannot say which attempt a reply belongs to; the
                 // correlation decides whether this value can be attributed (A05).
-                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), body.toString())) {
+                when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), canonicalReplyValue(body))) {
                     RequestCorrelation.Decision.CURRENT -> {
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
                         correlation.accepted(current.correlationKey)
@@ -274,6 +275,21 @@ internal class GlassesRequests(private val main: Handler,
                 }
             } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
         }
+    }
+    // JSON object key order is not business data. Keep full nested values,
+    // array order, nulls and primitive types; only normalize object ordering.
+    private fun canonicalReplyValue(value: Any?): String = when (value) {
+        null, JSONObject.NULL -> "null"
+        is JSONObject -> value.keys().asSequence().sorted().joinToString(",", "{", "}") {
+            JSONObject.quote(it) + ":" + canonicalReplyValue(value.get(it))
+        }
+        is JSONArray -> (0 until value.length()).joinToString(",", "[", "]") {
+            canonicalReplyValue(value.get(it))
+        }
+        is String -> JSONObject.quote(value)
+        is Number -> JSONObject.numberToString(value)
+        is Boolean -> value.toString()
+        else -> error("지원하지 않는 JSON 응답 값")
     }
     /** The earlier BLE probe may answer after FULL over either route.
      * Called before the normal request worker is given this link's initial reads. */
