@@ -7091,7 +7091,8 @@ internal class BridgeService : Service() {
             val config = settings.read()
             cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery()
             starting = true
-            val baseRequest = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            val originalRequest = request.withPhoneLanguage(config, SpeechRounds.availability(this, config))
+            val baseRequest = originalRequest.withUnifiedKoreanOutput(config, LocalModels.senseVoice.installed(this))
             // Keep the verified firmware wire contract and respect current
             // peer evidence. Missing/unsupported segmented presentation
             // falls back to the existing Type 5 path, not a refused START.
@@ -7116,7 +7117,12 @@ internal class BridgeService : Service() {
             check(state.session?.nativeSubtitle?.sid == request.sid && translator.active) { "안경 자막 세션 시작 실패" }
             nativeSubtitleRequests.add(request.sid)
             if (nativeSubtitleRequests.size > 64) nativeSubtitleRequests.remove(nativeSubtitleRequests.first())
-            noteNativeMenu(0x13, "세션 시작 · ${request.mode}→${negotiated.mode} · 적용 ${negotiated.source}/${negotiated.target} · 안경 표시 확인 필요")
+            val output = when {
+                negotiated.automaticKorean -> " · 자동 한국어"
+                originalRequest.wantsUnifiedKorean(config) -> " · 자동 한국어 모델 미설치, 원문 자막"
+                else -> ""
+            }
+            noteNativeMenu(0x13, "세션 시작 · ${request.mode}→${negotiated.mode} · 적용 ${negotiated.source}/${negotiated.target}$output · 안경 표시 확인 필요")
             beginAutomaticSubtitle(request.sid)
         }.onFailure { error ->
             diagnosticFailure("native-caption-start", error)

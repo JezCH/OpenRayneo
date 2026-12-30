@@ -66,7 +66,9 @@ internal data class NativeSubtitleStart(
     // Phone-only choice; preserve dual-language layout unless explicitly selected.
     val segmentedClassicTranslation: Boolean = false,
     // Keep the modern stock START vocabulary separate from the legacy engine mode.
-    val stockStartMode: String? = null
+    val stockStartMode: String? = null,
+    // Local processing choice only; not a new START mode or wire field.
+    val automaticKorean: Boolean = false
 ) {
     val captions get() = mode == "classic"
     val languageHint get() = language(source)
@@ -84,6 +86,17 @@ internal data class NativeSubtitleStart(
         val engine = NativeDualCaptionPolicy.engine(SpeechRounds.engine(config), phone == "ko-KR", available) ?: return classic
         return copy(mode = "bilingual", source = primary, target = if (primary == "ko-KR") "en-US" else "ko-KR", localDualEngine = engine)
     }
+
+    /** Ordinary glasses transcription shares the phone's automatic Korean route.
+     * Explicit bilingual/dual-channel sessions retain their existing contract.
+     * An absent tagged model must not make a previously usable START fail. */
+    fun wantsUnifiedKorean(config: JSONObject): Boolean = !phoneOriginated && captions &&
+        localDualEngine == null && !config.optBoolean("nativeSeparateChannels", false)
+
+    fun withUnifiedKoreanOutput(config: JSONObject, taggedInstalled: Boolean): NativeSubtitleStart =
+        if (wantsUnifiedKorean(config) && taggedInstalled)
+            copy(source = "ko-KR", target = "", automaticKorean = true, segmentedPresentation = false)
+        else this
 
     // Modern starts negotiate the non-segmented layout first. The existing Type 10
     // revision and Type 12 path may switch layouts only after its capability gate.
