@@ -262,4 +262,46 @@ class NavigationIntentPolicyTest {
         assertNull(parse("네이버 지도 사용법 알려줘", hasContext = true))
         assertNull(PhoneNavigationTurn.parse("어 그래", true, true, true, true, true))
     }
+    @Test fun politeStartAndStatusFormsParseTheSameBoundedCommands() {
+        // Polite counterparts of the bounded start grammar: the same explicit
+        // walking request with 해주세요 must reach the same destination, and
+        // recognition alone still creates no start without a stated place.
+        assertEquals("집", destination("집까지 가는 길 찾아주세요"))
+        assertEquals("집", destination("집으로 가는 길 찾아주세요"))
+        assertEquals("강남역", destination("강남역까지 가는 길 알려주세요"))
+        assertEquals("강남역", destination("강남역까지 가는 길 안내해주세요"))
+        assertEquals("버거킹", destination("버거킹까지 길안내 시작해주세요"))
+        assertEquals("버거킹", destination("버거킹까지 길안내 켜주세요"))
+        assertEquals("버거킹", destination("버거킹까지 길안내를 시작해주세요"))
+        assertEquals("강남역", destination("강남역까지 데려다주세요"))
+        assertEquals("강남역", destination("강남역 데려다주세요"))
+        assertTrue(NavigationIntentPolicy.parse("집까지 가는 길 찾아주세요").startRequest)
+        assertEquals("강남역", NativeDirectNavigationPolicy.explicitRequest("강남역까지 데려다주세요")?.destination)
+        // The existing 해줘 forms are unchanged.
+        assertEquals("집", destination("집까지 가는 길 찾아줘"))
+        assertEquals("버거킹", destination("버거킹까지 길안내 시작해줘"))
+        // Guards still block polite spellings of denied, explanatory,
+        // origin-and-destination and bare-place utterances.
+        for (utterance in listOf(
+            "버거킹까지 가는 길 찾아주지 마",
+            "버거킹 길 안내 방법 설명해주세요",
+            "서울역에서 강남역 가는 길 알려주세요",
+            "사용법 안내해주세요"
+        )) {
+            assertNull(utterance, destination(utterance))
+            assertFalse(utterance, NavigationIntentPolicy.parse(utterance).startRequest)
+        }
+        // Phone context-bound status replies: polite connection/status checks
+        // reach Status only with navigation context, never as a start.
+        fun parse(text: String, hasContext: Boolean = true) =
+            PhoneNavigationTurn.parse(text, true, true, false, true, hasContext)
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해주세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("내비연결점검해주세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("처리현황 알려주세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("요청처리중인현황을설명해주세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜안되는지알려주세요"))
+        assertNull(parse("처리현황 알려주세요", hasContext = false))
+        // The connection check, like the existing 해줘 form, is not context-bound.
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해주세요", hasContext = false))
+    }
 }

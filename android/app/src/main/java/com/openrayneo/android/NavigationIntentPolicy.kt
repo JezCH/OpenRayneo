@@ -98,8 +98,9 @@ internal object NavigationIntentPolicy {
     private val QUOTED = listOf("\"", "“", "”", "‘", "’")
 
     private val DIRECTIVE = listOf(
-        "해줘", "해주세요", "해봐", "해보", "해", "찾아줘", "찾아봐", "안내해",
-        "시작해", "켜줘", "데려다줘", "검색해", "검색을해", "부탁", "가자", "갈래"
+        "해줘", "해주세요", "해봐", "해보", "해", "찾아줘", "찾아주세요", "찾아봐", "안내해",
+        "시작해", "켜줘", "켜주세요", "데려다줘", "데려다주세요", "알려줘", "알려주세요",
+        "검색해", "검색을해", "부탁", "가자", "갈래"
     )
 
     /**
@@ -133,7 +134,7 @@ internal object NavigationIntentPolicy {
     private const val PARTICLE = "(?:까지|으로|로|에|을|를)"
     private const val WALK_MODE = "(?:도보로|도보|걸어서|걸어|뚜벅이로|뚜벅이)"
     private const val HEAD = "(?:길안내|길안네|길안해|길알려|기를안내|길가르쳐|길찾기|길찾아|경로안내|경로찾기|경로찾아|내비게이션|내비|네비)"
-    private const val ASK = "(?:해줘|해주세요|해봐|해보세요|해보|해|줘|주세요|부탁해|부탁|시작해줘|시작해|켜줘|켜봐|켜|찾아줘|찾아봐|알려줘|가자|갈래)"
+    private const val ASK = "(?:해줘|해주세요|해봐|해보세요|해보|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해|켜줘|켜주세요|켜봐|켜|찾아줘|찾아주세요|찾아봐|알려줘|알려주세요|가자|갈래)"
     private const val PLAIN_ASK = "(?:해줘|해주세요|해|줘|주세요|부탁해|부탁|시작해줘|시작해)"
 
     /**
@@ -146,7 +147,7 @@ internal object NavigationIntentPolicy {
      * conversation ("사용법 안내해줘"), so those two forms must be present.
      */
     private val START_PATTERNS = listOf(
-        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아봐|알려줘|알려|찾아|안내해줘)$"),
+        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아주세요|찾아봐|알려줘|알려주세요|알려|찾아|안내해줘|안내해주세요)$"),
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         // v2061: Korean speech can put the walking modifier after 길을.
@@ -156,7 +157,7 @@ internal object NavigationIntentPolicy {
         // Preserve the observed #272 command shape without broadly accepting a bare "봐".
         Regex("^(.{1,120}?)(?:까지|으로|로)(?:기를안내|길안내)봐$"),
         // v2049 field command: an explicit walking destination followed by a compound navigation action.
-        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:길안내|경로안내)(?:내비게이션|네비게이션|내비|네비)(?:를)?(?:활성화해줘|활성화해주세요|실행해줘|실행해주세요|시작해줘|켜줘)$"),
+        Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?(?:길안내|경로안내)(?:내비게이션|네비게이션|내비|네비)(?:를)?(?:활성화해줘|활성화해주세요|실행해줘|실행해주세요|시작해줘|시작해주세요|켜줘|켜주세요)$"),
         Regex("^(.{1,120}?)${PARTICLE}?${WALK_MODE}?$HEAD(?:를)?$ASK$")
     )
 
@@ -364,11 +365,12 @@ internal object PhoneNavigationTurn {
                 "다시시도해", "다시시도해줘", "다시시도해주세요", "재시도해", "재시도해줘", "재시도해주세요", "다시실행해", "다시실행해줘", "다시실행해주세요"))
             return Command.Retry
         if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
-        if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "어디부분에서중단된건지확인해봐",
-                "지금어디까지진행됐어", "처리현황알려줘", "왜안되는거야", "왜안돼", "왜안되는거지",
-                "왜안되냐", "왜안되는데", "왜안되는지알려줘", "어떻게된거야")) return Command.Status
+        if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "요청처리중인현황을설명해주세요",
+                "어디부분에서중단된건지확인해봐", "어디부분에서중단된건지확인해주세요",
+                "지금어디까지진행됐어", "처리현황알려줘", "처리현황알려주세요", "왜안되는거야", "왜안돼", "왜안되는거지",
+                "왜안되냐", "왜안되는데", "왜안되는지알려줘", "왜안되는지알려주세요", "어떻게된거야")) return Command.Status
         NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
-        if (compact in setOf("네비연결점검해봐", "내비연결점검해봐", "네비연결점검해줘", "내비연결점검해줘") ||
+        if (compact in setOf("네비연결점검해봐", "내비연결점검해봐", "네비연결점검해줘", "내비연결점검해줘", "네비연결점검해주세요", "내비연결점검해주세요") ||
             NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
             NativeStatusQuestion.parseExplicit(question) == NativeStatusQuestion.Kind.NAVIGATION)
             return Command.Status
