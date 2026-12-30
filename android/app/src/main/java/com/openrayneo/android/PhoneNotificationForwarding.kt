@@ -8,6 +8,7 @@ import android.content.Context
 import android.os.PowerManager
 import android.os.SystemClock
 import android.service.notification.StatusBarNotification
+import android.util.Log
 
 /** Only live notifications, explicit per-app opt-in. No content database, AI route or replay queue. */
 internal object PhoneNotificationForwarding {
@@ -46,11 +47,19 @@ internal object PhoneNotificationForwarding {
     data class Preview(val title: String, val body: String, val sourceAppId: String, val sourcePostedAt: Long)
     var deliver: ((Preview) -> Boolean)? = null
     private val deliveryGate = NotificationDeliveryGate()
-    private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|승인\\s*번호|확인\\s*코드|핀\\s*번호|verification|passcode|password|one.time|\\botp\\b|\\bpin\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
     fun reset(keepRecent: Boolean = false) = deliveryGate.reset(keepRecent)
     fun removed(key: String) = deliveryGate.removed(key)
     fun onPosted(context: Context, item: StatusBarNotification) {
+        // A malformed third-party notification must not escape the Android
+        // listener callback and interrupt subsequent unrelated notifications.
+        try { forward(context, item) }
+        catch (failure: Exception) {
+            Log.w("OpenRayneo", "휴대폰 알림 처리 실패: ${failure.javaClass.simpleName}")
+        }
+    }
+
+    private fun forward(context: Context, item: StatusBarNotification) {
         val sink = deliver ?: return
         val pkg = item.packageName
         if (!enabled(context) || pkg !in allowed(context) || !eligiblePackage(pkg)) return
@@ -69,7 +78,7 @@ internal object PhoneNotificationForwarding {
         // Stock Android recognizes additional call-state signals even when CATEGORY_CALL is absent.
         // A hint is sufficient to redact the preview, but never grants forwarding permission.
         val callSignal = CallNotificationSignal.matches(notification.category, pkg, notification.channelId)
-        val message = if (unlocked && pkg in previews(context) && !callSignal) {
+        val message = NotificationPreviewPolicy.body(unlocked && pkg in previews(context) && !callSignal) {
             val extras = notification.extras
             val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
             // Stock 1.0.30's native event allowlist includes bigText and textLines.
@@ -81,10 +90,9 @@ internal object PhoneNotificationForwarding {
                     extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
                         ?.lastOrNull { !it.isNullOrBlank() }?.toString().orEmpty()
                 }
-            if (sensitive.containsMatchIn(title + " " + body)) "새 알림"
-            else listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · ").ifBlank { "새 알림" }
-        } else "새 알림"
-        val preview = Preview(appName.take(32), message.replace(Regex("[\\r\\n\\t]+"), " ").take(100), pkg, item.postTime)
+            title to body
+        }
+        val preview = Preview(NotificationPreviewPolicy.title(appName, pkg), message, pkg, item.postTime)
         // Only digest text already permitted for display, never hidden extras.
         val event = NotificationDeliveryGate.Event(item.key, item.uid, item.id, notification.channelId,
             item.postTime, NotificationDeliveryGate.digest(preview.body), packageName = pkg)
