@@ -55,6 +55,28 @@ class LocalMediaPolicyTest {
             LocalMediaPolicy.parse("재생일시정지해주세요"))
     }
 
+    @Test fun politeContinueReplayAndReadInfoParse() {
+        // Exact polite counterparts of existing entries: the PLAY set already
+        // accepts 재생해주세요/계속틀어주세요 and the READ queries already accept
+        // 현재곡알려주세요, so the same utterances must not fail only for ending.
+        assertEquals(LocalMediaPolicy.Action.PLAY,
+            LocalMediaPolicy.parse("음악 계속재생해줘"))
+        assertEquals(LocalMediaPolicy.Action.PLAY,
+            LocalMediaPolicy.parse("음악 계속재생해주세요"))
+        assertEquals(LocalMediaPolicy.Action.PLAY,
+            LocalMediaPolicy.parse("음악 다시재생해줘"))
+        assertEquals(LocalMediaPolicy.Action.PLAY,
+            LocalMediaPolicy.parse("음악 다시재생해주세요"))
+        // Conversational aliases require the music/media subject; the bare
+        // forms stay rejected exactly as their 해줘 counterparts do.
+        assertNull(LocalMediaPolicy.parse("계속재생해줘"))
+        assertNull(LocalMediaPolicy.parse("계속재생해주세요"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 재생정보알려주세요"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 재생상태알려주세요"))
+    }
+
     @Test fun existingPlayPauseReadPoliteUnchanged() {
         assertEquals(LocalMediaPolicy.Action.PLAY,
             LocalMediaPolicy.parse("음악 재생해주세요"))
