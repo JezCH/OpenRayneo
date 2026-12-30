@@ -7903,12 +7903,14 @@ internal class BridgeService : Service() {
             !translator.active && !mediaCaptionState.busy && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
             voiceTransport.source == null && !prompterReserved && !migration.state.busy && !wakePending && audioOwner == null
 
-    fun speakKorean(text: String) {
+    fun speakKorean(text: String) = speakKorean(text) { true }
+
+    private fun speakKorean(text: String, requestCurrent: () -> Boolean) {
         check(speechPlaybackAllowed()) { "녹음·음성·프롬프터 전환을 먼저 종료하세요" }
         val config = settings.read()
         speechOutput.speak(text, config.optString("ttsRate").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.5f } ?: 1f,
             config.optString("ttsPitch").toFloatOrNull()?.takeIf { it.isFinite() && it in 0.75f..1.25f } ?: 1f,
-            headphonesOnly = config.optString("ttsOutput") != "media")
+            headphonesOnly = config.optString("ttsOutput") != "media", requestCurrent = requestCurrent)
     }
     fun stopTranslation() {
         if (automaticSubtitleSid != null) endAutomaticSubtitle("사용자가 안경 자막 종료")
@@ -9119,7 +9121,11 @@ internal class BridgeService : Service() {
         val selected = sharedAnswer(turn)
         revealSelectedAnswer(AnswerSource.MOBILE_AGENT, selected.question, selected.answer)
     }
-    fun speakSharedAnswer(turn: ChatContinuity.Turn) = speakKorean(sharedAnswer(turn).answer)
+    fun speakSharedAnswer(turn: ChatContinuity.Turn) {
+        val selected = sharedAnswer(turn)
+        // Retain the exact turn's authority through initialization and playback.
+        speakKorean(selected.answer) { runCatching { sharedAnswer(selected) === selected }.getOrDefault(false) }
+    }
     fun revealAnswer(source: AnswerSource) {
         check(source != AnswerSource.MOBILE_AGENT || !agent.memoryBoundAnswer) {
             "기억 기반 답변은 안경에서 명시적으로 다시 질문하거나 공유 답변을 요청하세요"
