@@ -115,6 +115,9 @@ internal class GlassesRequests(private val main: Handler,
             correlation.unanswered(operation.correlationKey, SystemClock.elapsedRealtime(), operation.sawReply)
     }
     var observe: (Int, Int, JSONObject) -> Unit = { _, _, _ -> }
+    // Full Launcher settings replies can enter the admission cache only when
+    // their attribution is known. An ambiguous mic value invalidates old consent.
+    var ambiguousSettings: (JSONObject) -> Unit = {}
     fun <T> perform(work: () -> T, completion: (Result<T>) -> Unit) {
         val token = generation; val allowed = schedulingAllowed
         worker.execute {
@@ -253,15 +256,29 @@ internal class GlassesRequests(private val main: Handler,
             val value = body.optJSONObject("payload")?.opt("value") as? Number
             runCatching { diagnostic("weather-rx route=$source type=${message.type} cmd=${body.optString("cmd")} value=${value ?: "missing"}") }
         }
-        observe(frame.protocol, message.type, body)
-        val current = pending ?: return
+        val settingsReply = frame.protocol == 0x0f && message.type == 4 &&
+            body.optJSONObject("generalSettings") != null
+        fun observeSettings(uncertain: Boolean) {
+            if (!settingsReply) return
+            if (uncertain) ambiguousSettings(body) else observe(frame.protocol, message.type, body)
+        }
+        if (!settingsReply) observe(frame.protocol, message.type, body)
+        val current = pending
+        val priorSettingsDebt = settingsReply && correlation.unansweredCount(
+            RequestCorrelation.Key(0x0f, 4), SystemClock.elapsedRealtime()) > 0
+        if (current == null) {
+            observeSettings(priorSettingsDebt)
+            return
+        }
         if (!current.window.valid(generation) || current.latch.count == 0L) {
+            observeSettings(priorSettingsDebt || (current.protocol == 0x0f && current.type == 4 && current.window.dispatched))
             trace(current, "reply-outside-window", "rxRoute=$source replyType=${message.type}")
             // Retirement belongs to the waiter or link-cancel path. Clearing
             // here would discard a dispatched request's late-reply uncertainty.
             return
         }
         if (!current.window.dispatched) {
+            observeSettings(priorSettingsDebt)
             trace(current, "reply-before-transport", "rxRoute=$source replyType=${message.type}")
             return
         }
@@ -271,29 +288,36 @@ internal class GlassesRequests(private val main: Handler,
                 // correlation decides whether this value can be attributed (A05).
                 when (correlation.onReply(current.correlationKey, SystemClock.elapsedRealtime(), a05CanonicalReplyValue(body))) {
                     RequestCorrelation.Decision.CURRENT -> {
+                        observeSettings(false)
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=current-attempt")
                         correlation.accepted(current.correlationKey)
                         current.result = body; pending = null; current.latch.countDown()
                     }
                     RequestCorrelation.Decision.HELD -> {
+                        observeSettings(true)
                         current.sawReply = true
                         trace(current, "reply-held-unattributed",
                             "rxRoute=$source replyType=${message.type} reason=earlier-attempt-unanswered")
                     }
                     RequestCorrelation.Decision.CONFIRMED -> {
+                        observeSettings(false)
                         trace(current, "reply-match", "rxRoute=$source replyType=${message.type} correlation=repeated-value")
                         correlation.accepted(current.correlationKey)
                         current.result = body; pending = null; current.latch.countDown()
                     }
                     RequestCorrelation.Decision.CONFLICTED -> {
+                        observeSettings(true)
                         trace(current, "reply-conflict", "rxRoute=$source replyType=${message.type} reason=late-and-current-values-differ")
                         correlation.accepted(current.correlationKey)
                         current.error = IllegalStateException("이전 요청의 늦은 응답과 현재 응답이 달라 기기 값을 확정할 수 없습니다. 재조회가 필요합니다")
                         pending = null; current.latch.countDown()
                     }
                 }
-            } else trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
-        }
+            } else {
+                observeSettings(priorSettingsDebt)
+                trace(current, "reply-mismatch", "rxRoute=$source replyType=${message.type}")
+            }
+        } else observeSettings(priorSettingsDebt)
     }
     /** The earlier BLE probe may answer after FULL over either route.
      * Called before the normal request worker is given this link's initial reads. */

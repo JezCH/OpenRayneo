@@ -154,7 +154,34 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     var factObserver: (InitializationFact, FactOutcome) -> Unit = { _, _ -> }
     private fun report(fact: InitializationFact, outcome: FactOutcome, epoch: Long = connectionEpoch) {
         if (!outcome.settled) return
-        main.post { if (!closed && epoch == connectionEpoch) factObserver(fact, outcome) }
+        main.post {
+            if (!closed && epoch == connectionEpoch) {
+                // The cached current-link value may have been invalidated after
+                // the worker obtained its reply, before this callback runs.
+                val current = if (fact == InitializationFact.MICROPHONE && outcome == FactOutcome.REPORTED &&
+                    state.settings.optJSONObject("privacyConfig")?.deviceFlag("mic_switch") == null)
+                    FactOutcome.ABSENT else outcome
+                factObserver(fact, current)
+            }
+        }
+    }
+    init {
+        requests.ambiguousSettings = ::invalidateAmbiguousMicrophone
+    }
+
+    private fun invalidateAmbiguousMicrophone(body: JSONObject) {
+        if (closed) return
+        val uncertain = body.optJSONObject("generalSettings")?.optJSONObject("privacyConfig") ?: return
+        if (!uncertain.has("mic_switch")) return
+        val previous = state.settings.optJSONObject("privacyConfig") ?: return
+        if (previous.deviceFlag("mic_switch") == null) return
+        // No old or competing reply may establish permission. Keep unrelated
+        // settings and let a genuinely correlated read/observed command restore it.
+        val settings = JSONObject(state.settings.toString())
+        settings.optJSONObject("privacyConfig")?.remove("mic_switch")
+        state = state.copy(settings = settings)
+        factObserver(InitializationFact.MICROPHONE, FactOutcome.INVALIDATED)
+        changed()
     }
     // Read-only recorder (0x0e) re-reads for this connection; main-thread bookkeeping only.
     private var recorderAttempts = 0
@@ -818,17 +845,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         // value, never a reason to retry or to change microphone permission.
         val primary = runCatching { read(false) }.getOrNull()
         if (primary != null && prefer(primary)) return primary
-        // Both transports can deliver late/partial snapshots. Do not end the
-        // existing bounded BLE request until its required field is observed.
-        // Observe still merges every report; preserve partial readback on timeout.
-        val partial = java.util.concurrent.atomic.AtomicReference<JSONObject?>(primary)
-        val complete = runCatching {
-            read(true) { snapshot ->
-                partial.set(snapshot)
-                prefer(snapshot)
-            }
-        }.getOrNull()
-        return complete ?: partial.get()
+        // The matcher is not an attribution boundary. A timed-out/held/conflicting
+        // BLE value must not become a successful result merely by matching the predicate.
+        val complete = runCatching { read(true, prefer) }.getOrNull()
+        return complete ?: primary
     }
     // Explicit preparation only: partial settings reports and write ACKs cannot establish
     // the microphone consent and both firmware switch values. Wait for a correlated
