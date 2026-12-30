@@ -130,6 +130,58 @@ class KakaoWalkingRouteTest {
             assertFalse(error is KakaoWalkingRoute.NoKeywordResults)
         }
     }
+    @Test fun addressCompletenessRejectsCoercedCountsBeforeSelectingOrFallingBack() {
+        val one = """{"meta":{"is_end":true,"total_count":1,"pageable_count":1},"documents":[{"address_name":"테스트로 10","x":"127.1005","y":"37.4005"}]}"""
+        assertEquals(end, KakaoWalkingRoute.selectAddressDestination(one, "테스트로 10", start)?.point)
+        val empty = """{"meta":{"is_end":true,"total_count":0,"pageable_count":0},"documents":[]}"""
+        assertNull(KakaoWalkingRoute.selectAddressDestination(empty, "테스트로 10", start))
+        for (field in listOf("total_count", "pageable_count")) {
+            for (bad in listOf("\"1\"", "1.0", "1.9", "4294967297", "null")) {
+                val malformed = one.replace("\"$field\":1", "\"$field\":$bad")
+                val choice = assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+                    KakaoWalkingRoute.selectAddressDestination(malformed, "테스트로 10", start)
+                }
+                assertEquals(end, choice.candidates.single().point)
+            }
+            for (bad in listOf("\"0\"", "0.0", "0.9", "4294967296", "null")) {
+                val malformed = empty.replace("\"$field\":0", "\"$field\":$bad")
+                val error = assertThrows(KakaoWalkingRoute.Failure::class.java) {
+                    KakaoWalkingRoute.selectAddressDestination(malformed, "테스트로 10", start)
+                }
+                assertFalse(error is KakaoWalkingRoute.NoKeywordResults)
+            }
+        }
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectAddressDestination(one, "테스트로 10", start, requireChoice = true)
+        }
+    }
+
+    @Test fun sharedSearchCompletenessRejectsFractionsAndNonIntegerTypes() {
+        for (count in 0..15) {
+            assertTrue(KakaoSearchCompleteness.complete(true,count,count.toLong(),count,count))
+            for (bad in listOf(count.toString(),count.toDouble(),count+0.9,4294967296L+count,null)) {
+                assertFalse(KakaoSearchCompleteness.complete(true,bad,count,count,count))
+                assertFalse(KakaoSearchCompleteness.complete(true,count,bad,count,count))
+            }
+            assertFalse(KakaoSearchCompleteness.complete("true",count,count,count,count))
+            assertFalse(KakaoSearchCompleteness.complete(true,count,count,count,count-1))
+        }
+        val one = """{"meta":{"is_end":true,"total_count":1.0,"pageable_count":1},"documents":[{"id":"1","place_name":"테스트 장소","x":"127.1","y":"37.4"}]}"""
+        assertThrows(KakaoWalkingRoute.ChoiceRequired::class.java) {
+            KakaoWalkingRoute.selectKeywordDestination(one, "테스트 장소")
+        }
+    }
+
+    @Test fun politeCandidateListRequestsRemainReadOnly() {
+        for (text in listOf("목적지 후보 알려주세요", "목적지 후보 보여주세요", "목적지 후보 알려줘")) {
+            assertEquals(text, 0, KakaoCandidateVoicePolicy.parse(text))
+        }
+        for (text in listOf("목적지 후보 보여주지 마", "목적지 후보 알려주세요 그리고 선택", "2번")) {
+            assertNull(text, KakaoCandidateVoicePolicy.parse(text))
+        }
+        assertEquals(2, KakaoCandidateVoicePolicy.parse("2번 목적지 선택해주세요"))
+    }
+
     @Test fun boundedKeywordFallbackPreservesBrandAndRequiresRealCandidateChoice() {
         assertEquals("버거킹 청라", KakaoWalkingRoute.fallbackKeyword("버거킹 청라점"))
         assertEquals("버거킹", KakaoWalkingRoute.fallbackKeyword("가장 가까운 버거킹"))
