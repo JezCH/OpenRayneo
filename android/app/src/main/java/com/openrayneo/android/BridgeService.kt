@@ -3194,6 +3194,9 @@ internal class BridgeService : Service() {
             return
         }
         if (!nativeLiveControlAllowed() || nativeLiveRecorder.busy || deviceSettings.state.busy) return
+        // The same temporary holders completeAutomaticNativeRecording would reject:
+        // wait silently so the log is not rewritten on every tick.
+        if (!nativeRecorderCaptureFree() || nativeOfflineImport.busy) return
         pendingAutomaticRecording = null
         completeAutomaticNativeRecording(pending.device, pending.uuid, pending.permission)
     }
