@@ -109,4 +109,45 @@ class NativeWakeExitRegressionTest {
             assertFalse(h.transport.peerVoiceOpen)
         }
     }
+
+    @Test fun fractionalWakeDoesNotCancelExplicitExit() =
+        verifyExplicitExit("""{"rc":1.5,"mode":1}""")
+
+    @Test fun overflowingWakeDoesNotCancelOwnedExit() =
+        verifyOwnedExit("""{"rc":4294967297,"mode":1}""")
+
+    @Test fun invalidModeDoesNotCancelExplicitExit() =
+        verifyExplicitExit("""{"rc":1,"mode":2.5}""")
+
+    @Test fun malformedFieldTypesDoNotCancelOwnedExit() {
+        for (body in listOf("""{"rc":true}""", """{"rc":"invalid"}""", """{"rc":1,"mode":[]}"""))
+            verifyOwnedExit(body)
+    }
+
+    @Test fun malformedWakeDoesNotOpenCaptureOrExposeDecodedWake() {
+        for (body in listOf("""{"rc":1.5}""", """{"rc":4294967297}""", """{"rc":"1.25"}""",
+            """{"rc":1,"mode":2.5}""", """{"rc":7,"mode":2.25}""")) {
+            val message = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d,1,1,body)).single()
+            assertNull(StockAssistantWake.decode(message.decodedMessage))
+            val h = Harness()
+            h.receive(1,body)
+            h.drain()
+            assertEquals(0,h.wakes)
+            assertFalse(h.transport.peerVoiceOpen)
+        }
+    }
+
+    @Test fun validIntegralAndMissingFieldsKeepExistingMeaning() {
+        for ((body, expected) in listOf(
+            """{"rc":1}""" to StockAssistantWake(1,0),
+            """{"rc":"6","mode":"2"}""" to StockAssistantWake(6,2),
+            """{"rc":7.0,"mode":2.0}""" to StockAssistantWake(7,2),
+            """{"rc":8,"mode":0}""" to StockAssistantWake(8,0),
+            """{"rc":null,"mode":null}""" to StockAssistantWake(0,0),
+            """{}""" to StockAssistantWake(0,0)
+        )) {
+            val message = ProtocolCodec.StreamDecoder().append(ProtocolCodec.display(0x0d,1,1,body)).single()
+            assertEquals(expected,StockAssistantWake.decode(message.decodedMessage))
+        }
+    }
 }

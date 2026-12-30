@@ -19,7 +19,19 @@ internal data class StockAssistantWake(val code: Int, val mode: Int) {
         /** Native type3 carries PCM/Opus data, never a new wake or terminal control. */
         fun isAudio(message: ProtocolCodec.Message): Boolean = message.type == 3
 
-        fun from(body: JSONObject) = StockAssistantWake(body.optInt("rc"), body.optInt("mode"))
+        // Preserve the stock primitive default for missing/null fields and
+        // exact integral numeric/string forms; never truncate a fractional
+        // or out-of-range control into a valid Assistant wake.
+        private fun field(body: JSONObject, key: String): Int {
+            if (body.isNull(key)) return 0
+            val raw = when (val value = body.opt(key)) {
+                is Number -> value.toString()
+                is String -> value.trim()
+                else -> error("invalid Assistant wake field")
+            }
+            return checkNotNull(raw.toBigDecimalOrNull()).intValueExact()
+        }
+        fun from(body: JSONObject) = StockAssistantWake(field(body, "rc"), field(body, "mode"))
         fun decode(message: ProtocolCodec.Message): StockAssistantWake? =
             if (message.type != 1) null
             else runCatching { from(JSONObject(message.json ?: "")) }.getOrNull()
@@ -386,12 +398,14 @@ internal class GlassesVoiceTransport(
             diagnostic("native exit: invalid terminal body")
             return
         }
+        var parsedWake: StockAssistantWake? = null
         val body = if (message.type == 1) {
             // Only a parsed WakeBean can replace an observed peer page.
             // Missing or malformed JSON is not a new wake and must not
             // retire an already-authorized normal exit before it is sent.
             val parsed = runCatching { JSONObject(message.json ?: "") }.getOrNull()
-            if (parsed == null) {
+            parsedWake = parsed?.let { runCatching { StockAssistantWake.from(it) }.getOrNull() }
+            if (parsed == null || parsedWake == null) {
                 diagnostic("native wake: invalid control body")
                 return
             }
@@ -402,7 +416,7 @@ internal class GlassesVoiceTransport(
         if (message.type in setOf(1, 8, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
             1 -> {
-                val request = StockAssistantWake.from(body)
+                val request = checkNotNull(parsedWake)
                 val code = request.code
                 if (!request.admitsExistingAssistant) {
                     trace("일반 Assistant 호출 미지원 rc=$code mode=${request.mode}")
