@@ -14,6 +14,8 @@ internal object TranslationQuantityCheck {
     private const val KOREAN_TAIL = "(?=$|[^가-힣A-Za-z0-9]|(?:은|는|이|가|을|를|의|에|에서|와|과|도|만|으로|로|보다|부터|까지|쯤|가량|정도|이상|이하|미만|초과|짜리|밖에|이다|입니다|이에요|예요|다|이었다|였다|이고|이며|인|이라고|라고|이라|이면|인데)(?=$|[^가-힣A-Za-z0-9]))"
     private val decimal = Regex("[+-]?(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\\.[0-9]+)?")
     private val digit = Regex("[0-9]")
+    private val rateTail = Regex("""^\s*(?:per[\s-]|/|당|매)""", RegexOption.IGNORE_CASE)
+    private val redundantDollarTail = Regex("""^\s*(?:dollars?|USD)(?![A-Za-z])""", RegexOption.IGNORE_CASE)
     private val technical = Regex("$LEFT($NUMBER)\\s*(kWh|MPa|km/h|nm|mm|cm|km|kg|mg|kW|m²|m³|g|%)(?!\\s*(?:per[\\s-]|/|당|매))$RIGHT")
     private val englishWordUnit = Regex("$LEFT($NUMBER)\\s*(kilometres?|kilometers?|kilograms?|millimetres?|millimeters?|centimetres?|centimeters?|nanometres?|nanometers?|milligrams?|kilowatts?|metres?|meters?|grams?)(?!\\s*(?:per[\\s-]|/|당|매))$RIGHT", RegexOption.IGNORE_CASE)
     private val koreanWordUnit = Regex("$LEFT($NUMBER)\\s*(킬로그램|키로그램|밀리그램|킬로미터|키로미터|밀리미터|센티미터|나노미터|킬로와트|그램|미터)(?!\\s*(?:매|/|당))$KOREAN_TAIL")
@@ -76,8 +78,12 @@ internal object TranslationQuantityCheck {
             candidates.add(m to Quantity("dollar", value))
         }
         val (match, quantity) = candidates.singleOrNull() ?: return null
-        if (digit.containsMatchIn(text.substring(0, match.range.first)) ||
-            digit.containsMatchIn(text.substring(match.range.last + 1))) return null
+        val tail = text.substring(match.range.last + 1)
+        // A currency prefix can match before a redundant suffix (USD 5 dollars/hour).
+        // Check the remaining text too, including mixed-language and uppercase rates.
+        val rateContext = if (quantity.unit == "dollar") redundantDollarTail.replaceFirst(tail, "") else tail
+        if (rateTail.containsMatchIn(rateContext)) return null
+        if (digit.containsMatchIn(text.substring(0, match.range.first)) || digit.containsMatchIn(tail)) return null
         return quantity
     }
 
