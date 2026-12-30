@@ -336,6 +336,13 @@ internal class GlassesDisplay(
             // Keep conservative YIELDED ownership and the existing reselect gate;
             // do not treat the close as a failed display write or reopen a page.
             val peerHintClosed = active.nativeHint != null && reason == 1
+            // Phone-originated standby uses the same 0x17 protocol but has no
+            // NativeHintStart. Only a matched, accepted, actually written
+            // standby may use normal-close evidence; no external page reclaim.
+            val peerPhoneStandbyClosed = reason == 1 && accepted &&
+                active.mode == PageMode.PROMPT && active.nativeSubtitle == null &&
+                active.nativeHint == null && lastWritten?.key == "standby" &&
+                lastOffered?.key == "standby"
             // Upstream DisplayController: reason 3 is terminal, not pause.
             // Its cause is unknown. For an accepted phone playback subtitle,
             // report the actual peer interruption separately from capture error;
@@ -345,9 +352,9 @@ internal class GlassesDisplay(
             reset()
             if (peerSubtitleClosed) signal(active.id, PageSignal.PeerSubtitleClosed)
             else signal(active.id, PageSignal.Ended(
-                if (peerHintClosed || mediaPeerInterruption != null) null else "안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
+                if (peerHintClosed || peerPhoneStandbyClosed || mediaPeerInterruption != null) null else "안경이 현재 페이지 종료 또는 일시정지를 요청함 (사유 $reason), 표시를 양보함",
                 nativeHintClosed = active.nativeHint != null && reason == 1,
-                mediaPeerEndReason = mediaPeerInterruption))
+                mediaPeerEndReason = mediaPeerInterruption, phoneStandbyClosed = peerPhoneStandbyClosed))
             return
         }
         // A device-originated page is admitted by our own START_REPLY write,

@@ -67,7 +67,7 @@ internal data class GlassesState(
     val blockedRevision: Long? = null,
     val error: String? = null,
     val disconnecting: Boolean = false,
-    // A matched terminal native hint close, not generic external page ownership.
+    // A matched terminal hint or accepted phone standby close, not generic external ownership.
     val nativeHintEnded: Boolean = false,
     // A local 0x20 close timed out; distinct from a generic external page.
     val nativeNavigationClosePending: Boolean = false,
@@ -131,7 +131,7 @@ internal sealed interface PageSignal {
      * failure. A media peer reason is an interruption, not a success receipt.
      * Ownership is still yielded; only explicit existing admission may recover it. */
     data class Ended(val message: String?, val nativeHintClosed: Boolean = false,
-                     val mediaPeerEndReason: Int? = null) : PageSignal
+                     val mediaPeerEndReason: Int? = null, val phoneStandbyClosed: Boolean = false) : PageSignal
     data class Closed(val error: String? = null, val peerConfirmed: Boolean = false) : PageSignal
 }
 internal sealed interface GlassesEvent {
