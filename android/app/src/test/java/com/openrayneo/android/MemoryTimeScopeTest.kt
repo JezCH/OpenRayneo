@@ -99,6 +99,45 @@ class MemoryTimeScopeTest {
     }
 
     @Test
+    fun absoluteMonthAndYearScopesUseLocalCalendarBoundaries() {
+        fun millis(day: String) = java.time.LocalDate.parse(day).atStartOfDay(zone).toInstant().toEpochMilli()
+        fun window(query: String, topic: String, from: String, to: Long) {
+            assertTrue(query, MemoryTimeScope.hasLeadingDate(query))
+            val result = requireNotNull(MemoryTimeScope.resolve(query, now, zone))
+            assertEquals(query, topic, result.query)
+            assertEquals(query, millis(from), result.from)
+            assertEquals(query, to, result.to)
+            assertTrue(query, result.contains(result.from, result.from + 1))
+            assertTrue(query, result.contains(result.to - 1, result.to))
+            assertFalse(query, result.contains(result.from - 1, result.from + 1))
+            assertFalse(query, result.contains(result.to - 1, result.to + 1))
+        }
+        window("2026년 11월 회의", "회의", "2026-11-01", millis("2026-12-01"))
+        window("2026-11 회의", "회의", "2026-11-01", millis("2026-12-01"))
+        window("최신 2026년12월 회의", "최신 회의", "2026-12-01", now)
+        window("2026-11부터 이번 달까지 회의", "회의", "2026-11-01", now)
+        window("2025년 회의", "회의", "2025-01-01", millis("2026-01-01"))
+        window("2025년~2026년 회의", "회의", "2025-01-01", now)
+        window("2026년 11월 15일 회의", "회의", "2026-11-15", millis("2026-11-16"))
+        window("2026-11-15 회의", "회의", "2026-11-15", millis("2026-11-16"))
+        window("오늘 부품 2026-1234", "부품 2026-1234", "2026-12-14", now)
+    }
+
+    @Test
+    fun invalidAbsolutePeriodsNeverFallBackToUnscopedSearch() {
+        for (query in listOf("2026년 13월 회의", "2026-00 회의", "2027년 회의", "2027-01 회의",
+            "0000년 회의", "2026년 12월~2026년 11월 회의", "2026년 11월~2026년 12월 1일 회의",
+            "2026년~2026-12 회의", "2026-12 2026-11 회의", "2026년 12월, 회의", "2026년 12월 32일 회의")) {
+            assertTrue(query, MemoryTimeScope.hasLeadingDate(query))
+            assertNull(query, MemoryTimeScope.resolve(query, now, zone))
+        }
+        for (query in listOf("2026년형 자동차", "2026년산 자동차", "2026년도구 목록", "2026-1234 코드")) {
+            assertFalse(query, MemoryTimeScope.hasLeadingDate(query))
+            assertNull(query, MemoryTimeScope.resolve(query, now, zone))
+        }
+    }
+
+    @Test
     fun nonDateLeadingWordsAreNotBlocked() {
         val allowed = listOf(
             "전주 비빔밥",
