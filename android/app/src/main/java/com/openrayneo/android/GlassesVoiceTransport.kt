@@ -420,6 +420,17 @@ internal class GlassesVoiceTransport(
             invalidateUnclaimedPeerExit()
             invalidateOwnedNormalExit()
             parsed
+        } else if (message.type == 163) {
+            // The LifeLog round owns this audio ingress. A malformed metadata
+            // object cannot establish task attribution or frame timing. Do not
+            // silently lose the packet in BridgeService's generic parser catch.
+            if (source != ConversationSource.ALWAYS_ON || lifeTask == null) return
+            val metadata = runCatching { message.json?.let(::JSONObject) ?: JSONObject() }.getOrNull()
+            if (metadata == null) {
+                inputLoss("종일 기록 오디오 배치 메타데이터 해석 실패")
+                return
+            }
+            metadata
         } else message.json?.let(::JSONObject) ?: JSONObject()
         if (message.type in setOf(1, 8, 161, 165)) diagnostic("rx 0x0d type=${message.type} rc=${body.optInt("rc", -1)}")
         when (message.type) {
