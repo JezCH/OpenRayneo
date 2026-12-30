@@ -240,14 +240,19 @@ internal fun GlassesSettingsScreen(model: AppModel, connect: () -> Unit) {
             val currentHeight = display?.deviceInt("height")
             val currentDistance = display?.deviceInt("distance")
             if (currentHeight != null && currentDistance != null) {
+                val reviewed = DisplayPositionPolicy.Values(currentHeight, currentDistance)
                 var height by remember(currentHeight) { mutableIntStateOf(currentHeight) }
                 var distance by remember(currentDistance) { mutableIntStateOf(currentDistance) }
+                val requested = DisplayPositionPolicy.Values(height, distance)
                 SettingsSection("화면 위치") {
                     SettingsValue("높이", height.toString(), currentHeight.toString())
                     SettingsRange("높이", height, 1, 6, 4, editable) { height = it }
                     SettingsValue("거리", distance.toString(), currentDistance.toString())
                     SettingsRange("거리", distance, 1, 3, 1, editable) { distance = it }
-                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(height, distance) } }, enabled = editable, modifier = Modifier.fillMaxWidth()) { Text("화면 위치 적용") }
+                    Note("수정한 항목만 적용합니다. 다른 축은 기기의 최신값으로 유지합니다.")
+                    ToolButton(onClick = { model.attempt { model.service().deviceSettings.display(reviewed, requested) } },
+                        enabled = editable && reviewed.valid() && requested.valid() && reviewed != requested,
+                        modifier = Modifier.fillMaxWidth()) { Text("화면 위치 적용") }
                 }
             }
             settings.deviceInt("autoLockTime")?.let { current ->
