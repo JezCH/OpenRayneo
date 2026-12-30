@@ -291,38 +291,111 @@ def fixture_memory_field(cap, root, size, expected, focused=False):
     return "ready", node
 
 
-def replace_fixture_memory_draft(cap, size, out, name, original, suffix):
-    # Only the synthetic debug fixture is editable here. Never infer a caret
-    # offset from DPAD_RIGHT/MOVE_END in a visually wrapped Compose field.
-    assert original == "DASH_MEM_ORIGINAL" and suffix in ("_CANCEL", "_CORRECTED")
-    raw, root = cap.tree()
-    state, _ = fixture_memory_field(cap, root, size, original, focused=True)
+def fixture_memory_identity(cap, root, size, expected):
+    state, node = fixture_memory_field(cap, root, size, expected, focused=True)
     if state != "ready":
-        cap.save_check(out, name + "-replace-focus-failure", raw)
-        raise AssertionError("original focused memory draft not observed: " + state)
+        return state
+    fields = [n for n in root.iter("node") if n.get("package") == cap.PACKAGE
+              and n.get("class", "").endswith("EditText")]
+    def has_label(field, label):
+        return any(child is not field and child.get("package") == cap.PACKAGE
+                   and label in (child.get("text", ""), child.get("content-desc", ""))
+                   for child in field.iter("node"))
+    memory = [f for f in fields if has_label(f, "기억 내용")]
+    subjects = [f for f in fields if has_label(f, "이 일은 누구에 대한 것인가")]
+    if len(memory) != 1 or memory[0] is not node or len(subjects) != 1:
+        return "wrong-field"
+    if subjects[0].get("text") != "DASH_OWNER_A" or subjects[0].get("focused") == "true":
+        return "subject-changed"
+    return "ready"
+
+
+def replace_fixture_memory_draft(cap, size, out, name, original, suffix):
+    # Synthetic debug fixture only. The actual 393dp failure screenshot
+    # showed the complete original still selected after CTRL+A then DEL.
+    # Replace the selection with the complete draft directly; never infer
+    # the caret, send an independent delete, or accept a partial match.
+    assert original == "DASH_MEM_ORIGINAL" and suffix in ("_CANCEL", "_CORRECTED")
+    def require(expected, stage):
+        raw, root = cap.tree()
+        state = fixture_memory_identity(cap, root, size, expected)
+        if state != "ready":
+            cap.save_check(out, name + "-" + stage + "-failure", raw)
+            raise AssertionError("memory draft " + stage + ": " + state)
+        return raw, root
+    require(original, "replace-focus")
     try:
         cap.adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A")
-        cap.adb("shell", "input", "keyevent", "KEYCODE_DEL")
     except Exception:
-        cap.save_check(out, name + "-clear-command-failure", cap.tree()[0])
+        cap.save_check(out, name + "-selection-command-failure", cap.tree()[0])
         raise
-    raw, root = cap.tree()
-    state, _ = fixture_memory_field(cap, root, size, "", focused=True)
-    if state != "ready":
-        cap.save_check(out, name + "-clear-failure", raw)
-        raise AssertionError("empty focused memory draft not observed: " + state)
-    cap.save_check(out, name + "-clear-observed", raw)
+    raw, _ = require(original, "selection")
+    # XML does not expose selection extent. This is evidence of identity
+    # and focus only; the final exact draft is the acceptance test.
+    cap.save_check(out, name + "-selection-observed", raw)
+    require(original, "pre-input")
     try:
         cap.adb("shell", "input", "text", original + suffix)
     except Exception:
         cap.save_check(out, name + "-input-command-failure", cap.tree()[0])
         raise
-    raw, root = cap.tree()
-    state, _ = fixture_memory_field(cap, root, size, original + suffix, focused=True)
-    if state != "ready":
-        cap.save_check(out, name + "-draft-failure", raw)
-        raise AssertionError("exact focused memory draft not observed: " + state)
-    return raw, root
+    return require(original + suffix, "draft")
+
+
+def test_fixture_memory_replacement(cap):
+    import xml.etree.ElementTree as ET
+    original = "DASH_MEM_ORIGINAL"
+    def make(value, owner="DASH_OWNER_A", focus="memory"):
+        root = ET.Element("hierarchy")
+        dialog = ET.SubElement(root, "node", {"package": cap.PACKAGE})
+        ET.SubElement(dialog, "node", {"package":cap.PACKAGE,"text":"기억 귀속 수정"})
+        for key,label,content in (("subject","이 일은 누구에 대한 것인가",owner),
+                                  ("memory","기억 내용",value)):
+            field = ET.SubElement(dialog, "node", {"package":cap.PACKAGE,
+                "class":"android.widget.EditText","text":content,"enabled":"true",
+                "clickable":"true","focused":str(focus==key).lower(),
+                "bounds":"[166,476][914,652]"})
+            ET.SubElement(field,"node",{"package":cap.PACKAGE,"text":label})
+        return root
+    class Fake:
+        PACKAGE = cap.PACKAGE
+        bounds = staticmethod(cap.bounds)
+        def __init__(self, snapshots):
+            self.snapshots = iter(snapshots)
+            self.commands = []
+            self.captures = []
+        def tree(self):
+            root = next(self.snapshots)
+            return ET.tostring(root), root
+        def adb(self, *args):
+            self.commands.append(args)
+        def save_check(self, out, name, raw):
+            self.captures.append(name)
+    select = ("shell","input","keycombination","KEYCODE_CTRL_LEFT","KEYCODE_A")
+    for suffix in ("_CANCEL","_CORRECTED"):
+        expected = original + suffix
+        fake = Fake([make(original),make(original),make(original),make(expected)])
+        _,root = replace_fixture_memory_draft(fake,"1080x1920",None,"probe",original,suffix)
+        assert fixture_memory_identity(fake,root,"1080x1920",expected) == "ready"
+        assert fake.commands == [select,("shell","input","text",expected)]
+        for stage, snapshots, commands in (
+            ("replace-focus", [make(original,focus="subject")], []),
+            ("selection", [make(original),make(original,owner="")], [select]),
+            ("pre-input", [make(original),make(original),make(original,focus="subject")], [select]),
+            ("draft", [make(original),make(original),make(original),make(original+expected)],
+             [select,("shell","input","text",expected)]),
+            ("draft", [make(original),make(original),make(original),make(expected,owner="CHANGED")],
+             [select,("shell","input","text",expected)]),
+        ):
+            fake = Fake(snapshots)
+            try:
+                replace_fixture_memory_draft(fake,"1080x1920",None,"probe",original,suffix)
+            except AssertionError:
+                assert fake.commands == commands
+                assert fake.captures[-1] == "probe-" + stage + "-failure"
+            else:
+                raise AssertionError("unsafe or incorrect memory replacement accepted")
+    print("PASS: direct memory draft replacement, no delete, identity and exact result")
 
 
 def test_fixture_memory_field(cap):
@@ -675,6 +748,7 @@ if __name__=='__main__':
         test_fixture_record_title_target(cap)
         test_fixture_day_target(cap)
         test_fixture_memory_field(cap)
+        test_fixture_memory_replacement(cap)
     else:
         if not 1024<=a.port<=65535: p.error('port 1024..65535 required')
         token=secrets.token_hex(24)
