@@ -544,7 +544,16 @@ def android_ui(case, out):
         if state != "ready":
             cap.save_check(out, name + "-focus-failure", raw)
             raise AssertionError("memory edit field focus not observed: " + state)
-        cap.adb("shell", "input", "keyevent", "123") # MOVE_END, no destructive clearing
+        # MOVE_END stops at the visual line end in a wrapped Compose field.
+        # This is a fixed ASCII/LTR fixture, not user text: advance by at most
+        # the original length plus one (also collapses any selection).
+        assert original == "DASH_MEM_ORIGINAL"
+        cap.adb("shell", "input", "keyevent", *(["22"] * (len(original) + 1)))
+        raw, root = cap.tree()
+        state, _ = fixture_memory_field(cap, root, size, original, focused=True)
+        if state != "ready":
+            cap.save_check(out, name + "-caret-failure", raw)
+            raise AssertionError("memory editor no longer focused on original draft: " + state)
         cap.adb("shell", "input", "text", suffix)
         time.sleep(.7)
         raw, root = cap.tree()
