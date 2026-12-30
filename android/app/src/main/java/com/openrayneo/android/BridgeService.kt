@@ -4315,13 +4315,16 @@ internal class BridgeService : Service() {
                 finishManualRecoveryIfReady()
             }.also { main.postDelayed(it, CompanionRecoveryAccess.MANUAL_PAUSE_MS) }
         }
-        resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
+        // The phone timer/stopwatch is phone-process state that already survives an
+        // automatic link loss and alerts on the phone. A manual scan or reconnect
+        // must not silently erase it; only an explicit disconnect or service end does.
+        resetFocus(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null; devices.clear(); supervisor.scan()
         updateNotification(); notifyUI()
     }
     fun connect(device: RayneoConnection.Device, bleOnly: Boolean) {
         resetAgentProbe()
         check(!ready && state.link.phase != LinkPhase.CONNECTING && !state.disconnecting) { "연결 시도가 끝나거나 취소된 후 다시 연결하세요" }
-        resetFocus(); localClock.clear(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
+        resetFocus(); cancelVoiceAlwaysOnStart(); cancelAlwaysOnRecovery(); resumeAlwaysOn = null
         startForegroundService(Intent(this, BridgeService::class.java))
         cancelManualRecoveryResume()
         if (!bleOnly && device.classicAddress != null && CompanionRecoveryAccess.target(this)?.classic?.let { !it.equals(device.classicAddress, true) } == true) revokeCompanionRecovery()
