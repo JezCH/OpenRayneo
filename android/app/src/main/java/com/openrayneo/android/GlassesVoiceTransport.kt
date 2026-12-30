@@ -210,6 +210,13 @@ internal class GlassesVoiceTransport(
     private var replyCompletion: NativeReplyCompletion? = null
     /** Wake whose final transcript was already sent; later partials would arrive out of order. */
     private var finalSent: String? = null
+    private class FinalAsrDelivery(val wake: String) {
+        var nextIndex = 0
+        var failed = false
+        var afterWritten: (() -> Unit)? = null
+        val allWritten get() = !failed && nextIndex == 4
+    }
+    private var finalAsrDelivery: FinalAsrDelivery? = null
     private val navigationExit = NativeNavigationExitGate()
     // The route gate, not the local capture write fence, owns the exit attempt.
     private var navigationExitAllowed: (() -> Boolean)? = null
@@ -305,6 +312,7 @@ internal class GlassesVoiceTransport(
             if (NativeAnswerTurnPolicy.sameWake(capturedWake, wakeId)) {
                 val replyAlreadyStoppedInput = replyCompletion?.allWritten == true
                 replyCompletion = null
+                finalAsrDelivery = null
                 nativeWrites.invalidateSession()
                 // A real type8 already ended the peer page. Navigation has its
                 // own fenced type7 attempt and must not receive a second exit.
@@ -344,10 +352,10 @@ internal class GlassesVoiceTransport(
         if (expectedWake == null || wakeId != expectedWake || ownsCurrentNativeCapture()) return false
         nativeWrites.invalidateSession()
         resetNavigationExit()
-        wakeId = null; finalSent = null; replyCompletion = null
+        wakeId = null; finalSent = null; replyCompletion = null; finalAsrDelivery = null
         return true
     }
-    fun disconnected() { invalidateUnclaimedPeerExit(); invalidateOwnedNormalExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; replyCompletion = null }
+    fun disconnected() { invalidateUnclaimedPeerExit(); invalidateOwnedNormalExit(); lifeWrites.captureChanged(); nativeWrites.invalidateSession(); resetNavigationExit(); source = null; captureWakeId = null; peerVoiceOpen = false; nativeWakeObserved = false; wakeId = null; lifeTask = null; finalSent = null; replyCompletion = null; finalAsrDelivery = null }
     fun receive(frame: ProtocolCodec.Frame) {
         if (frame.acknowledgement) return
         if (frame.protocol == 0x0f) {
@@ -428,7 +436,7 @@ internal class GlassesVoiceTransport(
                 peerVoiceOpen = true
                 wakeId = UUID.randomUUID().toString()
                 recoveryPeerWake = wakeId
-                finalSent = null; replyCompletion = null
+                finalSent = null; replyCompletion = null; finalAsrDelivery = null
                 wake()
             }
             8 -> {
@@ -437,6 +445,7 @@ internal class GlassesVoiceTransport(
                 val hadPeerPage = peerVoiceOpen
                 if (navigationExit.owns(wakeId)) diagnostic("navigation handoff: peer exit observed")
                 replyCompletion = null
+                finalAsrDelivery = null
                 nativeWrites.invalidateSession(); resetNavigationExit()
                 peerVoiceOpen = false
                 if (hadPeerPage) {
@@ -497,6 +506,7 @@ internal class GlassesVoiceTransport(
         // NativeReplyCompletion already consumed the real peer event exactly
         // once. No second last/advanced SID ledger or synthetic peer-open state.
         replyCompletion = null
+        finalAsrDelivery = null
         nativeWrites.invalidateSession()
         val ordinaryPeer = recoveryPeerWake == wakeId
         wakeId = UUID.randomUUID().toString()
@@ -511,9 +521,40 @@ internal class GlassesVoiceTransport(
         if (!NativeAnswerTurnPolicy.acceptAudio(nativeActive, wakeId, finalSent, replyCompletion != null)) return
         nativeWrites.invalidateContent()
         finalSent = expectedWake
-        send(0x0d, 4, JSONObject().put("rc", 1))
-        send(0x0d, 5, JSONObject().put("text", text).put("final", true))
-        send(0x0d, 4, JSONObject().put("rc", 2)); send(0x0d, 9, JSONObject().put("rc", 3))
+        val delivery = FinalAsrDelivery(expectedWake)
+        finalAsrDelivery = delivery
+        // The stock-compatible sequence is unchanged. Do not queue a later
+        // stage (or the answer) until the preceding write actually completed.
+        val frames = listOf(
+            4 to JSONObject().put("rc", 1),
+            5 to JSONObject().put("text", text).put("final", true),
+            4 to JSONObject().put("rc", 2),
+            9 to JSONObject().put("rc", 3)
+        )
+        fun sendStage(index: Int) {
+            if (finalAsrDelivery !== delivery || delivery.failed || index != delivery.nextIndex ||
+                index !in frames.indices || !nativeActive || wakeId != expectedWake ||
+                navigationExit.sent(expectedWake)) return
+            val (type, body) = frames[index]
+            send(0x0d, type, body) { success ->
+                if (finalAsrDelivery !== delivery || delivery.failed || wakeId != expectedWake ||
+                    index != delivery.nextIndex) return@send
+                if (!success) {
+                    delivery.failed = true
+                    delivery.afterWritten = null
+                    nativeWrites.invalidateSession()
+                    diagnostic("native final ASR: write failed; transcript tail and answer blocked")
+                    return@send
+                }
+                delivery.nextIndex++
+                if (delivery.allWritten) {
+                    val next = delivery.afterWritten
+                    delivery.afterWritten = null
+                    next?.invoke()
+                } else sendStage(index + 1)
+            }
+        }
+        sendStage(0)
     }
     /** Live, still-changing transcript on the native assistant page, as the official app streams it. */
     fun partial(text: String, expectedWake: String) {
@@ -528,6 +569,8 @@ internal class GlassesVoiceTransport(
             (navigationExit.owns(expectedWake) &&
                 (navigationHandoff == null || !ownsCurrentNativeCapture())) ||
             replyCompletion != null) return false
+        val finalAsr = finalAsrDelivery?.takeIf { it.wake == expectedWake }
+        if (finalAsr?.failed == true) return false
         if (navigationHandoff != null && !armNavigationExit(expectedWake, navigationHandoff)) return false
         // Preserve the normal reading window after answer writes; the independent
         // route fallback covers optional answer delivery that never completes.
@@ -578,7 +621,12 @@ internal class GlassesVoiceTransport(
         }
         // A queued live hypothesis must not follow the final answer.
         nativeWrites.invalidateContent()
-        sendReply(0)
+        // A fast local answer can arrive while the final ASR frame is still
+        // queued. Reserve the same one-shot reply, but start it only after the
+        // entire earlier sequence is written. Navigation's fallback remains
+        // independent and all deferred sends still check the current wake.
+        if (finalAsr != null && !finalAsr.allWritten) finalAsr.afterWritten = { sendReply(0) }
+        else sendReply(0)
         return !completion.failed
     }
     private fun send(protocol: Int, type: Int, body: JSONObject,
