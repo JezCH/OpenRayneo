@@ -14,6 +14,23 @@ import android.os.IBinder
 import android.os.Process
 import androidx.annotation.Keep
 
+/** One lease per successful start attempt, even when Android reuses a client binder.
+ * All access is serialized by the service monitor. A retired death callback
+ * cannot acquire authority over a later capture. */
+internal class PlaybackCaptureOwner<T : Any> {
+    class Lease<T : Any>(val client: T)
+    var current: Lease<T>? = null
+        private set
+
+    fun claim(client: T): Lease<T> {
+        check(current == null) { "Playback capture already owned" }
+        return Lease(client).also { current = it }
+    }
+
+    fun owns(lease: Lease<T>): Boolean = current === lease
+    fun retire(): Lease<T>? = current.also { current = null }
+}
+
 /**
  * Narrow, explicitly approved shell-only PCM service. Architecture reference:
  * scrcpy AudioPlaybackCapture (Apache-2.0) and AOSP AudioPolicyMix::mixMatch.
@@ -25,12 +42,12 @@ import androidx.annotation.Keep
 @SuppressLint("PrivateApi", "MissingPermission")
 class PlaybackCaptionUserService @Keep constructor(private val context: Context) : IPlaybackCaptionCapture.Stub() {
     private val appUid = context.applicationInfo.uid
-    private var owner: IBinder? = null
+    private val owners = PlaybackCaptureOwner<IBinder>()
+    private var ownerDeath: IBinder.DeathRecipient? = null
     private var record: AudioRecord? = null
     private var policy: Any? = null
     private var unregister: java.lang.reflect.Method? = null
     private val buffer = ShortArray(1600)
-    private val dead = IBinder.DeathRecipient { synchronized(this) { releaseLocked() } }
 
     private fun checkApp() {
         check(Process.myUid() == 2000 && Binder.getCallingUid() == appUid && appUid in 10000..99999) {
@@ -40,11 +57,17 @@ class PlaybackCaptionUserService @Keep constructor(private val context: Context)
 
     @Synchronized override fun startCapture(clientLifetime: IBinder) {
         checkApp()
-        check(record == null && owner == null) { "오디오 수집이 이미 실행 중입니다." }
+        check(record == null && owners.current == null) { "오디오 수집이 이미 실행 중입니다." }
         val identity = Binder.clearCallingIdentity()
         try {
-            clientLifetime.linkToDeath(dead, 0)
-            owner = clientLifetime
+            val lease = owners.claim(clientLifetime)
+            val death = IBinder.DeathRecipient {
+                synchronized(this) {
+                    if (owners.owns(lease)) releaseLocked()
+                }
+            }
+            ownerDeath = death
+            clientLifetime.linkToDeath(death, 0)
             installShellAttribution()
             val next = openRecord()
             record = next
@@ -89,8 +112,13 @@ class PlaybackCaptionUserService @Keep constructor(private val context: Context)
     }
 
     private fun releaseLocked() {
-        owner?.let { runCatching { it.unlinkToDeath(dead, 0) } }
-        owner = null
+        // Revoke before unlinking or touching resources: unlink may race a
+        // queued death notification, including one for the same binder.
+        val lease = owners.retire()
+        val death = ownerDeath
+        ownerDeath = null
+        if (lease != null && death != null)
+            runCatching { lease.client.unlinkToDeath(death, 0) }
         record?.let { next ->
             runCatching { if (next.recordingState == AudioRecord.RECORDSTATE_RECORDING) next.stop() }
             runCatching { next.release() }
