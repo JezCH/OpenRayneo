@@ -110,8 +110,11 @@ internal class RayneoConnection(private val context: Context, private val listen
         @Volatile var snapshot = SppRxSnapshot()
         val maxAckQueueMs = AtomicLong(0)
         val ackBatches = AtomicLong(0)
+        val writeFence = SppSocketWriteFence()
     }
     private var sppRxEvidence: SppRxEvidence? = null
+    private fun sppWriteAvailable(): Boolean =
+        ready && !bleOnly && socket != null && sppRxEvidence?.writeFence?.open == true
     val diagnosticScope: String get() = "g=$generation spp=$sppAttempt auth=$authenticationHandled ready=$ready"
     fun recordDiagnosticEnvironment() {
         environmentEvidence("user-marker")
@@ -531,7 +534,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                             // for automatic transport responses, otherwise BLE.
                             // Before authenticated SPP readiness (or while repairing
                             // it), preserve the BLE path. Never replay an ambiguous ACK.
-                            if (authenticationHandled && ready && !bleOnly && socket != null) {
+                            if (authenticationHandled && sppWriteAvailable()) {
                                 sendFrameInternal(ack, { true }, acknowledgement = true) { result ->
                                     result.onFailure { log("자동 확인 응답 SPP 전송 실패: ${it.javaClass.simpleName}") }
                                 }
@@ -612,7 +615,7 @@ internal class RayneoConnection(private val context: Context, private val listen
             earlyCapabilityStatus = if (bleWrites.size >= 32) "BLE 혼잡 · 대기열 배출 대기" else "BLE 크기 제한"
             // Preserve the prior known SPP path, only if the socket is already
             // available. A queued write is never sent again via another route.
-            if (ready) {
+            if (sppWriteAvailable()) {
                 val request = pendingCapability ?: return
                 pendingCapability = null
                 earlyCapabilityStatus = "BLE 전송 불가 · SPP 경유 응답"
@@ -888,6 +891,7 @@ internal class RayneoConnection(private val context: Context, private val listen
      * retry a new registration through this path or replay business traffic. */
     private fun sppFailed(connection: BluetoothSocket?, session: Int, reason: String, origin: String, metrics: String = "") {
         if (session != generation || socket !== connection) return
+        sppRxEvidence?.writeFence?.invalidate()
         evidence("link-spp", "event=failure origin=$origin $metrics")
         environmentEvidence("spp-failure")
         val peer = runCatching { expectedAddress?.let(adapter::getRemoteDevice) }.getOrNull()
@@ -1044,12 +1048,14 @@ internal class RayneoConnection(private val context: Context, private val listen
                     val acks = ProtocolCodec.transportAcknowledgements(frames)
                     val ackQueuedAt = android.os.SystemClock.elapsedRealtime()
                     if (acks.isNotEmpty()) io.execute(acknowledgement = true) {
-                        if (session != generation || socket !== connection) return@execute
+                        if (session != generation || socket !== connection || !readerEvidence.writeFence.open) return@execute
                         recordAckQueueDelay(readerEvidence, connection, session, ackQueuedAt)
                         try {
-                            writeSppWithDeadline(connection, session, "ack-write-timeout") {
-                                acks.forEach { connection.outputStream.write(it) }
-                                connection.outputStream.flush()
+                            readerEvidence.writeFence.writeIfOpen {
+                                writeSppWithDeadline(connection, session, "ack-write-timeout") {
+                                    acks.forEach { connection.outputStream.write(it) }
+                                    connection.outputStream.flush()
+                                }
                             }
                         } catch (error: Exception) {
                             main.post {
@@ -1066,6 +1072,9 @@ internal class RayneoConnection(private val context: Context, private val listen
                     }
                 }
             } catch (error: Exception) {
+                // The reader may observe a dead socket while the main owner
+                // is still busy. Preserve received frames, but fence new writes.
+                readerEvidence.writeFence.invalidate()
                 val origin = if (eof) "read-eof" else "read-exception"
                 val age = if (lastRead < 0L) -1L else android.os.SystemClock.elapsedRealtime() - lastRead
                 val metrics = "error=${error.javaClass.simpleName} bytes=$readBytes frames=$parsedFrames acks=$ackFrames lastReadAgeMs=$age ackQueueMaxMs=${readerEvidence.maxAckQueueMs.get()} ackBatches=${readerEvidence.ackBatches.get()} ${decoder.diagnosticState}"
@@ -1172,24 +1181,30 @@ internal class RayneoConnection(private val context: Context, private val listen
         check(ready && !bleOnly) { "이 기능은 완전한 RFCOMM 연결이 필요합니다. BLE-only 모드를 끄세요" }
         val session = generation
         val connection = checkNotNull(socket)
-        val readerEvidence = sppRxEvidence
+        val readerEvidence = checkNotNull(sppRxEvidence)
         val queuedAt = android.os.SystemClock.elapsedRealtime()
         io.execute(acknowledgement = acknowledgement) {
             // Cancellation is not an I/O failure: it must not trigger SPP recovery.
-            if (session != generation || socket !== connection) {
-                main.post { completion(Result.failure(IllegalStateException("SPP 연결이 변경되어 전송하지 않음"))) }
+            if (session != generation || socket !== connection || !readerEvidence.writeFence.open) {
+                main.post { completion(Result.failure(IllegalStateException("SPP 연결이 변경되거나 실패하여 전송하지 않음"))) }
                 return@execute
             }
             if (!runCatching { beforeWrite() }.getOrDefault(false)) {
                 main.post { completion(Result.failure(WriteNotSubmitted())) }
                 return@execute
             }
-            if (acknowledgement && readerEvidence != null)
+            if (acknowledgement)
                 recordAckQueueDelay(readerEvidence, connection, session, queuedAt)
             try {
-                writeSppWithDeadline(connection, session, if (acknowledgement) "ack-write-timeout" else "business-write-timeout") {
-                    connection.outputStream.write(frame)
-                    connection.outputStream.flush()
+                val written = readerEvidence.writeFence.writeIfOpen {
+                    writeSppWithDeadline(connection, session, if (acknowledgement) "ack-write-timeout" else "business-write-timeout") {
+                        connection.outputStream.write(frame)
+                        connection.outputStream.flush()
+                    }
+                }
+                if (!written) {
+                    main.post { completion(Result.failure(IllegalStateException("SPP 연결 실패로 전송하지 않음"))) }
+                    return@execute
                 }
                 main.post { completion(if (session == generation && socket === connection && ready) Result.success(Unit) else Result.failure(IllegalStateException("연결이 변경됨"))) }
             } catch (error: Exception) {
@@ -1221,6 +1236,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         generation++
         sppAttempt = 0
         bleRxBytes = 0L; bleRxFrames = 0L; bleRxAcks = 0L
+        sppRxEvidence?.writeFence?.invalidate()
         sppRxEvidence = null
         main.removeCallbacks(timeout)
         stopObservingBond()
