@@ -26,3 +26,25 @@ internal object SppWriteDeadline {
         }
     }
 }
+
+/** Shared by the reader, normal writer and priority receipt writer of one
+ * socket only. Publish a terminal failure before posting main-thread recovery;
+ * a queued write must never continue on that dead socket. A new socket gets
+ * a new fence. No claim of cancelling an already submitted write. */
+internal class SppSocketWriteFence {
+    @Volatile private var invalidated = false
+    val open: Boolean get() = !invalidated
+
+    fun invalidate() { invalidated = true }
+
+    fun writeIfOpen(write: () -> Unit): Boolean {
+        if (!open) return false
+        try {
+            write()
+            return true
+        } catch (failure: Exception) {
+            invalidate()
+            throw failure
+        }
+    }
+}
