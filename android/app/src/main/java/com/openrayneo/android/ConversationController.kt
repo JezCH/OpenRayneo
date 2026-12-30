@@ -1172,16 +1172,18 @@ internal class ConversationController(private val context: Context, private val 
         publish(state.copy(running = false, stopping = false, reprocessing = false, liveTranscriptOnly = false, segments = savedSegments, activeRecord = null, records = repository.records, status = finalMessage))
         closing = false
         if (disposed) { stopAfter = null; teardownAfterStop(); return }
-        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL && finished.segments.isNotEmpty()) {
-            // The record's own summary is written now, or — when its audio is still being read —
-            // owed here so the maintenance tick writes it once the transcript catches up. Before
-            // this, a record stopped with audio still pending was never summarized at all.
-            if (!finished.audioPending && !finished.processingPending) enqueueSummary(finished.id, "record_end")
-            else {
+        if (persisted && !rawWriteFailed && !metadataFailed && finished != null && finished.mode != ConversationMode.ENROLL &&
+            (finished.segments.isNotEmpty() || (finished.processingPending && finished.audioSamples > 0L))) {
+            // Remember this session's authorized summary obligation before attempting dispatch.
+            // A missing endpoint, pending transcript or blocked writer can reject enqueueSummary
+            // without running a pass; none of those means the record has been summarized.
+            if (SummaryDispatchPolicy.autoEnabled(settings.read().optString("memoryAutoSummary"))) {
                 owedTails += finished.id
                 while (owedTails.size > SummaryRetryLedger.MAX_RECORDS) owedTails.remove(owedTails.first())
+                if (!finished.audioPending && !finished.processingPending && finished.segments.isNotEmpty())
+                    enqueueSummary(finished.id, "record_end")
             }
-            scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON)
+            if (finished.segments.isNotEmpty()) scheduleDaySummaries(finished.source == ConversationSource.ALWAYS_ON)
         }
         val continuation = stopAfter; stopAfter = null; main.post {
             if (!disposed) { if (continuation != null) continuation() else stopped() }
@@ -1487,6 +1489,7 @@ internal class ConversationController(private val context: Context, private val 
             var message: String? = null
             var stop: SummaryPacing.Reason? = null
             var done = false
+            var skipped = false
             var failure: Exception? = null
             try {
                 val currentConfig = settings.read()
@@ -1496,7 +1499,8 @@ internal class ConversationController(private val context: Context, private val 
                 message = outcome?.message
                 stop = outcome?.stop
                 // Nothing left to read: the record's own summary now covers its speech.
-                done = outcome == null || outcome.done
+                skipped = outcome == null
+                done = outcome?.done == true
             } catch (error: Exception) {
                 failure = error
             }
@@ -1509,6 +1513,9 @@ internal class ConversationController(private val context: Context, private val 
                 val error = failure
                 when {
                     error != null -> reportRecordFailure(id, error)
+                    // No model pass ran. Keep the outstanding obligation without treating
+                    // a disabled setting or unavailable endpoint as a completed summary.
+                    skipped -> Unit
                     done -> forgetRecordRetry(id)
                     // A free window ended the pass after some parts landed: remember when asking
                     // again could go otherwise, and say so on the record's own line.
