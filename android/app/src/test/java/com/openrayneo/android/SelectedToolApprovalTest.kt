@@ -32,6 +32,25 @@ class SelectedToolApprovalTest {
         assertFalse(SelectedToolApproval.authorizes("native_navigation_start", "버거킹 청라점으로 길안내해줘", JSONObject().put("destination", "서울역")))
     }
 
+    @Test fun nearbyPoliteFormsGrantTheSameLocationApproval() {
+        // Polite counterparts of the existing generic-nearby endings: the same
+        // whole-utterance nearby request must reach the same authorization,
+        // while quoted/negated forms stay blocked by the guards above.
+        for (q in listOf("내 근처 약국 알려주세요", "내 근처 약국 검색해주세요",
+                "내 근처 약국 보여주세요", "주변 카페 찾아주세요")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, JSONObject())
+            assertTrue(q, args.optBoolean(SelectedToolApproval.INTERNAL_KEY))
+        }
+        // The weather-phrased parity forms of the same gate keep working too.
+        for (q in listOf("오늘 날씨 조회해주세요", "오늘 날씨 확인해주세요", "오늘 날씨 보여주세요")) {
+            assertTrue(q, SelectedToolApproval.authorizes("location_current", q, JSONObject()))
+        }
+        val before = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
+        for (q in listOf("내 근처 약국 알려주세요라고 말했어", "내 근처 약국 알려주지 마")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, before)
+            assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
+        }
+    }
     /**
      * The spoken variants from v1886 pass the same gate as the spaced wording, and only with the place
      * the current utterance states (2026-12-04 nav utterance slice).
