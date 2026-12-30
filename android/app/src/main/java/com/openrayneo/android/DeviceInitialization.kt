@@ -47,6 +47,13 @@ internal class RecorderReadbackDemand {
     fun reset() { revision = 0; settled = 0 }
 }
 
+/** Exact current-link Strix report: preserve the digits, remove only the stock label. */
+private val deviceFirmwarePattern = Regex("""^(?:Strix\s+OS\s+)?([0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9}\.[0-9]{1,9})$""")
+internal fun canonicalDeviceFirmwareVersion(value: Any?): String? =
+    (value as? String)?.takeIf { it.length in 1..128 }?.let {
+        deviceFirmwarePattern.matchEntire(it)?.groupValues?.get(1)
+    }
+
 internal data class DeviceInitialization(
     val attempted: Boolean = false,
     val clockSent: Boolean? = null,

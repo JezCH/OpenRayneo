@@ -271,8 +271,8 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
             }.isSuccess else null
             val version = runCatching {
                 requests.request(0x09, 1, null) { type, body ->
-                    type == 1 && body.opt("OsVersion") is String && body.optString("OsVersion").isNotBlank()
-                }?.optString("OsVersion")?.takeIf { it.length in 1..128 }
+                    type == 1 && canonicalDeviceFirmwareVersion(body.opt("OsVersion")) != null
+                }?.let { canonicalDeviceFirmwareVersion(it.opt("OsVersion")) }
             }
             report(InitializationFact.FIRMWARE, outcomeOf(version) { it != null }, epoch)
             Triple(readback, clock, version.getOrNull())
