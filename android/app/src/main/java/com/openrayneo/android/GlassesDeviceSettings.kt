@@ -550,10 +550,26 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         return status to settings
     }
     fun brightness(value: Int) { require(value in 1..17); apply("brightness_change", 2, 3, payload(value), "brightness") { settingIntsMatch(it.status, mapOf("brightness" to value)) } }
-    fun display(height: Int, distance: Int) {
-        require(height in 1..6 && distance in 1..3)
-        apply("display_config", 5, 6, payload(data = JSONObject().put("height", height).put("distance", distance).toString()), "displayConfig") {
-            settingIntsMatch(it.settings.optJSONObject("displayConfig"), mapOf("height" to height, "distance" to distance))
+    fun display(reviewed: DisplayPositionPolicy.Values, requested: DisplayPositionPolicy.Values) {
+        check(state.loaded)
+        require(reviewed.valid() && requested.valid())
+        fun values(settings: JSONObject?): DisplayPositionPolicy.Values? {
+            val group = settings?.optJSONObject("displayConfig") ?: return null
+            return DisplayPositionPolicy.Values(
+                exactInt(group.opt("height")) ?: return null,
+                exactInt(group.opt("distance")) ?: return null
+            ).takeIf { it.valid() }
+        }
+        perform {
+            val before = values(readLauncherSnapshot(4, "request_general_settings", "generalSettings",
+                requirePreferred = true, prefer = { values(it) != null }))
+                ?: error("화면 위치 전체 조회 실패 · 변경하지 않았습니다.")
+            val target = DisplayPositionPolicy.target(reviewed, requested, before)
+                ?: error("화면 위치 설정이 변경되었습니다. 현재 값을 확인한 뒤 다시 수정하세요.")
+            if (target == before) return@perform "화면 위치가 이미 요청값과 일치합니다."
+            applyBlocking("display_config", 5, 6,
+                payload(data = JSONObject().put("height", target.height).put("distance", target.distance).toString()),
+                "displayConfig") { snapshot -> values(snapshot.settings)?.let { it == target } }
         }
     }
     fun autoLock(seconds: Int) { require(seconds in listOf(5,10,15,25,40,60,120)); apply("auto_lock_time", 5, 6, payload(seconds), "autoLockTime") { settingIntsMatch(it.settings, mapOf("autoLockTime" to seconds)) } }
