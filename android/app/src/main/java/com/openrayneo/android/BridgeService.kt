@@ -3796,9 +3796,25 @@ internal class BridgeService : Service() {
         CompanionRecoveryAccess.live = ::admitCompanionWake
         CompanionRecoveryAccess.reconcile(this)
         PhoneNotificationForwarding.deliver = { preview ->
+            val capture = conversations.state
+            // A passive daily LifeLog can leave the HUD idle. The existing
+            // ambient-wake ownership predicate and notification sender already
+            // support that state; do not starve ordinary phone alerts all day.
+            // An active question, native handoff or other interactive output
+            // remains exclusive. Never stop recording or acquire a new page.
+            val passiveDaily = capture.running && !capture.stopping && !capture.reprocessing &&
+                capture.mode == ConversationMode.DAILY && capture.activeRecord != null &&
+                ambientWakeCurrent(ConversationSource.ALWAYS_ON) &&
+                !ambientWakeBusy() && !voiceTransport.peerVoiceOpen && !wakePending &&
+                nativeStartProbe == null && !nativeRouteWaiting && phoneNavigationHandoff == null &&
+                realtimeNavigationHandoff == null && !state.nativeNavigationClosePending &&
+                !navigation.enabled && !mediaCaptionState.busy && !speechOutput.speaking &&
+                !agent.running && !codex.running
             if (destroyed || !foreground || state.link.phase != LinkPhase.FULL || state.disconnecting ||
                 state.intent != DisplayIntent.Idle || state.session != null || teleprompter.state.active != null ||
-                teleprompter.state.busy || conversations.state.running || translator.active || voiceTransport.nativeActive) false
+                teleprompter.state.busy ||
+                !NotificationDeliveryGate.captureAllows(capture.running, capture.stopping, passiveDaily) ||
+                translator.active || voiceTransport.nativeActive) false
             else runCatching { sendCompanionNotification(preview.title, preview.body, phoneSource = preview) }.getOrDefault(false)
         }
         dispatch(GlassesEvent.NavigationChanged(navigationSnapshot()))

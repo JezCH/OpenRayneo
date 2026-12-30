@@ -54,6 +54,10 @@ internal class NotificationDeliveryGate {
     }
 
     companion object {
+        /** An explicitly current passive daily capture is not an interactive HUD owner. */
+        fun captureAllows(running: Boolean, stopping: Boolean, passiveDaily: Boolean): Boolean =
+            !stopping && (!running || passiveDaily)
+
         private const val MIN_INTERVAL_MS = 3_000L
         // Stock Android ingress suppresses identical posts for 5s; its downstream
         // window is not fully recovered. Retain our existing 60s protection for
