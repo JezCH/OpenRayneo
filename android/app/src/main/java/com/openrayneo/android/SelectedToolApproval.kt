@@ -33,13 +33,13 @@ internal object SelectedToolApproval {
             Regex("^(?:지금|현재)?(?:내가|나는|난|여기가|여기)?어디(?:야|인지|에있어|에있는지|에있는거야|에있니|있는지)?(?:" + action + ")?$").matches(text)) return true
         if (listOf("기준", "에서", "까지", "인근의", "근처의").any { text.contains(it) }) return false
         val generic = "(?:약국|편의점|병원|식당|음식점|카페|주유소|화장실|주차장|버스정류장|지하철역|은행|마트)"
-        val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아주세요|검색해줘|알려줘|보여줘|어디야|어디있어)?"
+        val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아주세요|검색해줘|검색해주세요|알려줘|알려주세요|보여줘|보여주세요|어디야|어디있어)?"
         // Generic nearby requests have no alternative reference place.
         if (Regex("^(?:내근처|내주변|지금근처|여기근처|이근처|이주변|내게가까운|근처|주변|가까운|가장가까운|인근)" + generic + find + "$").matches(text)) return true
         val englishGeneric = "(?:pharmacy|pharmacies|cafe|cafes|restaurant|restaurants|hospital|hospitals|conveniencestore|conveniencestores|parking|gasstation|gasstations|restroom|restrooms)"
         if (Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?(?:nearby|closest|nearest)" + englishGeneric + "$").matches(text) ||
             Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?" + englishGeneric + "nearme$").matches(text)) return true
-        return Regex("^(?:오늘|지금|현재|우리동네)?날씨(?:를|는|가)?(?:알려줘|알려주세요|확인해줘|어때|조회해줘|보여줘)?$").matches(text)
+        return Regex("^(?:오늘|지금|현재|우리동네)?날씨(?:를|는|가)?(?:알려줘|알려주세요|확인해줘|확인해주세요|어때|조회해줘|조회해주세요|보여줘|보여주세요)?$").matches(text)
     }
 
     fun authorizes(name: String, question: String, args: JSONObject): Boolean {
