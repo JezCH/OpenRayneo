@@ -2657,6 +2657,8 @@ internal class BridgeService : Service() {
     private var hostCapabilityDirty = false
     private var hostCapabilityRetryAt = 0L
     @Volatile private var peerCapabilityRevision = 0L
+    @Volatile private var peerCapabilityAwaiting = false
+    private var peerCapabilityQueryGeneration: Int? = null
     var peerCapabilityStatus = "현재 연결의 기능 조회 대기"; private set
     /** The socket can remain open during graceful close. Recheck at actual dispatch,
      * not only when the main thread enqueues a capability message. */
@@ -2664,24 +2666,41 @@ internal class BridgeService : Service() {
         val current = state
         return !destroyed && current.link.phase == LinkPhase.FULL && !current.disconnecting
     }
-    private fun queryPeerCapabilities() {
+    private fun queryPeerCapabilities(retry: Boolean = false) {
         if (!capabilityWriteAllowed()) return
+        val generation = connection.connectionGeneration
+        if (!initialization.beginCapabilityGeneration(generation)) return
         val revision = ++peerCapabilityRevision
-        peerCapabilityStatus = "기기 지원 기능 조회 중"
+        peerCapabilityQueryGeneration = generation
+        peerCapabilityAwaiting = true
+        peerCapabilityStatus = if (retry) "기기 지원 기능 재조회 중 · 이전 $peerCapabilityStatus"
+            else "기기 지원 기능 조회 중"
+        fun current() = capabilityWriteAllowed() && generation == connection.connectionGeneration &&
+            revision == peerCapabilityRevision && peerCapabilityAwaiting
+        var sendFailed = false
+        fun failed() {
+            if (!current()) return
+            sendFailed = true
+            peerCapabilityStatus = "조회 전송 실패"
+            notifyUI()
+        }
         runCatching {
-            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535),
-                { capabilityWriteAllowed() && revision == peerCapabilityRevision }) { result ->
-                if (!capabilityWriteAllowed() || revision != peerCapabilityRevision) return@sendFrame
-                if (result.isFailure && peerCapabilityStatus == "기기 지원 기능 조회 중") {
-                    peerCapabilityStatus = "조회 전송 실패"
+            connection.sendFrame(ProtocolCodec.capabilityQuery(capabilitySequence++ and 65535), ::current) { result ->
+                if (result.isFailure) failed()
+            }
+        }.onFailure { failed() }
+        // One bounded read-only re-query, using the existing five-second interval.
+        // A decoded current-link response (including error/empty) or a registry
+        // notification cancels retries; neither establishes request correlation.
+        main.postDelayed({
+            if (current()) {
+                if (!sendFailed) peerCapabilityStatus = "5초 내 기기 기능 회신 미확인"
+                if (!retry) queryPeerCapabilities(retry = true)
+                else {
+                    peerCapabilityAwaiting = false
+                    peerCapabilityStatus += " · 재조회 종료"
                     notifyUI()
                 }
-            }
-        }.onFailure { peerCapabilityStatus = "조회 전송 실패" }
-        main.postDelayed({
-            if (capabilityWriteAllowed() && revision == peerCapabilityRevision && peerCapabilityStatus == "기기 지원 기능 조회 중") {
-                peerCapabilityStatus = "5초 내 기기 기능 회신 미확인"
-                notifyUI()
             }
         }, 5_000)
         notifyUI()
@@ -2700,8 +2719,14 @@ internal class BridgeService : Service() {
         if (message.type == 2 || message.type == 3) {
             val reply = initialization.observePeerCapability(generation, message.type,
                 PeerCapabilityObservation(message.result, message.capabilities, source), preFull = early)
-            if (reply && full && peerCapabilityStatus == "기기 지원 기능 조회 중") {
-                peerCapabilityStatus = "조회 중 기기 기능 회신 관측 · ${message.result} · ${message.capabilities.size}개 · 상관/적용 미확인"
+            if (full && peerCapabilityQueryGeneration == generation) {
+                if (reply) {
+                    peerCapabilityAwaiting = false
+                    peerCapabilityStatus = "기기 기능 회신 관측 · ${message.result} · ${message.capabilities.size}개 · 상관/적용 미확인"
+                } else if (peerCapabilityAwaiting) {
+                    peerCapabilityAwaiting = false
+                    peerCapabilityStatus = "기기 기능 변경 통지 관측 · ${message.capabilities.size}개 · 조회 응답/적용 미확인"
+                }
             }
             notifyUI()
             return
@@ -2716,6 +2741,8 @@ internal class BridgeService : Service() {
         hostCapabilityDirty = false
         hostCapabilityRetryAt = 0L
         peerCapabilityRevision++
+        peerCapabilityAwaiting = false
+        peerCapabilityQueryGeneration = null
         capabilityStatus = "현재 연결의 협상 요청 미수신"
         peerCapabilityStatus = "현재 연결의 기능 조회 대기"
     }
