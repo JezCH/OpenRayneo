@@ -112,14 +112,20 @@ internal class TeleprompterFollow(private val context: Context,
     private fun tick(s: Session, epoch: Long) {
         main.postDelayed({
             if (!current(s, epoch)) return@postDelayed
-            if (!s.allowed()) { suspend("따라 읽기 중지: 화면 또는 연결 변경"); return@postDelayed }
-            val a = audio.state
-            val now = SystemClock.elapsedRealtime()
-            if (a.error != null || now - (a.lastAudio.takeIf { it > 0 } ?: s.started) > 10_000L) {
-                suspend(a.error ?: "따라 읽기 음성 수신 없음. 일시정지 후 재개하세요")
-                return@postDelayed
+            // A throwing allowed()/audio read must stop this follow session, not
+            // crash the main thread and the whole bridge with it.
+            try {
+                if (!s.allowed()) { suspend("따라 읽기 중지: 화면 또는 연결 변경"); return@postDelayed }
+                val a = audio.state
+                val now = SystemClock.elapsedRealtime()
+                if (a.error != null || now - (a.lastAudio.takeIf { it > 0 } ?: s.started) > 10_000L) {
+                    suspend(a.error ?: "따라 읽기 음성 수신 없음. 일시정지 후 재개하세요")
+                    return@postDelayed
+                }
+                tick(s, epoch)
+            } catch (error: Exception) {
+                if (current(s, epoch)) runCatching { suspend("따라 읽기 점검 실패: ${error.message}") }
             }
-            tick(s, epoch)
         }, 500L)
     }
     /** A deliberate one-cue correction uses the same document and transport.
