@@ -3451,6 +3451,15 @@ internal class BridgeService : Service() {
             main.postDelayed(this, 30_000)
         }
     }
+    // One failing poll must not skip the other polls on this 1 Hz tick (notification, navigation,
+    // recorder, import) or leave the app stuck mid-state; log each distinct failure once.
+    private val tickFailureLogged = HashSet<String>()
+    private inline fun tickStep(name: String, block: () -> Unit) {
+        try { block() } catch (error: Exception) {
+            if (tickFailureLogged.size < 64 && tickFailureLogged.add(name + error.javaClass.name))
+                onLog("주기 점검 오류 · $name · ${error.javaClass.simpleName}: ${error.message}")
+        }
+    }
     private val audioRefresh = object : Runnable {
         override fun run() {
             if (navigation.enabled) {
@@ -3478,32 +3487,32 @@ internal class BridgeService : Service() {
                 ambientWakeStatus = "후속 질문 시간 만료 · 다음 호출 대기"; notifyUI()
             }
             if (wakePending && (state.link.phase != LinkPhase.FULL || state.disconnecting || state.intent != DisplayIntent.Idle || conversations.state.running || translator.active || voiceTransport.nativeActive)) cancelKoreanWake()
-            pollNavigationSwitch()
-            pollVoiceNavigation()
-            pumpNativeNavigation()
-            pollKakaoChoice()
-            pollNativeRouteFailureNotice()
-            if (resumeAfterNativeNavigation) resumeBackground()
+            tickStep("pollNavigationSwitch") { pollNavigationSwitch() }
+            tickStep("pollVoiceNavigation") { pollVoiceNavigation() }
+            tickStep("pumpNativeNavigation") { pumpNativeNavigation() }
+            tickStep("pollKakaoChoice") { pollKakaoChoice() }
+            tickStep("pollNativeRouteFailureNotice") { pollNativeRouteFailureNotice() }
+            tickStep("resumeBackground") { if (resumeAfterNativeNavigation) resumeBackground() }
             // Reflect actual source availability on the stock reciprocal
             // feature registry, not merely the peer's navigation profile.
-            syncHostCapabilities()
-            content.pollPeerWeather()
+            tickStep("syncHostCapabilities") { syncHostCapabilities() }
+            tickStep("content.pollPeerWeather") { content.pollPeerWeather() }
             if (nativeOfflineImport.busy && (conversations.state.running || conversations.state.stopping ||
                     voiceTransport.nativeActive || voiceTransport.source != null || translator.active ||
                     mediaCaptionState.busy || prompterReserved || nativeStartProbe != null ||
                     migration.state.busy || navigation.enabled)) nativeOfflineImport.cancel()
-            nativeOfflineImport.poll()
-            nativeLiveRecorder.poll()
-            pollAutomaticRecordingCompletion()
-            pollNavigationVoiceHandoff()
-            pollNativeWakeOwnership()
-            pollEndedNavigation()
+            tickStep("nativeOfflineImport.poll") { nativeOfflineImport.poll() }
+            tickStep("nativeLiveRecorder.poll") { nativeLiveRecorder.poll() }
+            tickStep("pollAutomaticRecordingCompletion") { pollAutomaticRecordingCompletion() }
+            tickStep("pollNavigationVoiceHandoff") { pollNavigationVoiceHandoff() }
+            tickStep("pollNativeWakeOwnership") { pollNativeWakeOwnership() }
+            tickStep("pollEndedNavigation") { pollEndedNavigation() }
             // A missed read-only negotiation gets at most one correlated
             // retry per authenticated connection; explicit rejects are terminal.
-            negotiateNativeNavigation()
+            tickStep("negotiateNativeNavigation") { negotiateNativeNavigation() }
             // Reuse existing tick for loss of recent PCM; no extra monitoring loop.
-            collectFeatureDiagnostics()
-            updateNotification()
+            tickStep("collectFeatureDiagnostics") { collectFeatureDiagnostics() }
+            tickStep("updateNotification") { updateNotification() }
             main.postDelayed(this, 1_000)
         }
     }
