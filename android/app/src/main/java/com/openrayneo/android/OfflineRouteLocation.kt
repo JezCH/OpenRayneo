@@ -240,6 +240,10 @@ internal object OfflineRouteLocation {
             override fun run() {
                 synchronized(guard) {
                     if (closed.get()) return
+                    // A throw from any one provider/policy read must not end the
+                    // 2 s watchdog: it is the only thing that re-arms a revoked GPS
+                    // request, so a dead loop would freeze navigation silently.
+                    try {
                     val now = SystemClock.elapsedRealtime()
                     renew(now)
                     val allowed = precise(context) && runCatching { manager.isLocationEnabled }.getOrDefault(false)
@@ -285,6 +289,9 @@ internal object OfflineRouteLocation {
                         }
                         lastStatus = status
                         lastHealthAt = now
+                    }
+                    } catch (e: Exception) {
+                        runCatching { emit("gps-watch-health-error reason=${e.javaClass.simpleName}") }
                     }
                     if (!closed.get()) handler.postDelayed(this, 2_000L)
                 }
