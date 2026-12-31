@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 import {Column,Row,Stack,Text,Space,Image,UIScene,KeyEvent,appContext,state,timers,type InputEvent,type UI,type State} from 'rapp'
-import {HUD,METRICS,CORE_LABELS,clockSnapshot,selectView,boundedPage,valueFont,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
+import {METRICS,CORE_LABELS,clockSnapshot,selectView,boundedPage,valueFont,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
 import {pairing,readHome,linkStatus} from './homeLink.ts'
-const INK=0x44ff66,BLACK=0x000000,DIM=0x174f22,MID=0x2ca544
+const INK=0x44ff66,BLACK=0x000000,MID=0x2ca544
 const update=<T extends string|number>(leaf:{get():T;set(v:T):void},value:T)=>{if(leaf.get()!==value)leaf.set(value)}
 function art(name:string,w:number,h:number):UI{return Image({res:'@icons/'+name+'.svg',fit:'fit'}).style({width:w,height:h})}
-function rule(w:number,h:number,color:number):UI{return Column({},[]).style({width:w,height:h,background:color})}
 class Slot {
   readonly label=state('');readonly value=state('');readonly visible=state<number>(0)
   readonly icon=state('@icons/hud_weather.svg')
@@ -143,7 +142,7 @@ export class EdithHomeScene extends UIScene {
   private opticalMain():UI {
     return Row({align:'center'},[
       Column({align:'center'},[
-        Image({res:'@icons/hud_core.svg',fit:'fit'}).style({width:100,height:54,opacity:this.coreLight}),
+        Image({res:'@icons/hud_core.svg',fit:'fit'}).style({width:81,height:54,opacity:this.coreLight}),
         Text({str:this.coreLabel,maxLines:1,align:'center'}).style({width:116,height:18,fontSize:15,textColor:INK})
       ]).style({width:120,height:72}),
       Space(12),

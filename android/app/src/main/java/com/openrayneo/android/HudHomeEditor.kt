@@ -231,7 +231,7 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
         val c = drawContext.canvas.nativeCanvas
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
         val ink = 0xff44ff66.toInt(); val mid = 0xff2ca544.toInt()
-        fun text(value: String, x: Float, y: Float, w: Float, h: Float, font: Float, color: Int, center: Boolean = false) {
+        fun text(value: String, x: Float, y: Float, w: Float, h: Float, font: Float, color: Int, center: Boolean = false, end: Boolean = false) {
             p.color = color; p.textSize = font; p.typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL)
             p.textAlign = Paint.Align.LEFT
             var v = value
@@ -240,7 +240,7 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
                 v = v.take(n.coerceAtLeast(0)) + "…"
             }
             c.save(); c.clipRect(x,y,x+w,y+h)
-            val offset = if (center) (w - p.measureText(v))/2f else 0f
+            val offset = if (center) (w - p.measureText(v))/2f else if (end) w - p.measureText(v) else 0f
             c.drawText(v, x+offset, y+(h-p.ascent()-p.descent())/2f, p); c.restore()
         }
         fun asset(id: Int, x: Int, y: Int, w: Int, h: Int, alpha: Float = 1f) {
@@ -269,13 +269,13 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             HudHomeStyle.QUIET -> R.drawable.hud_quiet
         }, 0, 0, 540, 220)
         text("E D I T H",34f,8f,218f,24f,20f,ink)
-        text(frame.facts.header,278f,8f,230f,24f,18f,ink)
+        text(frame.facts.header,278f,8f,230f,24f,18f,ink,end = true)
         if (style == HudHomeStyle.QUIET) {
             text(time,16f,50f,508f,80f,56f,ink,true)
             text("$date $day",16f,130f,508f,30f,20f,mid,true)
         } else {
             if (style == HudHomeStyle.OPTICAL) {
-                asset(R.drawable.hud_core,26,36,100,54,frame.facts.core.brightness)
+                asset(R.drawable.hud_core,36,36,81,54,frame.facts.core.brightness)
                 text(frame.facts.core.label,18f,90f,116f,18f,15f,ink,true)
                 text("현재 시각",148f,39f,194f,18f,15f,mid)
                 text(time,148f,57f,194f,48f,44f,ink)
