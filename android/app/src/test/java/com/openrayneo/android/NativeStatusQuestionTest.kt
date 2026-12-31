@@ -56,6 +56,38 @@ class NativeStatusQuestionTest {
             NativeStatusQuestion.parseExplicit("휴대폰 상태 보여주세요"))
     }
 
+    @Test fun politeQuestionEndingsParse() {
+        // Exact polite counterparts of the informal question endings the firmware,
+        // navigation and phone-status patterns already accept (몇버전이야/뭐야/어때/돼/됐어).
+        // The phone-battery pattern in the same file already accepts 얼마예요 forms.
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("안경 펌웨어 몇버전이에요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 몇이에요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 뭐예요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 무엇이에요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("지금 펌웨어 버전 어떻게돼요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 어떤버전인데요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("순정 내비게이션 연동 상태 어때요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 연동 상태 돼요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 연결 상태 됐어요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_STATUS,
+            NativeStatusQuestion.parseExplicit("휴대폰 상태 어때요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_STATUS,
+            NativeStatusQuestion.parseExplicit("휴대폰 상태 어떻게돼요"))
+        // Mutation and compound forms stay rejected; these are read-only questions.
+        assertNull(NativeStatusQuestion.parseExplicit("펌웨어 업데이트해주세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("내비게이션 연동 상태 삭제해주세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 상태 어때요 그리고 충전해줘"))
+    }
+
     @Test fun existingHaeJwoFormsStillParse() {
         assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
             NativeStatusQuestion.parseExplicit("이디스 상태 알려줘"))
