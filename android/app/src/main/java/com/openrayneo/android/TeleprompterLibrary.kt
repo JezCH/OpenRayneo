@@ -143,7 +143,18 @@ internal class TeleprompterLibrary(private val context: Context, private val req
         }
     }
 
+    /** One unexpected exception (clock/timeline/permission callbacks) must not silently end the
+     * 350 ms loop while the UI still says lyrics are syncing. Fail closed and say so instead. */
     private fun tickTimed(session: TimedSession) {
+        try {
+            tickTimedBody(session)
+        } catch (e: Exception) {
+            android.util.Log.w("TeleprompterLibrary", "timed lyric tick failed: ${e.javaClass.simpleName}")
+            if (timed === session) runCatching { haltTimed("가사 동기화 내부 오류 · 중지 후 다시 시작") }
+        }
+    }
+
+    private fun tickTimedBody(session: TimedSession) {
         if (timed !== session) return
         if (state.active != session.id || session.generation != followGeneration) {
             timed = null
