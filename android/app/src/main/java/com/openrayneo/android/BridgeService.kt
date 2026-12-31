@@ -6927,8 +6927,16 @@ internal class BridgeService : Service() {
         if (agent.running || voiceTransport.nativeActive || voiceTransport.peerVoiceOpen || speechOutput.speaking ||
             state.intent != DisplayIntent.Idle || state.session != null) return
         pendingRealtimeCaptionStart = null
-        runCatching { startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean) }
+        runCatching { startAiRealtimeCaption() }
             .onFailure { onLog("실시간 자막 시작 실패: ${it.message ?: "알 수 없는 오류"}") }
+    }
+
+    // Explicit AI request may reuse the same bundled, local-only cold preparation
+    // already used by native 0x13. Never bypass capture, ownership, ASR or consent.
+    private fun startAiRealtimeCaption() {
+        pendingRealtimeCaptionStart = null
+        checkRealtimeCaption(RealtimeCaptionRequest.AmbientKorean, requirePrepared = false)
+        startCaptionMode(false, false, autoKorean = true, prepareBundledKorean = true)
     }
 
     fun startRealtimeCaption(request: RealtimeCaptionRequest, resultCode: Int? = null, consent: Intent? = null) {
@@ -7457,7 +7465,8 @@ internal class BridgeService : Service() {
     }
 
     fun startKoreanWake(allowAI: Boolean, keyword: Boolean = false) = startCaptionMode(true, allowAI, keyword)
-    private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false) {
+    private fun startCaptionMode(wake: Boolean, allowAI: Boolean, keyword: Boolean = false, autoKorean: Boolean = false,
+                                 prepareBundledKorean: Boolean = false) {
         requireNativeRecorderFree()
         check(foreground && state.link.phase == LinkPhase.FULL && !state.disconnecting) { "먼저 안경을 완전히 연결하세요" }
         check(state.canSelectPhoneCaption(voiceTransport.peerVoiceOpen) &&
@@ -7476,7 +7485,7 @@ internal class BridgeService : Service() {
             val options = KoreanWakeOptions.from(config.optString("wakePhrases"), config.optString("wakeSeconds"), config.optString("wakeFollowSeconds"))
             wakeResult = "호출 대기 · ${options.listenSeconds}초 · " + options.phrases.joinToString(" / ")
             translator.startWake(config, keyword) { question -> handleKoreanWake(question, allowAI) }
-        } else if (autoKorean) translator.startAmbientKorean(settings.read()) else translator.start(config, captions = true)
+        } else if (autoKorean) translator.startAmbientKorean(settings.read(), prepareBundled = prepareBundledKorean) else translator.start(config, captions = true)
         if (wake) dispatch(GlassesEvent.StartCaption)
         else {
             dispatch(GlassesEvent.StartNativeSubtitle(NativeSubtitleStart.phone(if (autoKorean) "ko-KR" else NativeSpeechLanguage.source(config))))
@@ -9784,10 +9793,10 @@ internal class BridgeService : Service() {
             "realtime_caption_control" -> {
                 when (args.getString("action").trim().lowercase()) {
                     "start" -> {
-                        checkRealtimeCaption(RealtimeCaptionRequest.AmbientKorean, requirePrepared = true, allowActiveAgent = true)
+                        checkRealtimeCaption(RealtimeCaptionRequest.AmbientKorean, requirePrepared = false, allowActiveAgent = true)
                         if (!agent.running && !voiceTransport.nativeActive && !voiceTransport.peerVoiceOpen &&
                             !speechOutput.speaking && state.intent == DisplayIntent.Idle && state.session == null) {
-                            startRealtimeCaption(RealtimeCaptionRequest.AmbientKorean)
+                            startAiRealtimeCaption()
                             completion(Result.success(JSONObject().put("started", true).put("mode", "unified_realtime_caption").put("status", translator.status)))
                         } else {
                             pendingRealtimeCaptionStart = PendingRealtimeCaptionStart(linkEpoch, SystemClock.elapsedRealtime())
