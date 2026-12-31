@@ -7384,8 +7384,17 @@ internal class BridgeService : Service() {
         stopMediaCaption()
     }
 
-    fun mediaCaptureStats(id: String, samples: Long, dropped: Long, rms: Double, firstPcmMs: Long?, heard: Boolean) {
-        if (mediaCaptionState.id != id || mediaCaptionState.phase != MediaCapturePhase.CAPTURING) return
+    fun mediaCaptureStats(id: String, samples: Long, dropped: Long, rms: Double, firstPcmMs: Long?, heard: Boolean, terminal: Boolean = false) {
+        if (mediaCaptionState.id != id) return
+        if (terminal) {
+            // Last worker totals may arrive after stop was requested or before the
+            // STARTING callback. Update counters only; never revive a capture.
+            if (mediaCaptionState.phase !in setOf(MediaCapturePhase.STARTING, MediaCapturePhase.CAPTURING, MediaCapturePhase.STOPPING)) return
+            mediaCaptionState = mediaCaptionState.copy(samples = samples, dropped = dropped, rms = rms,
+                firstPcmMs = firstPcmMs, heardNonzero = heard)
+            return
+        }
+        if (mediaCaptionState.phase != MediaCapturePhase.CAPTURING) return
         mediaCaptionState = mediaCaptionState.copy(samples = samples, dropped = dropped, rms = rms,
             firstPcmMs = firstPcmMs, heardNonzero = heard,
             detail = when {
@@ -7438,7 +7447,7 @@ internal class BridgeService : Service() {
         // attempt (and every later snapshot) starts from zero instead of this attempt's
         // totals. The ASR final count belongs to this attempt until the state is cleared.
         val automatic = automaticCaptureId == id
-        val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, if (automatic) 0 else translator.mediaFinalCount, reason)
+        val (summary, cleared) = MediaCaptureDiagnostics.close(mediaCaptionState, mediaCaptureEpoch, translator.mediaFinalCount, reason, automatic, automaticNormalStop)
         mediaCaptionState = if (automatic) MediaCaptionState() else cleared
         mediaCaptureEpoch = 0L
         if (automatic) {
@@ -9873,7 +9882,7 @@ internal class BridgeService : Service() {
             diagnosticEvent("navigation-capability", nativeNavCapabilityStatus, true)
             diagnosticEvent("navigation-setup", "provider=${selectedNativeProvider() ?: "none"} configured=${configuredNativeProvider()} operational=${offlineProviderAvailable()} precise=${checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED} locationService=${foreground && (foregroundServiceType and ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION) != 0} gps=${offlineGpsEnabled()} facts=${initialization.summary()} recorder=${deviceSettings.state.initialization.recorder} idle=${nativeNavigationMutationIdle()} ownership=${state.ownership}", true)
             diagnosticEvent("recording", "source=${c.source} mode=${c.mode} running=${c.running} stopping=${c.stopping} modelReady=${c.modelReady} firstFinalMs=${firstLiveFinalMs ?: -1} decoded=${c.decodedSeconds > 0} activeRecord=${c.activeRecord != null} transcriptOnly=${c.liveTranscriptOnly} error=${c.recordError}", true)
-            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
+            diagnosticEvent("caption", "active=${translator.active} caption=${translator.captionOnly} partial=${translator.diagnosticPartialSeen} final=${translator.diagnosticFinalSeen} asrStarted=${translator.diagnosticRoundStarted} retries=${translator.diagnosticFailures} " + MediaCaptureDiagnostics.caption(mediaCaptionState, translator.mediaFinalCount, automaticCaptureId == mediaCaptionState.id && automaticCaptureId != null) + NexusTimeline.mediaRunTag(mediaCaptionState.id), true)
             if (translator.active) diagnosticEvent("caption-latency", translator.diagnosticCaptionTiming, true)
             if (mediaCaptionState.busy) diagnosticEvent("media-asr-timing", translator.mediaTimingSummary(), true)
             // Existing state owners publish typed outcomes; never export notice,

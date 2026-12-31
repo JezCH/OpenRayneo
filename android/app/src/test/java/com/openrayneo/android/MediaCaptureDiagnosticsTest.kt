@@ -122,4 +122,37 @@ class MediaCaptureDiagnosticsTest {
         assertTrue(t.entries().contains("1 | caption-session | epoch=1 end=system-revoke samples=0"))
         assertEquals(0, t.droppedByCategory()["caption-session"] ?: 0)
     }
+
+    @Test fun sharedPlaybackCannotClaimDedicatedAsrFinalsOrNormalStopFailure() {
+        val state = capturing(96_000, 0, 120, true)
+        val idle = MediaCaptureDiagnostics.close(state, 90L, 7, "미디어 재생 대기", true, true).first
+        assertTrue(idle, idle.contains("end=automatic-idle"))
+        assertTrue(idle, idle.endsWith("final=-1 asrAttribution=shared"))
+        assertTrue(MediaCaptureDiagnostics.caption(state, 7, true).endsWith("mediaFinal=-1 mediaAsrAttribution=shared"))
+        assertTrue(MediaCaptureDiagnostics.close(state, 90L, 7, "미디어 재생 대기", true, false).first.contains("end=error"))
+        assertTrue(MediaCaptureDiagnostics.close(state, 90L, 7, "미디어 재생 대기", false, true).first.contains("end=error"))
+        assertTrue(MediaCaptureDiagnostics.close(state, 90L, 7, "내부 재생음 읽기 오류 (-3)", true, true).first.contains("end=error"))
+        assertTrue(MediaCaptureDiagnostics.close(state, 90L, 7, "재생음 PCM 대기 시간 초과 · 주변 자막 유지", true).first.contains("end=start-timeout"))
+        assertTrue(MediaCaptureDiagnostics.close(state, 90L, 7, "재생음 권한 또는 연결 종료", true).first.contains("end=automatic-source-unavailable"))
+    }
+
+    @Test fun sharedTerminalUnknownFinalSurvivesTimelineProjection() {
+        val line = MediaCaptureDiagnostics.close(capturing(96_000, 0, 120, true), 90L, 7,
+            "미디어 재생 대기", true, true).first
+        val report = "[Diagnostic window] limit=400 perCategory=120 retained=1 oldest=1 dropped=0; a missing event may have been dropped by this bound, not never emitted\n" +
+            "[Nexus retained problem observations v1]\n[Nexus retained problem observations end]\n" +
+            "1 | caption-session | $line\n"
+        val view = checkNotNull(NexusTimeline.read(report))
+        assertEquals(0, view.malformed)
+        assertEquals(1, view.events.size)
+        assertTrue(view.events.single().facts.contains("end=automatic-idle"))
+        assertTrue(view.events.single().facts.contains("final=unknown asrAttribution=shared"))
+        assertNull(DiagnosticIncidentKind.classify("caption-session", line))
+        val unavailable = MediaCaptureDiagnostics.close(capturing(0, 0, null, false), 90L, 0,
+            "재생음 권한 또는 연결 종료", true).first
+        assertEquals(DiagnosticIncidentKind.CAPTURE_ERROR, DiagnosticIncidentKind.classify("caption-session", unavailable))
+        val unsupported = MediaCaptureDiagnostics.close(capturing(0, 0, null, false), 90L, 0,
+            "자동 재생음 설정 미지원", true, true).first
+        assertEquals(DiagnosticIncidentKind.CAPTURE_ERROR, DiagnosticIncidentKind.classify("caption-session", unsupported))
+    }
 }

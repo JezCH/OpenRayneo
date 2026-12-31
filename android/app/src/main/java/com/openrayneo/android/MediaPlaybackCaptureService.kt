@@ -280,47 +280,52 @@ internal class MediaPlaybackCaptureService : Service() {
         var lastReport = 0L
         var firstPcm: Long? = null
         var nonzero = false
-        while (!stopping) {
-            val count = read(pcm)
-            if (count < 0) error("내부 재생음 읽기 오류 ($count)")
-            if (stopping) break
-            val now = SystemClock.elapsedRealtime()
-            if (count == 0) {
+        try {
+            while (!stopping) {
+                val count = read(pcm)
+                if (count < 0) error("내부 재생음 읽기 오류 ($count)")
+                if (stopping) break
+                val now = SystemClock.elapsedRealtime()
+                if (count == 0) {
+                    if (now - lastReport >= 500) {
+                        lastReport = now
+                        val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
+                        main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, 0.0, first, heard) }
+                    }
+                    Thread.sleep(10); continue
+                }
+                pcmProgress.received(count, now)
+                if (firstPcm == null) {
+                    firstPcm = now - started
+                    // A running reader is not evidence of receiving audio. The
+                    // owner keeps its start watchdog until real PCM arrives.
+                    main.post {
+                        if (!finished && !stopping) {
+                            owner.mediaCaptureStarted(session)
+                            watchPcm(owner, session)
+                        }
+                    }
+                }
+                samples += count
+                var energy = 0.0
+                for (i in 0 until count) { val v = pcm[i] / 32768.0; energy += v * v }
+                val rms = sqrt(energy / count)
+                nonzero = nonzero || rms > 0.0001
+                // A consumer exception has not acknowledged this chunk.
+                dropped += count
+                if (owner.acceptMediaPcm(session, pcm, count, rms > 0.0001)) dropped -= count
                 if (now - lastReport >= 500) {
                     lastReport = now
                     val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
-                    main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, 0.0, first, heard) }
-                }
-                Thread.sleep(10); continue
-            }
-            pcmProgress.received(count, now)
-            if (firstPcm == null) {
-                firstPcm = now - started
-                // A running reader is not evidence of receiving audio. The
-                // owner keeps its start watchdog until real PCM arrives.
-                main.post {
-                    if (!finished && !stopping) {
-                        owner.mediaCaptureStarted(session)
-                        watchPcm(owner, session)
-                    }
+                    main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, rms, first, heard) }
                 }
             }
-            samples += count
-            var energy = 0.0
-            for (i in 0 until count) { val v = pcm[i] / 32768.0; energy += v * v }
-            val rms = sqrt(energy / count)
-            nonzero = nonzero || rms > 0.0001
-            if (!owner.acceptMediaPcm(session, pcm, count, rms > 0.0001)) dropped += count
-            if (now - lastReport >= 500) {
-                lastReport = now
-                val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
-                main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, rms, first, heard) }
-            }
+        } finally {
+            // Preserve the attempt's terminal totals on normal stop and read/consumer failure.
+            // The same worker posts finish() afterwards; a stuck Binder may still time out.
+            val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
+            main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, 0.0, first, heard, terminal = true) }
         }
-        // The stop path reads the attempt's counters for its one summary row; the
-        // periodic report above can be up to 500 ms behind the last accepted chunk.
-        val total = samples; val lost = dropped; val first = firstPcm; val heard = nonzero
-        main.post { if (!finished) owner.mediaCaptureStats(session, total, lost, 0.0, first, heard) }
     }
 
     /** Main-thread stop; worker owns AudioRecord teardown, never join it on UI thread. */

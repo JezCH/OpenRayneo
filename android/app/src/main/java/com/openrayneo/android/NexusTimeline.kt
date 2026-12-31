@@ -60,7 +60,7 @@ internal object NexusTimeline {
     private val bool = setOf("true","false")
     private val optionalBool = bool + "null"
     private val failures = setOf("NONE","BIND_FAILED","SETTINGS_FAILED","LISTENER_FAILED","LAN_BIND_FAILED","LOOPBACK_RESTORE_FAILED")
-    private val ends = setOf("user-stop","peer-closed","peer-interrupted","system-revoke","start-timeout","supply-stalled","teardown-timeout","service-end","link-changed","link-service-end","start-cancelled","error")
+    private val ends = setOf("user-stop","peer-closed","peer-interrupted","system-revoke","start-timeout","supply-stalled","teardown-timeout","service-end","link-changed","link-service-end","start-cancelled","automatic-idle","automatic-paused","automatic-end","automatic-unsupported","automatic-source-unavailable","error")
     private fun facts(lane: Lane, detail: String): String? {
         val values = mutableMapOf<String,String>()
         for (token in detail.split(' ')) {
@@ -92,8 +92,10 @@ internal object NexusTimeline {
             Lane.HUD -> take("owner",setOf("APP","YIELDED")) && take("phase",setOf("null","STARTING","LAYOUT","SETTLING","READY","CLOSING")) && flags("written","error")
             Lane.CAPTION -> flags("active","caption","partial","final","asrStarted") && number("retries") &&
                 take("media",setOf("IDLE","STARTING","CAPTURING","STOPPING","ERROR")) && number("mediaSamples") &&
-                number("mediaDropped") && take("mediaHeard",bool) && number("mediaFinal",true)
-            Lane.MEDIA_END -> take("end",ends) && number("samples") && number("dropped") && number("accepted") && take("heard",bool) && number("final")
+                number("mediaDropped") && take("mediaHeard",bool) && number("mediaFinal",true) &&
+                ("mediaAsrAttribution" !in values || take("mediaAsrAttribution",setOf("shared")))
+            Lane.MEDIA_END -> take("end",ends) && number("samples") && number("dropped") && number("accepted") && take("heard",bool) && number("final",true) &&
+                ("asrAttribution" !in values || take("asrAttribution",setOf("shared")))
             Lane.RECORD -> flags("running","stopping","modelReady","decoded","activeRecord","transcriptOnly","error") && firstFinal()
             Lane.NAV -> flags("prepared","calculating","waiting") && take("accepted",optionalBool) && take("ready",optionalBool) &&
                 take("closing",optionalBool) && flags("guidanceWrite","hudFrame","mapCommit")
