@@ -13,6 +13,7 @@ started.
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -106,12 +107,63 @@ def classify(paths, contains_composable, before, suites=ALL):
     return tuple(s for s in suites if s in selected)
 
 
-def select(event, head, draft, sha, suites=ALL):
+# Only opaque literal changes inside the two existing Material palette
+# declarations are eligible for the short visual profile.
+PALETTE_PATH = PREFIX + "CompanionTheme.kt"
+
+
+def palette_literals_only(before, after):
+    def mask(source):
+        for name, scheme in ((b"Day", b"lightColorScheme"), (b"Night", b"darkColorScheme")):
+            pattern = rb"(?ms)^private val " + name + rb" =\n    " + scheme + rb"\(\n.*?^    \)\n"
+            matches = list(re.finditer(pattern, source))
+            if len(matches) != 1:
+                return None
+            match = matches[0]
+            block, count = re.subn(
+                rb"(?m)^(        [A-Za-z][A-Za-z0-9]* = Color\(0x)FF[0-9A-Fa-f]{6}(\),)$",
+                rb"\g<1>FF000000\g<2>", match.group())
+            if not count:
+                return None
+            source = source[:match.start()] + block + source[match.end():]
+        return source
+    left, right = mask(before), mask(after)
+    return before != after and left is not None and left == right
+
+
+# Preserve the existing populated-archive path contract; use the same proved
+# comparison as the UI plan, not a separate shell diff in every emulator.
+ARCHIVE_PATH = re.compile(
+    r"(^\.github/workflows/android-ui-evidence\.yml$"
+    r"|^scripts/(edith-record-fixture|capture-android-ui|ui-evidence-scope|ui-evidence-plan-test)\.py$"
+    r"|^android/app/src/main/(res/|AndroidManifest\.xml$)"
+    r"|/(Conversation[^/]*|Record[^/]*|AppModel|AppSettings|BridgeService|MainActivity|CompanionApp|CompanionRoutePolicy|CompanionTheme|Optical[^/]*)\.kt$"
+    r"|^android/.*\.(gradle|gradle\.kts|toml|properties)$)"
+)
+
+
+def archive_required(event, profile, actual, details):
+    if profile == "none":
+        return False
+    if profile == "full":
+        return True
+    if "task-first" not in actual:
+        return False
+    if event != "pull_request" or not details.get("proved"):
+        return True
+    if details.get("palette_only"):
+        return False
+    return any(ARCHIVE_PATH.search(path) for path in details["paths"])
+
+
+def select(event, head, draft, sha, suites=ALL, details=None):
     """Return (capture, suites, reason) for this event.
 
     Every failure inside the proof selects all suites: an unproved scope is not
     evidence that nothing changed.
     """
+    if details is not None:
+        details.clear()
     reason = "manual or uncertain scope"
     selected = tuple(suites)
     if event != "pull_request":
@@ -123,11 +175,18 @@ def select(event, head, draft, sha, suites=ALL):
             raise ValueError("PR merge identity mismatch")
         changed = git("diff", "--no-renames", "--name-only", "-z", parents[0], "HEAD")
         paths = [os.fsdecode(p) for p in changed.split(b"\0") if p]
-        selected = classify(paths, git_contains_composable, parents[0], suites)
-        reason = "UI change scope" if selected else "no identified UI change; manual evidence available"
+        palette = paths == [PALETTE_PATH] and palette_literals_only(
+            git("show", parents[0] + ":" + PALETTE_PATH),
+            git("show", "HEAD:" + PALETTE_PATH))
+        selected = tuple(s for s in suites if s in SMOKE) if palette else classify(
+            paths, git_contains_composable, parents[0], suites)
+        reason = ("proved opaque palette literals only" if palette else
+                  "UI change scope" if selected else "no identified UI change; manual evidence available")
         if draft == "true" and not PIPELINE.intersection(paths):
             selected = ()
             reason = "draft; UI evidence deferred until ready for review"
+        if details is not None:
+            details.update(proved=True, paths=paths, palette_only=palette)
     except (subprocess.SubprocessError, ValueError, OSError) as exc:
         selected = tuple(suites)
         reason = "scope not proved: " + type(exc).__name__
@@ -149,13 +208,16 @@ def pinned_full_request(body, head, head_ref, same_repo):
     return True
 
 
-def execution_profile(event, capture, affected, requested="", focused="", pr_full=False):
+def execution_profile(event, capture, affected, requested="", focused="", pr_full=False,
+                      palette_only=False, requested_case="auto"):
     """Separate change classification from the amount of UI evidence required."""
     if event == "pull_request":
         if pr_full:
             return "full", ALL, CASES
         if not capture:
             return "none", (), CASES[:1]
+        if palette_only:
+            return "focused", SMOKE, CASES[:2]
         # Never replace known affected coverage with unrelated smoke checks.
         # Keep the baseline; add the affected suites in one normal appearance.
         actual = tuple(suite for suite in ALL if suite in SMOKE or suite in affected)
@@ -163,15 +225,19 @@ def execution_profile(event, capture, affected, requested="", focused="", pr_ful
     if event != "workflow_dispatch":
         raise ValueError("unsupported UI evidence event: " + event)
     profile = requested or "full"
+    requested_case = requested_case or "auto"
+    if requested_case not in ("auto", *CASES):
+        raise ValueError("unknown focused screen case")
     if profile == "full":
-        if focused.strip():
-            raise ValueError("suite selection is only valid for focused evidence")
+        if focused.strip() or requested_case != "auto":
+            raise ValueError("suite and screen selection are only valid for focused evidence")
         return "full", ALL, CASES
     if profile == "focused":
         chosen = focused.split()
         if not chosen or len(set(chosen)) != len(chosen) or set(chosen) - set(ALL):
             raise ValueError("focused evidence requires unique valid suite names")
-        return "focused", tuple(suite for suite in ALL if suite in chosen), CASES[:1]
+        cases = CASES[:1] if requested_case == "auto" else (requested_case,)
+        return "focused", tuple(suite for suite in ALL if suite in chosen), cases
     raise ValueError("invalid UI evidence profile: " + profile)
 
 
@@ -180,13 +246,15 @@ def main():
     p.add_argument("--suites", nargs="+", choices=ALL, default=list(ALL))
     a = p.parse_args()
     suites = tuple(s for s in a.suites)
+    details = {}
     try:
         capture, selected, reason = select(os.environ.get("EVENT", ""),
                                            os.environ.get("PR_HEAD", ""),
                                            os.environ.get("PR_DRAFT", ""),
                                            os.environ.get("GITHUB_SHA", ""),
-                                           suites)
+                                           suites, details=details)
     except BaseException as exc:  # never let the plan fail silently
+        details.clear()
         capture, selected, reason = True, suites, "scope not proved: " + type(exc).__name__
     event = os.environ.get("EVENT", "")
     repo = os.environ.get("GITHUB_REPOSITORY", "")
@@ -203,13 +271,16 @@ def main():
     profile, actual, cases = execution_profile(
         event, capture, selected,
         os.environ.get("REQUESTED_PROFILE", ""), os.environ.get("REQUESTED_SUITES", ""),
-        pr_full=pr_full)
+        pr_full=pr_full, palette_only=details.get("palette_only", False),
+        requested_case=os.environ.get("REQUESTED_CASE", "auto"))
     capture = bool(actual)
-    print("UI evidence:", profile, reason, actual, cases, flush=True)
+    archive = archive_required(event, profile, actual, details)
+    print("UI evidence:", profile, reason, actual, cases, "archive:", archive, flush=True)
     outputs = os.environ.get("GITHUB_OUTPUT")
     if outputs:
         with open(outputs, "a") as f:
             f.write("capture=" + str(capture).lower() + "\n")
+            f.write("archive=" + str(archive).lower() + "\n")
             f.write("profile=" + profile + "\n")
             f.write("suites=" + " ".join(actual) + "\n")
             f.write("matrix=" + json.dumps({"case": list(cases)}, separators=(",", ":")) + "\n")
@@ -221,6 +292,7 @@ def main():
             f.write("Affected suites: " + (", ".join(selected) or "none") + "\n\n")
             f.write("Executed suites: " + (", ".join(actual) or "none (not UI acceptance)") + "\n")
             f.write("Cases: " + ", ".join(cases) + "\n" if capture else "")
+            f.write("Populated archive: " + ("required in each selected case" if archive else "not selected; not archive acceptance") + "\n")
             if profile != "full":
                 f.write("\nNot full UI regression. Major release candidates require full evidence.\n")
     return 0 if actual or not capture else 1
