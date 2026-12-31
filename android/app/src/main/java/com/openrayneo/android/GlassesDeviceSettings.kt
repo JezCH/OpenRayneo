@@ -65,6 +65,20 @@ internal fun exactDeviceInt(value: Any?): Int? {
     return number.toInt().takeIf { number == it.toDouble() }
 }
 
+/** Match the initialization read's existing battery/brightness fact contract.
+ * Other reported fields may be kept, but do not establish STATUS on their own. */
+internal fun hasMeaningfulDeviceStatus(snapshot: JSONObject?): Boolean =
+    exactDeviceInt(snapshot?.opt("battery")) in 0..100 ||
+        exactDeviceInt(snapshot?.opt("brightness")) in 1..17
+
+/** A malformed numeric field is not a new observation of that field.
+ * Preserve other status fields and allow a valid partial report. */
+internal fun normalizedDeviceStatus(snapshot: JSONObject): JSONObject =
+    JSONObject(snapshot.toString()).apply {
+        if (exactDeviceInt(opt("battery")) !in 0..100) remove("battery")
+        if (exactDeviceInt(opt("brightness")) !in 1..17) remove("brightness")
+    }
+
 /** All requested fields must be present in the same raw reply, not a merged cache. */
 internal fun settingIntsMatch(snapshot: JSONObject?, expected: Map<String, Int>): Boolean? {
     val actual = expected.keys.associateWith { key -> exactDeviceInt(snapshot?.opt(key)) }
@@ -253,10 +267,7 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 epoch)
             val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }
             val reported = status.getOrNull()
-            val battery = (reported?.opt("battery") as? Number)?.toDouble()
-            val brightness = (reported?.opt("brightness") as? Number)?.toDouble()
-            val meaningfulStatus = battery?.let { it in 0.0..100.0 && it == it.toInt().toDouble() } == true ||
-                brightness?.let { it in 1.0..17.0 && it == it.toInt().toDouble() } == true
+            val meaningfulStatus = hasMeaningfulDeviceStatus(reported)
             report(InitializationFact.STATUS, outcomeOf(status) { meaningfulStatus }, epoch)
             val readback = DeviceReadback.from(meaningfulStatus, settings.getOrNull()?.length()?.let { it > 0 } == true)
             // Clock sync is a documented send-only command, not an ACK or
@@ -1028,9 +1039,9 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     }
     fun observe(type: Int, body: JSONObject) {
         // Any report of a fact for this connection settles it, whatever read asked for it.
-        body.optJSONObject("generalStatus")?.takeIf { it.length() > 0 }?.let { data ->
+        body.optJSONObject("generalStatus")?.let(::normalizedDeviceStatus)?.takeIf { it.length() > 0 }?.let { data ->
             state = state.copy(status = merge(state.status, data))
-            report(InitializationFact.STATUS, FactOutcome.REPORTED)
+            if (hasMeaningfulDeviceStatus(data)) report(InitializationFact.STATUS, FactOutcome.REPORTED)
         }
         body.optJSONObject("generalSettings")?.takeIf { it.length() > 0 }?.let { data ->
             state = state.copy(settings = merge(state.settings, data), loaded = true)
