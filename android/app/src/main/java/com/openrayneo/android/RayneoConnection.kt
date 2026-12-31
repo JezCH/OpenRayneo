@@ -814,6 +814,29 @@ internal class RayneoConnection(private val context: Context, private val listen
             main.postDelayed(task, delay)
             return
         }
+        // The existing guard admits only complete single-chunk control frames.
+        // Explicit BUSY means no submission; exhaustion of an ordinary FULL-link
+        // control must fail that request, not tear down the authenticated SPP link.
+        if (result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY && ready &&
+            authenticationHandled && !bleOnly && bleWrites.first().onBusyNotSubmitted != null &&
+            bleWrites.first().callback != null) {
+            val rejected = bleWrites.removeFirst()
+            evidence("link-peer", "event=ble-control-busy-exhausted notSubmitted=true retries=$bleBusyRetries")
+            bleBusyRetries = 0
+            val completion = checkNotNull(rejected.callback)
+            main.post {
+                completion(Result.failure(IllegalStateException("BLE 제어 요청 재시도 소진 · 전송하지 않음")))
+            }
+            // No callback will arrive for this unsent frame; resume the existing
+            // drain on the same authenticated generation, like successful writes.
+            main.post {
+                if (session == generation && gatt === connection) guarded {
+                    replyBleCapability()
+                    if (session == generation && gatt === connection) writeNextBleChunk()
+                }
+            }
+            return
+        }
         check(result == BluetoothStatusCodes.SUCCESS) { "BLE 전송 요청 실패: code=$result" }
         bleWriting = true
         // The submitted chunk is never replayed if its result is ambiguous.
