@@ -1,0 +1,9 @@
+# EDITH lens home — native renderer, phase 1
+
+This is an executable RayNeo RAPP source module in the EDITH repository, not a phone Compose redesign or HTML mock. It implements an actual SDK glasses scene with a native 540 × 220 component tree, safe-area placement, optical green/black, graphic rails and a day-position bar, host clock/date, and crown-selectable quiet view. No permission, network, cloud, firmware, launcher change or device command. No invented device/agent status.
+
+**Boundary:** the supported SDK path currently uses the RayNeo AI host (1.1.0+ and compatible firmware per official guide); this is not the independent OpenRayneo BLE/SPP path or replacement of the factory home. The EDITH live data connection and default-home integration are not implemented. Do not deploy as a substitute for either. Existing 0x13/0x17/0x20 sessions are unchanged. A verified host scene start is not physical display proof.
+
+Build with Node 24.11+ or compatible 22.18+, install pinned SDK from the official npm registry, then `npm test`, `npm run check`, `npm run build`. Developer RPK only, not release signing. No package secrets are committed. Validate first frame, crown, correct exit, visibility pause/resume, Korean glyphs and real optical layout in the official simulator and device before moving to integration.
+
+Research: official [development guide](https://open.rayneo.com/portal/guide/index.html); existing [Strix analysis](https://app.notion.com/p/424bcf5977b58151afddf5400ae70480), [R30 blocked stock Micro tree](https://app.notion.com/p/432bcf5977b581488bd0daa1c3027267), [R41 catalog boundary](https://app.notion.com/p/434bcf5977b581db8960cc882687b823), [SDK ledger](https://app.notion.com/p/43bbcf5977b5819ab848c8cb1aae3cb1). API usage checked against independent public examples (Glance Timer, LovelyRayNeoio); no source copied. Never repurpose a navigation session as a generic graphics channel or send undocumented widget_install on stock firmware.
