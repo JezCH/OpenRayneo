@@ -367,8 +367,8 @@ internal object PhoneNavigationTurn {
         if (NavigationIntentPolicy.isFollowup(question)) return Command.Followup
         if (hasNavigationContext && compact in setOf("요청처리중인현황을설명해줘", "요청처리중인현황을설명해주세요",
                 "어디부분에서중단된건지확인해봐", "어디부분에서중단된건지확인해주세요",
-                "지금어디까지진행됐어", "처리현황알려줘", "처리현황알려주세요", "왜안되는거야", "왜안돼", "왜안되는거지",
-                "왜안되냐", "왜안되는데", "왜안되는지알려줘", "왜안되는지알려주세요", "어떻게된거야")) return Command.Status
+                "지금어디까지진행됐어", "지금어디까지진행됐어요", "처리현황알려줘", "처리현황알려주세요", "왜안되는거야", "왜안되는거예요", "왜안돼", "왜안돼요", "왜안되는거지",
+                "왜안되냐", "왜안되는데", "왜안되는지알려줘", "왜안되는지알려주세요", "어떻게된거야", "어떻게된거예요")) return Command.Status
         NativeDirectNavigationPolicy.explicitRequest(question)?.let { return Command.Start(it) }
         if (compact in setOf("네비연결점검해봐", "내비연결점검해봐", "네비연결점검해줘", "내비연결점검해줘", "네비연결점검해주세요", "내비연결점검해주세요") ||
             NaverVoiceCommand.control(question) == NaverVoiceCommand.Control.STATUS ||
