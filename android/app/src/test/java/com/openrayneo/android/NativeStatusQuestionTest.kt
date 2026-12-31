@@ -138,6 +138,28 @@ class NativeStatusQuestionTest {
         assertNull(NativeStatusQuestion.parseExplicit("휴대폰 상태 어때요 그리고 충전해줘"))
     }
 
+    @Test fun politeNavigationFailureParses() {
+        // Exact polite counterpart of the existing informal 왜안돼 ending:
+        // the navigation pattern in the same file already pairs 돼/돼요, but
+        // the failure pattern accepted only 왜안돼, so the polite question
+        // returned null. The navigation subject stays required, and the
+        // context-bound 왜안되는거예요 form belongs to PhoneNavigationTurn,
+        // not to this explicit read-only pattern.
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 왜안돼"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 왜안돼요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("네비 왜안돼요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("길안내 왜안돼요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("안경 내비게이션 왜 안돼요?"))
+        assertNull(NativeStatusQuestion.parseExplicit("왜안돼요"))
+        assertNull(NativeStatusQuestion.parseExplicit("내비게이션 왜안돼요 그리고 다시해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("내비게이션 왜안되는거예요"))
+    }
+
     @Test fun existingHaeJwoFormsStillParse() {
         assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
             NativeStatusQuestion.parseExplicit("이디스 상태 알려줘"))
