@@ -321,4 +321,29 @@ class NavigationIntentPolicyTest {
         // The connection check, like the existing 해줘 form, is not context-bound.
         assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해주세요", hasContext = false))
     }
+
+    @Test fun politePhoneNavigationStatusQuestionsParse() {
+        // Exact polite counterparts of the informal context-bound status
+        // questions (진행됐어/왜안되는거야/왜안돼/어떻게된거야): the same
+        // settings-help phrases already accept 해주세요 forms, so the -어요
+        // question endings must not fail only for politeness. The navigation
+        // context bound stays: without it these remain null, exactly like
+        // the informal forms pinned in phoneNavigationFollowupsAreContextBound.
+        fun parse(text: String, hasContext: Boolean = true) =
+            PhoneNavigationTurn.parse(text, true, true, false, true, hasContext)
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("지금 어디까지 진행됐어요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거예요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안돼요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("어떻게된거예요"))
+        // The informal forms are unchanged.
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("지금 어디까지 진행됐어"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안돼"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("어떻게된거야"))
+        assertNull(parse("지금 어디까지 진행됐어요", hasContext = false))
+        assertNull(parse("왜 안돼요", hasContext = false))
+        assertNull(parse("어떻게된거예요", hasContext = false))
+        assertNull(parse("왜안돼요그리고다시해줘"))
+        assertNull(parse("지금어디까지진행됐어요그리고길안내해줘"))
+    }
 }
