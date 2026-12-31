@@ -265,7 +265,10 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
                 outcomeOf(recorder) { row -> row != null &&
                     NativeRecorderState.fromReport(5, row.opt("action"), row.opt("state")).confirmed },
                 epoch)
-            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus") }
+            // A nonempty SPP reply may still lack the fields needed to settle STATUS.
+            // Attribute it first, then use the existing one-shot BLE read for a usable fact.
+            val status = runCatching { readLauncherSnapshot(1, "request_general_status", "generalStatus",
+                prefer = ::hasMeaningfulDeviceStatus) }
             val reported = status.getOrNull()
             val meaningfulStatus = hasMeaningfulDeviceStatus(reported)
             report(InitializationFact.STATUS, outcomeOf(status) { meaningfulStatus }, epoch)
