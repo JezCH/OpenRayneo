@@ -210,6 +210,11 @@ internal class ConversationSummarizer(
             digest.update((segment.personId ?: "-").toByteArray())
             digest.update(segment.timelineAt.toString().toByteArray())
         }
+        val markers = SummaryMarkerFocus.fingerprintContext(record, record.segments)
+        if (markers.isNotEmpty()) {
+            digest.update("\u0000userMarkers\u0000".toByteArray())
+            digest.update(markers.toByteArray())
+        }
         return digest.digest().joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
     }
 
