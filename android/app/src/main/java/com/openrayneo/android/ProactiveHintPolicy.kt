@@ -73,7 +73,9 @@ internal object ProactiveHintPolicy {
             if (id <= sequence) return false
             sequence = id
             val normalized = answer.trim().replace(Regex("\\s+"), " ")
-            if (normalized.isBlank() || normalized == "[PASS]") return false
+            // A passive cue must not expose a silence marker or structured control output.
+            if (normalized.isBlank() || normalized.equals("PASS", ignoreCase = true) ||
+                normalized.firstOrNull() in setOf('[', '{', '`')) return false
             if (normalized == lastText && now - lastAt < DUPLICATE_MS) return false
             lastText = normalized; lastAt = now
             return true

@@ -6,7 +6,8 @@ internal object HintStreamPolicy {
     const val MAX_CHARS = 240
     fun preview(text: String): String? {
         val value = text.trim()
-        if (value.length !in 2..MAX_CHARS || value.startsWith("[") || value == "PASS") return null
+        if (value.length !in 2..MAX_CHARS || value.equals("PASS", ignoreCase = true) ||
+            value.firstOrNull() in setOf('[', '{', '`')) return null
         if (value.last().isHighSurrogate()) return null
         return value
     }

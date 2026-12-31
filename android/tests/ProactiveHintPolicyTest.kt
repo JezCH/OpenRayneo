@@ -25,6 +25,12 @@ fun main() {
     verify(g.accept("r", 6, "different", 30105, 90000))
     verify(g.accept("next", 1, "different", 30106, 90000))
     verify(!g.accept("next", 2, "different", 30107, 90000))
+    val cue = ProactiveHintPolicy.DisplayGate()
+    for ((i, control) in listOf("PASS", "pass", "[pass]", "{\"route\":\"pass\"}", "```json").withIndex()) {
+        verify(!cue.accept("cue", i.toLong() + 1, control, 500, 1000))
+    }
+    verify(cue.accept("cue", 6, "확인 제안: 계약 범위를 대조하세요.", 501, 1000))
+    verify(cue.accept("cue", 7, "PASS 기준을 확인하세요.", 502, 1000))
     val input = ProactiveHintPolicy.InputGate()
     verify(!input.accept("REALTIME", "", "계약 일정", 100))
     verify(!input.accept("REALTIME", "r", " 네! ", 100))
