@@ -508,7 +508,7 @@ internal enum class DiagnosticIncidentKind(val node: String, val label: String, 
                     "link-changed", "link-service-end" -> CAPTURE_LINK_CHANGED
                     "service-end" -> CAPTURE_SERVICE_END
                     "peer-interrupted" -> CAPTURE_PEER_INTERRUPTED
-                    "error" -> CAPTURE_ERROR
+                    "error", "automatic-source-unavailable", "automatic-unsupported" -> CAPTURE_ERROR
                     else -> null
                 }
                 "native-caption-start" -> NATIVE_CAPTION_EXCEPTION.takeIf { detail.startsWith("failure=") }
