@@ -92,6 +92,18 @@ private fun briefingInterval(from: Long, to: Long, begin: Long, end: Long,
         ((minOf(to, end) - begin) / daySeconds).toFloat())
 }
 
+/** Preview remaining scheduled time ranges before elapsed ranges.
+ * Clock position is not evidence that an activity actually started or finished.
+ * Only the caller's valid, overlapping local-day intervals are supplied here.
+ */
+internal fun briefingSchedulePreviewIndices(intervals: List<Pair<Long, Long>>, observedAt: Long): List<Int> {
+    val remaining = intervals.indices.filter { intervals[it].second > observedAt }
+        .sortedBy { intervals[it].first }
+    val elapsed = intervals.indices.filter { intervals[it].second <= observedAt }
+        .sortedByDescending { intervals[it].second }
+    return (remaining + elapsed).take(2)
+}
+
 /** Read-only projection of the existing device-backed planning store.
  * Cached rows are not a fresh device read. Editing stays in canonical routes. */
 @OptIn(ExperimentalLayoutApi::class)
@@ -99,7 +111,8 @@ private fun briefingInterval(from: Long, to: Long, begin: Long, end: Long,
 internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weather: Boolean = false) {
     val state = model.state.content
     val zone = java.time.ZoneId.systemDefault()
-    val today = java.time.LocalDate.now(zone)
+    val observed = java.time.Instant.now().atZone(zone)
+    val today = observed.toLocalDate()
     val begin = today.atStartOfDay(zone).toEpochSecond()
     val end = today.plusDays(1).atStartOfDay(zone).toEpochSecond()
     val tasks = state.todos.filter { it.optInt("status") != 1 || it.optString("syncState") == "outcome_unknown" }
@@ -109,6 +122,8 @@ internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weath
     val timedSchedules = scheduleTimes.filter { (_, from, to) -> from != Long.MIN_VALUE && to > from }
     val schedules = timedSchedules.filter { (_, from, to) -> from < end && to > begin }.sortedBy { it.second }
     val unknownScheduleCount = scheduleTimes.size - timedSchedules.size
+    val preview = briefingSchedulePreviewIndices(schedules.map { it.second to it.third },
+        observed.toEpochSecond()).map { schedules[it] }
     Text(today.format(java.time.format.DateTimeFormatter.ofPattern("M월 d일")), style = MaterialTheme.typography.titleSmall)
     if (state.todos.isNotEmpty() || state.schedules.isNotEmpty()) {
         Note("최근 읽은 안경 콘텐츠 · 현재 기기 값은 각 화면에서 확인")
@@ -117,9 +132,16 @@ internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weath
             Text(row.optString("title") + if (row.optString("syncState") == "outcome_unknown") " · 결과 확인 대기" else "",
                 style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
         }
-        if (state.schedules.isNotEmpty()) Text("오늘 일정 ${schedules.size}개" +
-            if (schedules.size > 2) " · 2개 표시" else "", style = MaterialTheme.typography.labelLarge)
-        if (schedules.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
+        if (state.schedules.isNotEmpty()) Text(
+            (if (unknownScheduleCount > 0) "시각 확인된 오늘 일정 " else "오늘 일정 ") +
+                "${schedules.size}개" + if (schedules.size > preview.size) " · ${preview.size}개 표시" else "",
+            style = MaterialTheme.typography.labelLarge)
+        if (preview.isNotEmpty()) {
+            val basisPattern = if (end - begin == 86_400L) "HH:mm" else "HH:mm XXX"
+            Note(observed.format(java.time.format.DateTimeFormatter.ofPattern(basisPattern)) +
+                " 기준 · 종료 시각이 남은 일정 우선")
+        }
+        if (preview.isNotEmpty()) BoxWithConstraints(Modifier.fillMaxWidth()) {
             // The same clock scale is useful only on a normal-length day and
             // when the actual content width and font scale leave enough room.
             val showBars = maxWidth >= OpticalMetrics.pairedLayoutWidth &&
@@ -131,7 +153,7 @@ internal fun WorkspacePlanSummary(model: AppModel, open: (String) -> Unit, weath
                     Text("00:00", style = MaterialTheme.typography.labelSmall)
                     Text("24:00", style = MaterialTheme.typography.labelSmall)
                 }
-                schedules.take(2).forEach { (row, from, to) ->
+                preview.forEach { (row, from, to) ->
                     val interval = briefingInterval(from, to, begin, end, zone)
                     Text(row.optString("title"), style = MaterialTheme.typography.bodyMedium, maxLines = 2,
                         overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis)
