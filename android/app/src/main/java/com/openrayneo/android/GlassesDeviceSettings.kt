@@ -852,11 +852,11 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
     private fun readLauncherSnapshot(type: Int, command: String, field: String, overBle: Boolean = false,
                                      requirePreferred: Boolean = false,
                                      prefer: (JSONObject) -> Boolean = { true }): JSONObject? {
-        fun read(ble: Boolean, accept: (JSONObject) -> Boolean = { true }): JSONObject? =
+        fun read(ble: Boolean): JSONObject? =
             requests.request(15, type, envelope(command), overBle = ble) { reply, body ->
                 if (reply != type) false else {
                     val snapshot = body.optJSONObject(field)
-                    snapshot != null && snapshot.length() > 0 && accept(snapshot)
+                    snapshot != null && snapshot.length() > 0
                 }
             }?.optJSONObject(field)
         // A mutation preparation must consume only a correlated matching read reply.
@@ -876,10 +876,12 @@ internal class GlassesDeviceSettings(private val requests: GlassesRequests, priv
         // value, never a reason to retry or to change microphone permission.
         val primary = runCatching { read(false) }.getOrNull()
         if (primary != null && prefer(primary)) return primary
-        // The matcher is not an attribution boundary. A timed-out/held/conflicting
-        // BLE value must not become a successful result merely by matching the predicate.
-        val complete = runCatching { read(true, prefer) }.getOrNull()
-        return complete ?: primary
+        // Attribute a nonempty BLE reply before testing completeness, just as on SPP.
+        // A correlated partial reply is not an unanswered request: it must not leave
+        // phantom A05 debt that blocks the next fresh menu/settings query. Do not use
+        // timed-out/held/conflicting values; keep the primary partial when available.
+        val fallback = runCatching { read(true) }.getOrNull()
+        return fallback?.takeIf(prefer) ?: primary ?: fallback
     }
     // Explicit preparation only: partial settings reports and write ACKs cannot establish
     // the microphone consent and both firmware switch values. Wait for a correlated
