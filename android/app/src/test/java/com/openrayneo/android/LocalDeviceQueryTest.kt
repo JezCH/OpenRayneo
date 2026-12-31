@@ -102,6 +102,31 @@ class LocalDeviceQueryTest {
         assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇 단계예요 그리고 메일 보내줘"))
     }
 
+    @Test fun politeRemainingBatteryQuestionParses() {
+        // Exact polite counterparts of the existing informal remaining
+        // endings (얼마남았어/얼마나남았어/몇퍼센트 남았어): the battery read
+        // already accepts 얼마예요 and 얼마남았나요, so the same remaining
+        // question must not fail only for the -어요 polite ending.
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 얼마남았어")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 얼마남았어요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 얼마나 남았어")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 얼마나 남았어요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 몇퍼센트 남았어")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 몇퍼센트 남았어요")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("배터리 몇프로 남았어요")?.kind)
+        // Guards stay: another device's battery and compound requests are
+        // not a battery read.
+        assertNull(LocalDeviceQuery.parseExplicit("휴대폰 배터리 얼마남았어요"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 배터리 얼마남았어요 그리고 메일 보내줘"))
+    }
+
     @Test fun questionAndScopeGuardsUnchanged() {
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
             LocalDeviceQuery.parseExplicit("안경 밝기 알려주세요?")?.kind)
