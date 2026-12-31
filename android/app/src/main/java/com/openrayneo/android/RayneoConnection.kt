@@ -93,7 +93,8 @@ internal class RayneoConnection(private val context: Context, private val listen
     private var bleOnly = false
     private var blePayloadSize = 20
     private data class BleWrite(val bytes: ByteArray, val completion: String?, val callback: ((Result<Unit>) -> Unit)? = null,
-                                val beforeWrite: (() -> Boolean)? = null)
+                                val beforeWrite: (() -> Boolean)? = null,
+                                val onBusyNotSubmitted: (() -> Unit)? = null)
     private val bleWrites = ArrayDeque<BleWrite>()
     private var bleWriting = false
     private var bleBusyRetries = 0
@@ -756,15 +757,17 @@ internal class RayneoConnection(private val context: Context, private val listen
     }
 
     private fun enqueueBleFrame(bytes: ByteArray, completion: String?, beforeWrite: (() -> Boolean)? = null,
+                                onBusyNotSubmitted: (() -> Unit)? = null,
                                 callback: ((Result<Unit>) -> Unit)? = null) {
         // A cancellable control frame is always one complete GATT chunk.
         // Do not abandon a partially transmitted multi-chunk protocol frame.
         require(beforeWrite == null || bytes.size <= blePayloadSize)
+        require(onBusyNotSubmitted == null || beforeWrite != null)
         var offset = 0
         while (offset < bytes.size) {
             val end = minOf(offset + blePayloadSize, bytes.size)
             bleWrites.addLast(BleWrite(bytes.copyOfRange(offset, end), if (end == bytes.size) completion else null,
-                if (end == bytes.size) callback else null, beforeWrite))
+                if (end == bytes.size) callback else null, beforeWrite, onBusyNotSubmitted))
             offset = end
         }
         writeNextBleChunk()
@@ -798,6 +801,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         val session = generation
         val result = connection.writeCharacteristic(checkNotNull(send), bleWrites.first().bytes,
             BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE)
+        if (result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY)
+            bleWrites.first().onBusyNotSubmitted?.invoke()
         if (result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY && bleBusyRetries < busyDelays.size) {
             val delay = busyDelays[bleBusyRetries++]
             log("BLE 전송 일시 혼잡 · 재시도 $bleBusyRetries/${busyDelays.size}")
@@ -862,7 +867,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         // FULL. Retain an attempted write as ambiguous, never replay it.
         enqueueBleFrame(bytes, "초기 BLE 기기 상태 조회 전송", beforeWrite = {
             !ready && initialLauncherProbe.claim(android.os.SystemClock.elapsedRealtime())
-        })
+        }, onBusyNotSubmitted = initialLauncherProbe::onBusyNotSubmitted)
         // Keep the known read-only probe, but let RFCOMM setup proceed while
         // its reply is outstanding. This is not an additional auth exchange.
         openRfcomm()
@@ -1163,7 +1168,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         check(ProtocolCodec.isBleLauncherControl(frame, blePayloadSize)) { "BLE 진단 허용 명령 또는 단일 프레임 크기를 벗어났습니다" }
         check(bleWrites.size < 32) { "BLE 전송 대기열이 혼잡합니다" }
         try {
-            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", beforeWrite, completion)
+            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", beforeWrite, callback = completion)
         } catch (error: Exception) {
             fail("BLE 제어 전송 실패: ${error.message}")
         }

@@ -202,6 +202,28 @@ class RequestCorrelationTest {
         assertNull(probe.handoff(500L))
     }
 
+    @Test fun explicitBusyCannotProduceProbeDebtOrClaimAReport() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertTrue(probe.claim(200L))
+        probe.onBusyNotSubmitted()
+        assertFalse(probe.observeBeforeHandoff(250L))
+        assertTrue(probe.claim(300L))
+        probe.onBusyNotSubmitted()
+        assertNull(probe.handoff(400L))
+        assertFalse(probe.claim(500L))
+    }
+
+    @Test fun probeAcceptedAfterBusyRetainsOriginalDeadlineAndDebt() {
+        val probe = InitialLauncherProbe()
+        probe.start(100L)
+        assertTrue(probe.claim(200L))
+        probe.onBusyNotSubmitted()
+        assertTrue(probe.claim(400L))
+        assertEquals(7_600L, probe.handoff(500L))
+        assertNull(probe.handoff(600L))
+    }
+
     @Test fun initialProbeDebtSurvivesSppRepairWithoutRenewal() {
         val probe = InitialLauncherProbe()
         probe.start(100L)
