@@ -4,6 +4,9 @@ package com.openrayneo.android
 import android.animation.ValueAnimator
 import android.graphics.Bitmap
 import android.os.SystemClock
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -11,10 +14,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.luminance
@@ -25,6 +34,13 @@ import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.roundToInt
+
+// Design-token timing: a finite local frame sequence, never a progress meter.
+private const val EDITH_APERTURE_ENTER_MS = 520
+private const val EDITH_APERTURE_EXIT_MS = 160
+
+internal fun edithApertureStage(progress: Float, startMs: Int, endMs: Int): Float =
+    ((progress.coerceIn(0f, 1f) * EDITH_APERTURE_ENTER_MS - startMs) / (endMs - startMs)).coerceIn(0f, 1f)
 
 /** Optical artwork only. Adjacent real state labels and actions remain authoritative.
  * A bounded off-main-thread raster is shared with the static geometry reference.
@@ -124,7 +140,87 @@ internal fun EdithPrecisionCore(
             delay(50L)
         }
     }
-    Box(modifier) {
+    // Only an observed request changes this finite decorative aperture. The
+    // initial target is already settled on remount, so reopening the screen
+    // cannot replay a fake boot. Labels, input, transport and raster scheduling
+    // are independent of this animation. System animator scale remains honored.
+    val animated = visible && motionAllowed && !staticOnly && ValueAnimator.areAnimatorsEnabled()
+    val requested = visible && requesting && !staticOnly
+    // A visibility, layout or safety-state change is not a new request.
+    // Recreate only this animation's state at its current target when the
+    // presentation context changes; no stale sweep on return from IME or lock.
+    val aperture = key(visible, compact, staticOnly, animated) {
+        animateFloatAsState(
+            targetValue = if (requested) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (!animated) 0 else if (requested) EDITH_APERTURE_ENTER_MS else EDITH_APERTURE_EXIT_MS,
+                easing = LinearEasing,
+            ),
+            label = "edith-request-aperture",
+        )
+    }
+    val colors = MaterialTheme.colorScheme
+    val rim = colors.outline
+    val urgent = tone == OpticalStatusTone.ERROR || tone == OpticalStatusTone.ACTION
+    val ink = opticalStatusInk(tone)
+    val decorated = modifier.drawWithCache {
+        val inset = 2.dp.toPx()
+        val cut = 8.dp.toPx().coerceAtMost(size.minDimension / 8f)
+        val rail = 12.dp.toPx().coerceAtMost(size.minDimension / 5f)
+        val l = inset
+        val t = inset
+        val r = size.width - inset
+        val b = size.height - inset
+        val frame = Path().apply {
+            moveTo(l + cut, t)
+            lineTo(r - cut, t)
+            lineTo(r, t + cut)
+            lineTo(r, b - cut)
+            lineTo(r - cut, b)
+            lineTo(l + cut, b)
+            lineTo(l, b - cut)
+            lineTo(l, t + cut)
+            close()
+        }
+        val stroke = Stroke(1.dp.toPx())
+        val canDrawFrame = size.minDimension > 2 * (inset + cut + rail)
+        onDrawWithContent {
+            // The optical artwork is never hidden or delayed by decoration.
+            // Read the animation value only at draw time; no raster rebuild.
+            val decorate = visible && canDrawFrame && (!compact || urgent)
+            val p = if (animated) aperture.value else if (requested) 1f else 0f
+            if (decorate && !compact && !urgent) {
+                val surfaceReveal = edithApertureStage(p, 100, 240)
+                if (surfaceReveal > 0f) {
+                    drawPath(frame, colors.primary.copy(alpha = .035f * surfaceReveal))
+                }
+            }
+            drawContent()
+            if (decorate) {
+                if (urgent) {
+                    // The home route deliberately switches to compact artwork
+                    // for approval/error. Preserve a static semantic boundary
+                    // there too, without concealing the actual status label.
+                    drawPath(frame, ink, style = stroke)
+                } else {
+                    val frameReveal = edithApertureStage(p, 0, 100)
+                    drawPath(frame, rim.copy(alpha = .52f + .38f * frameReveal), style = stroke)
+                    val surfaceReveal = edithApertureStage(p, 100, 240)
+                    val railReveal = edithApertureStage(p, 240, 420)
+                    val accentSettle = edithApertureStage(p, 420, 520)
+                    // The existing prism pose/raster follows real signals
+                    // independently. Only its surrounding accent is staged.
+                    val accent = colors.primary.copy(alpha = .35f * surfaceReveal + .45f * railReveal + .2f * accentSettle)
+                    if (surfaceReveal > 0f) {
+                        val length = rail * (.4f * surfaceReveal + .6f * railReveal)
+                        drawLine(accent, Offset(l + cut, t + inset), Offset(l + cut + length, t + inset), 2.dp.toPx())
+                        drawLine(accent, Offset(r - cut - length, b - inset), Offset(r - cut, b - inset), 2.dp.toPx())
+                    }
+                }
+            }
+        }
+    }
+    Box(decorated) {
         val displayed = if (visible) artwork ?: neutralArtwork else null
         displayed?.let { Image(it,contentDescription=null,modifier=Modifier.fillMaxSize(),contentScale=ContentScale.Fit,
             alpha=if(tone==OpticalStatusTone.ERROR).72f else 1f) }

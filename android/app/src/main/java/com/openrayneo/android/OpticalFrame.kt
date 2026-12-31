@@ -9,6 +9,8 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CutCornerShape
@@ -36,7 +38,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 
@@ -145,16 +149,43 @@ internal fun OpticalFrameHeader(title: String, isDetail: Boolean, compact: Boole
     }
 }
 
+/** Width allocation preserves full names and minimum targets before equal spacing.
+ * If required widths exceed the viewport, the caller scrolls instead of shrinking. */
+internal fun opticalTabWidths(available: Float, minimums: List<Float>): List<Float> {
+    if (minimums.isEmpty()) return emptyList()
+    val required = minimums.map { it.coerceAtLeast(48f) }
+    val equal = available / required.size
+    if (required.all { it <= equal }) return List(required.size) { equal }
+    val extra = ((available - required.sum()) / required.size).coerceAtLeast(0f)
+    return required.map { it + extra }
+}
+
 /** No Material navigation pill: a flat optical instrument strip with a selected edge. */
 @Composable
 internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val enlarged = LocalDensity.current.fontScale > 1.3f
+    val density = LocalDensity.current
+    val enlarged = density.fontScale > 1.3f
+    val measurer = rememberTextMeasurer(cacheSize = 16)
+    val labelStyle = MaterialTheme.typography.labelMedium
+    val minimums = FrameTabs.map { (_, label) ->
+        val measured = listOf(FontWeight.Medium, FontWeight.SemiBold).maxOf { weight ->
+            measurer.measure(AnnotatedString(label), style = labelStyle.copy(fontWeight = weight),
+                softWrap = false, maxLines = 1).size.width
+        }
+        // Keep normal type scaling, both selection weights and a rounding cushion.
+        maxOf(48f, with(density) { measured.toDp().value } + 4f)
+    }
+    val stripScroll = rememberScrollState()
     Column(Modifier.fillMaxWidth().background(colors.background)
         .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))) {
         HorizontalDivider(color = colors.outlineVariant)
-        Row(Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 4.dp)) {
-            FrameTabs.forEach { (index, label) ->
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            val widths = opticalTabWidths(maxWidth.value, minimums)
+            val scrollTabs = minimums.sum() > maxWidth.value
+            Row(Modifier.fillMaxWidth().selectableGroup()
+                .then(if (scrollTabs) Modifier.horizontalScroll(stripScroll) else Modifier)) {
+            FrameTabs.forEachIndexed { position, (index, label) ->
                 val active = selected == index
                 val ink = if (active) colors.primary else colors.onSurfaceVariant
                 val interaction = remember { MutableInteractionSource() }
@@ -165,7 +196,9 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                 val face = opticalPressFill(pressed, idle, colors.surfaceContainerHigh)
                 // The shallow selected plane is distinct from a press or keyboard focus.
                 // Do not change the destination, selection semantics, or tab hit area.
-                Column(Modifier.weight(1f).heightIn(min = 60.dp)
+                val tabWidth = if (scrollTabs) Modifier.width(widths[position].dp)
+                    else Modifier.weight(widths[position])
+                Column(tabWidth.heightIn(min = 60.dp)
                     .clip(shape)
                     .background(face)
                     .then(if (focused) Modifier.border(2.dp, colors.primary, shape) else Modifier)
@@ -190,10 +223,12 @@ internal fun OpticalFrameNavigation(selected: Int, pending: Int, select: (Int) -
                             OpticalFrameGlyph(index, ink, Modifier.size(24.dp))
                         }
                     }
-                    Text(label, color = ink, style = MaterialTheme.typography.labelMedium,
+                    Text(label, color = ink, style = labelStyle,
                         fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                        maxLines = 1, softWrap = false,
                         modifier = Modifier.padding(bottom = if (enlarged) 4.dp else 6.dp))
                 }
+            }
             }
         }
     }
