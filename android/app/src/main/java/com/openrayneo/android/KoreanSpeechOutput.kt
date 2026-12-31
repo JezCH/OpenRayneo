@@ -10,6 +10,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.AudioAttributes
 import android.os.Handler
+import android.util.Log
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 
@@ -87,7 +88,14 @@ internal class KoreanSpeechOutput(private val context: Context, private val main
         val routeWatch = object : Runnable {
             override fun run() {
                 if (!owns(this@Playback)) return
-                verifyRoute(this@Playback)
+                try {
+                    verifyRoute(this@Playback)
+                } catch (e: Exception) {
+                    // 경로 검증 예외는 메인 스레드 크래시·감시 중단 대신 fail-closed로 재생을 중지한다.
+                    Log.w("KoreanSpeechOutput", "routeWatch failed", e)
+                    finish(this@Playback, "출력 경로 확인 중 오류가 발생해 음성을 중지했습니다")
+                    return
+                }
                 if (owns(this@Playback)) main.postDelayed(this, 250L)
             }
         }
