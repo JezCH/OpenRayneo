@@ -43,16 +43,19 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
         }
         .sortedWith(compareBy<Pair<String, String>> { it.second.lowercase() }.thenBy { it.first })
     val previewCount = previews.intersect(allowed).size
-    val deliveryCondition = when {
-        allowed.isEmpty() -> "전달할 앱 선택 필요" to OpticalStatusTone.ACTION
-        !enabled -> "알림 전달 사용 안 함" to OpticalStatusTone.NEUTRAL
-        !model.notificationAllowed -> "알림 접근 권한 필요" to OpticalStatusTone.ACTION
-        !model.state.notificationConnected -> "알림 리스너 연결 대기" to OpticalStatusTone.WAITING
-        !model.state.available -> "서비스 상태 미확인" to OpticalStatusTone.WAITING
-        model.state.glasses.link.phase != LinkPhase.FULL || model.state.glasses.disconnecting -> "안경 통신 연결 필요" to OpticalStatusTone.ACTION
-        model.state.focusMode -> "집중 모드 · 전달 제한" to OpticalStatusTone.NEUTRAL
-        !lockedMetadata -> "화면 꺼짐·잠금 중 알림 미전달" to OpticalStatusTone.ACTION
-        else -> "기본 전달 조건 확인" to OpticalStatusTone.READY
+    val forwarding = model.phoneNotificationSetup()
+    val deliveryCondition = FeatureStatusPolicy.phoneNotificationCondition(
+        eligibleCount = forwarding.eligibleCount, forwardingEnabled = enabled,
+        permission = model.notificationAllowed, serviceReady = model.state.available && model.state.foregroundService,
+        listenerConnected = model.state.notificationConnected,
+        linkReady = model.state.glasses.link.phase == LinkPhase.FULL && !model.state.glasses.disconnecting,
+        outputEnabled = model.state.appNotificationsEnabled, focused = model.state.focusMode,
+        lockedMetadata = lockedMetadata)
+    val deliveryTone = when (deliveryCondition.phase) {
+        FeatureStatusPolicy.Phase.SETUP -> OpticalStatusTone.ACTION
+        FeatureStatusPolicy.Phase.WAITING -> OpticalStatusTone.WAITING
+        FeatureStatusPolicy.Phase.READY -> OpticalStatusTone.READY
+        else -> OpticalStatusTone.NEUTRAL
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize().imePadding(),
@@ -69,18 +72,29 @@ internal fun PhoneNotificationScreen(model: AppModel, actions: UiActions) {
                     },
                 ) {
                     Text("휴대폰 알림 전달", style = MaterialTheme.typography.titleMedium)
-                    Note(if (enabled) "전달 허용 설정 · ${allowed.size}개 앱" else "전달 중지 · 앱 선택 유지")
+                    Note(if (enabled) "전달 허용 설정 · ${forwarding.eligibleCount}개 앱" else "전달 중지 · 앱 선택 유지")
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 Text("현재 전달 조건", style = MaterialTheme.typography.titleSmall,
                     modifier = Modifier.semantics { heading() })
-                OpticalStateLine(deliveryCondition.first, deliveryCondition.second)
+                OpticalStateLine(deliveryCondition.detail, deliveryTone)
                 if (!model.notificationAllowed) ToolButton(onClick = actions.notificationAccess,
                     modifier = Modifier.fillMaxWidth()) { Text("알림 접근 허용") }
                 else if (!model.state.notificationConnected) ToolOutlinedButton(onClick = {
                     model.attempt { NavigationNotifications.requestConnection(context) }
                 }, modifier = Modifier.fillMaxWidth()) { Text("알림 연결 복구") }
-                if (allowed.isNotEmpty() && (!enabled || !lockedMetadata)) {
+                if (deliveryCondition == FeatureStatusPolicy.PhoneNotificationCondition.OUTPUT_OFF) {
+                    ToolOutlinedButton(onClick = {
+                        model.attempt { model.service().applyFocusCommand(FocusPolicy.Command.NOTIFICATIONS_ON) }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("안경 전체 알림 출력 켜기") }
+                    Note("AI 힌트·타이머 알림에도 적용되며 집중 모드는 유지합니다.")
+                } else if (deliveryCondition == FeatureStatusPolicy.PhoneNotificationCondition.FOCUSED) {
+                    ToolOutlinedButton(onClick = {
+                        model.attempt { model.service().applyFocusCommand(FocusPolicy.Command.FOCUS_OFF) }
+                    }, modifier = Modifier.fillMaxWidth()) { Text("앱 집중 모드 끄기") }
+                    Note("다른 자동 알림과 AI 힌트도 기존 허용 설정에 따라 전달될 수 있습니다.")
+                }
+                if (forwarding.eligibleCount > 0 && (!enabled || !lockedMetadata)) {
                     ToolButton(onClick = {
                         PhoneNotificationForwarding.enableSelectedIncludingLocked(context)
                         enabled = PhoneNotificationForwarding.enabled(context)
