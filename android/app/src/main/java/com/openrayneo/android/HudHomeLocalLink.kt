@@ -11,11 +11,12 @@ import java.security.SecureRandom
 
 /** Explicit, temporary, read-only developer link. No LAN, commands, general API,
  * cross-app preferences, logs or persistent credentials. */
-internal class HudHomeLocalLink(private val snapshot: () -> String?) : Closeable {
+internal class HudHomeLocalLink(port: Int = PORT, private val snapshot: () -> String?) : Closeable {
     companion object { const val PORT = 28766; private const val MAX_HEADER = 2048 }
     val token = ByteArray(16).also { SecureRandom().nextBytes(it) }
         .joinToString("") { "%02x".format(it.toInt() and 255) }
-    private val server = ServerSocket(PORT, 2, InetAddress.getByName("127.0.0.1"))
+    private val server = ServerSocket(port, 2, InetAddress.getByName("127.0.0.1"))
+    val boundPort: Int get() = server.localPort
     @Volatile private var closed = false
     @Volatile private var client: Socket? = null
     private val worker = Thread({

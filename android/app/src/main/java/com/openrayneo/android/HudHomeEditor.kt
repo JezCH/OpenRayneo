@@ -12,7 +12,6 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -20,7 +19,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewmodel.compose.viewModel
-import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -104,6 +102,7 @@ internal class HudHomeEditorModel(app: Application) : AndroidViewModel(app) {
     var saved by mutableStateOf(initial); private set
     var draft by mutableStateOf(initial)
     var page by mutableIntStateOf(0)
+    var previewExpanded by mutableStateOf(false)
     var pairing by mutableStateOf<String?>(null); private set
     private val main = Handler(Looper.getMainLooper())
     private var link: HudHomeLocalLink? = null
@@ -111,7 +110,7 @@ internal class HudHomeEditorModel(app: Application) : AndroidViewModel(app) {
         check(prefs.edit().putString("profile", draft.json().toString()).commit()) { "HUD 홈 설정 저장 실패" }
         saved = draft
     }
-    fun resetDraft() { draft = saved; page = 0 }
+    fun resetDraft() { draft = saved; page = 0; previewExpanded = false }
     fun start(model: AppModel) {
         check(link == null)
         val created = HudHomeLocalLink {
@@ -135,9 +134,9 @@ internal class HudHomeEditorModel(app: Application) : AndroidViewModel(app) {
 @Composable
 internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = viewModel()) {
     val draft = controller.draft
-    val facts = hudHomeFacts(model)
     var now by remember { mutableStateOf(LocalDateTime.now()) }
     LaunchedEffect(Unit) { while (true) { delay(1000); now = LocalDateTime.now() } }
+    val facts = hudHomeFacts(model, now.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli())
     val pages = draft.pages()
     val page = controller.page.coerceIn(0, pages.lastIndex)
     val clipboard = LocalClipboardManager.current
@@ -145,20 +144,30 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
         Text("EDITH 안경 홈", style = MaterialTheme.typography.titleMedium)
         OpticalStateLine("540 × 220 배치 미리보기 · 실제 렌즈 표시 별도",
             OpticalStatusTone.NEUTRAL)
-        HudHomePreview(HudHomeFrame(draft, facts), page, now)
+        HudHomePreview(HudHomeFrame(draft, facts), page, now, controller.previewExpanded)
+        if (draft.style == HudHomeStyle.QUIET) TextButton(onClick = { controller.previewExpanded = !controller.previewExpanded }) {
+            Text(if (controller.previewExpanded) "간결 화면 미리보기" else "정보 화면 미리보기")
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = { controller.page = page - 1; controller.previewExpanded = true }, enabled = page > 0,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("이전 정보") }
+            Text("${page + 1} / ${pages.size}", Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+            TextButton(onClick = { controller.page = page + 1; controller.previewExpanded = true }, enabled = page < pages.lastIndex,
+                modifier = Modifier.heightIn(min = 48.dp)) { Text("다음 정보") }
+        }
         if (draft != controller.saved) Note("편집 중 · 저장된 홈과 다릅니다.")
         else Note("휴대폰에 저장된 EDITH 홈 구성 · 순정 홈 설정과 별개")
     }
     SectionLabel("디자인")
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         HudHomeStyle.entries.forEach { style ->
-            FilterChip(draft.style == style, { controller.draft = draft.copy(style = style) },
+            FilterChip(draft.style == style, { controller.draft = draft.copy(style = style); controller.previewExpanded = false },
                 label = { Text(style.label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
         }
     }
     Note("시간·날짜·연결·배터리·중요 세션 상태는 고정. 정보 중심은 정보 글자 우선, 간결은 시계 우선입니다.")
     SectionLabel("표시할 정보와 순서")
-    HudHomeMetric.entries.forEach { metric ->
+    (draft.metrics + HudHomeMetric.entries.filterNot { it in draft.metrics }).forEach { metric ->
         val index = draft.metrics.indexOf(metric)
         Row(Modifier.fillMaxWidth(), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
             Checkbox(index >= 0, { checked ->
@@ -177,13 +186,6 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
                     .semantics { contentDescription = metric.label + " 아래로" }) { Text("↓") }
             }
         }
-    }
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-        TextButton(onClick = { controller.page = page - 1 }, enabled = page > 0,
-            modifier = Modifier.heightIn(min = 48.dp)) { Text("이전 정보") }
-        Text("${page + 1} / ${pages.size}", Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
-        TextButton(onClick = { controller.page = page + 1 }, enabled = page < pages.lastIndex,
-            modifier = Modifier.heightIn(min = 48.dp)) { Text("다음 정보") }
     }
     ToolButton(onClick = { model.attempt { controller.save() } }, enabled = draft != controller.saved,
         modifier = Modifier.fillMaxWidth()) { Text("EDITH 홈 설정 저장") }
@@ -207,8 +209,8 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
 /** Fixed optical geometry in logical device pixels; preview of the shared frame,
  * not a claim about LVGL glyph rasterization. Settings controls retain normal dp. */
 @Composable
-private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime) {
-    val style = frame.profile.style
+private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, expanded: Boolean) {
+    val style = if (expanded && frame.profile.style == HudHomeStyle.QUIET) HudHomeStyle.OPTICAL else frame.profile.style
     val slots = frame.profile.pages()[page]
     val time = now.format(DateTimeFormatter.ofPattern("HH:mm"))
     val date = now.format(DateTimeFormatter.ofPattern("MM.dd"))
