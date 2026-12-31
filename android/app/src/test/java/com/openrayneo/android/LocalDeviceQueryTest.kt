@@ -73,6 +73,35 @@ class LocalDeviceQueryTest {
             LocalDeviceQuery.parseExplicit("안경 자동잠금 10초로 설정해주세요"))
     }
 
+    @Test fun politeQuestionReadEndingsParse() {
+        // Exact polite counterparts of the existing informal question endings
+        // (얼마야/몇단계야/몇초야/켜져있어). The battery read already accepts
+        // 얼마예요, so the same polite question must not fail only by ending
+        // on the brightness, display and lock read paths.
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇 단계예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 얼마예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("밝기 몇 단계예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면높이 몇 단계예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면거리 몇 단계예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇 초예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있어요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 표시등 자동밝기 켜져있어요?")?.kind)
+        // Guards stay: display height/distance still require the device
+        // subject, a mutation question still cannot change a setting, and
+        // a compound request is not a read.
+        assertNull(LocalDeviceQuery.parseExplicit("화면높이 몇 단계예요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해주세요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇 단계예요 그리고 메일 보내줘"))
+    }
+
     @Test fun questionAndScopeGuardsUnchanged() {
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
             LocalDeviceQuery.parseExplicit("안경 밝기 알려주세요?")?.kind)
