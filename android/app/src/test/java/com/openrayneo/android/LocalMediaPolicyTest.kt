@@ -89,6 +89,27 @@ class LocalMediaPolicyTest {
         assertNull(LocalMediaPolicy.parse("지금곡알려주세요"))
     }
 
+    @Test fun politeNowListeningQuestionParses() {
+        // Exact polite counterparts of the existing informal READ queries
+        // 지금뭐듣고있어/지금무슨곡이야: sibling READ queries already pair
+        // 알려줘/알려주세요, but the plain question endings had no polite form
+        // (parse returned null on main). READ requires the music/media
+        // subject, so subject-less forms stay null exactly as informal do.
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 지금 뭐 듣고 있어"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 지금 뭐 듣고 있어요"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 지금 뭐 듣고 있어요?"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 지금 무슨 곡이야"))
+        assertEquals(LocalMediaPolicy.Action.READ,
+            LocalMediaPolicy.parse("음악 지금 무슨 곡이에요"))
+        assertNull(LocalMediaPolicy.parse("지금 뭐 듣고 있어"))
+        assertNull(LocalMediaPolicy.parse("지금 뭐 듣고 있어요"))
+        assertNull(LocalMediaPolicy.parse("지금 무슨 곡이에요"))
+    }
+
     @Test fun existingPlayPauseReadPoliteUnchanged() {
         assertEquals(LocalMediaPolicy.Action.PLAY,
             LocalMediaPolicy.parse("음악 재생해주세요"))
