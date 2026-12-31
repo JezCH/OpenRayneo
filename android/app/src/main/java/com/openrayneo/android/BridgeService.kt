@@ -2514,7 +2514,15 @@ internal class BridgeService : Service() {
     }.getOrDefault(CaptionOutputHint.UNKNOWN)
 
     private val automaticPlaybackTick = object : Runnable {
+        // One failing observation must not end the 750 ms loop that restarts playback capture
+        // and keeps the automatic caption alive; the tick reschedules itself on success.
         override fun run() {
+            try { tick() } catch (error: Exception) {
+                tickStep("automaticPlaybackTick") { throw error }
+                if (automaticSubtitleCurrent()) main.postDelayed(this, 750)
+            }
+        }
+        private fun tick() {
             if (!automaticSubtitleCurrent()) { endAutomaticSubtitle("안경 자막 종료"); return }
             if (state.session?.nativePaused == true) {
                 stopAutomaticPlayback("안경 자막 일시정지")
@@ -3446,8 +3454,10 @@ internal class BridgeService : Service() {
     }
     private val notificationRefresh = object : Runnable {
         override fun run() {
-            if (navigation.enabled || PhoneNotificationForwarding.enabled(this@BridgeService)) NavigationNotifications.refresh(this@BridgeService)
-            content.automaticWeather()
+            tickStep("notificationRefresh") {
+                if (navigation.enabled || PhoneNotificationForwarding.enabled(this@BridgeService)) NavigationNotifications.refresh(this@BridgeService)
+            }
+            tickStep("automaticWeather") { content.automaticWeather() }
             main.postDelayed(this, 30_000)
         }
     }
