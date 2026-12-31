@@ -50,6 +50,23 @@ class NavigationIntentPolicyTest {
             NativeDirectNavigationPolicy.explicitRequest("버거킹청라점까지도보로길안해줘")?.mode)
     }
 
+    @Test fun politePlainAskStartParses() {
+        // PLAIN_ASK already accepted 시작해줘 for the bare-안내 start patterns, but its exact
+        // polite counterpart 시작해주세요 was missing (ASK, used by the HEAD pattern, had it).
+        assertEquals("집", destination("집으로 안내 시작해주세요"))
+        assertTrue(start("집으로 안내 시작해주세요"))
+        assertEquals("강남역", destination("강남역으로 걸어서 안내 시작해주세요"))
+        assertTrue(start("강남역으로 걸어서 안내 시작해주세요"))
+        assertEquals("집", destination("집으로 안내 시작해줘"))
+        assertEquals("집", destination("집으로 안내 해주세요"))
+        // No destination, an ordinary topic, or a compound request still never starts.
+        assertFalse(start("안내 시작해주세요"))
+        assertFalse(start("사용법 안내 시작해주세요"))
+        assertFalse(start("도보로 안내 시작해주세요"))
+        assertNull(destination("집으로 안내 시작해주세요 그리고 날씨 알려줘"))
+        assertFalse(start("집으로 안내 하지 마"))
+    }
+
     @Test fun failedSearchCorrectionRequiresANewSpokenWalkingDestination() {
         val failed = "어거킹총아점"
         assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("아니, 버거킹 청라점으로", failed)?.destination)
