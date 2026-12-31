@@ -250,6 +250,7 @@ internal fun CompanionContentScreen(model: AppModel, drafts: ContentEditorDrafts
         }
         when (page) {
             0 -> {
+                HudHomeEditor(model)
                 DashboardLayoutEditor(model)
                 DashboardWorkStatusPanel(model)
             }

@@ -1,35 +1,54 @@
 // SPDX-License-Identifier: Apache-2.0
-// EDITH lens home presentation policy. No device or agent actions.
 export const HUD = { width: 540, height: 220, x: 16, y: 8, innerWidth: 508, innerHeight: 204 } as const
 export type HomeView = 'overview' | 'quiet'
-export interface ClockSnapshot {
-  time: string
-  date: string
-  day: string
-  elapsedWidth: number
+export type HomeStyle = 'optical' | 'information' | 'quiet'
+export const METRICS = {
+  weather:'날씨', tasks:'할 일', schedule:'일정', ai:'AI', work:'작업',
+  navigation:'내비', captions:'자막', notifications:'알림 접근', timer:'시간 도구'
+} as const
+export type MetricId = keyof typeof METRICS
+export type Metric = {id:MetricId;value:string}
+export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][]}
+export interface ClockSnapshot {time:string;date:string;day:string;elapsedWidth:number}
+const weekdays = ['일','월','화','수','목','금','토']
+const two = (n:number):string => String(n).padStart(2,'0')
+export function clockSnapshot(now:Date):ClockSnapshot {
+  if (!Number.isFinite(now.getTime())) return {time:'--:--',date:'날짜 미확인',day:'시간 미확인',elapsedWidth:0}
+  return {time:two(now.getHours())+':'+two(now.getMinutes()),date:two(now.getMonth()+1)+'.'+two(now.getDate()),
+    day:weekdays[now.getDay()]+'요일',elapsedWidth:Math.floor(HUD.innerWidth*(now.getHours()*60+now.getMinutes())/1440)}
 }
-const weekdays = ['일', '월', '화', '수', '목', '금', '토']
-const two = (n: number): string => String(n).padStart(2, '0')
-
-// Host local wall clock, never inferred device time, battery, weather or AI readiness.
-// The elapsed bar is a position within a nominal local civil day, not elapsed session time.
-export function clockSnapshot(now: Date): ClockSnapshot {
-  if (!Number.isFinite(now.getTime())) {
-    return {time:'--:--', date:'날짜 미확인', day:'시간 미확인', elapsedWidth:0}
-  }
-  const minutes = now.getHours() * 60 + now.getMinutes()
-  return {
-    time: two(now.getHours()) + ':' + two(now.getMinutes()),
-    date: two(now.getMonth()+1) + '.' + two(now.getDate()),
-    day: weekdays[now.getDay()] + '요일',
-    elapsedWidth: Math.floor(HUD.innerWidth * minutes / 1440)
-  }
-}
-export function selectView(current: HomeView, code: number, repeat: boolean): HomeView {
-  if (repeat) return current
-  // Public SDK scene key events, not raw RNLink opcodes. Escape belongs to host.
-  if (code === 37) return 'overview'
-  if (code === 39) return 'quiet'
-  if (code === 13) return current === 'overview' ? 'quiet' : 'overview'
+export function selectView(current:HomeView,code:number,repeat:boolean):HomeView {
+  if(repeat)return current
+  if(code===13)return current==='overview'?'quiet':'overview'
+  if(code===37||code===39)return 'overview'
   return current
+}
+export const clockFont = (style:HomeStyle):number => style==='information'?36:48
+export const valueFont = (style:HomeStyle):number => style==='information'?28:24
+export const boundedPage = (page:number,frame:HomeFrame):number => Math.max(0,Math.min(page,frame.pages.length-1))
+const clean = (x:unknown,n:number): x is string => typeof x==='string' && x.length<=n && !/[\u0000-\u001f\u007f]/.test(x)
+export function parseFrame(raw:unknown):HomeFrame|null {
+  if(!raw||typeof raw!=='object')return null
+  const v=raw as Record<string,unknown>
+  if(v.schema!==1||!['optical','information','quiet'].includes(String(v.style))||!clean(v.header,32)||!clean(v.priority,48)||
+    !Array.isArray(v.pages)||v.pages.length<1||v.pages.length>3)return null
+  const seen=new Set<string>()
+  const pages:Metric[][]=[]
+  for(const list of v.pages) {
+    if(!Array.isArray(list)||list.length>3)return null
+    const page:Metric[]=[]
+    for(const item of list) {
+      if(!item||typeof item!=='object'||typeof item.id!=='string'||
+        !Object.prototype.hasOwnProperty.call(METRICS,item.id)||seen.has(item.id)||!clean(item.value,24))return null
+      seen.add(item.id)
+      page.push({id:item.id as MetricId,value:item.value})
+    }
+    pages.push(page)
+  }
+  if(pages.length>1&&pages.slice(0,-1).some(p=>p.length!==3)||pages.length>1&&pages[pages.length-1].length===0)return null
+  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages}
+}
+export function unavailableFrame(previous?:HomeFrame):HomeFrame {
+  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',
+    pages:previous?.pages.map(p=>p.map(m=>({id:m.id,value:'미확인'})))??[[{id:'weather',value:'미확인'},{id:'tasks',value:'미확인'},{id:'schedule',value:'미확인'}]]}
 }
