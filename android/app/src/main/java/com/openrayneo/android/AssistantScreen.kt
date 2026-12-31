@@ -11,6 +11,9 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
@@ -1170,20 +1173,32 @@ internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false)
 private fun ConversationTurn(question: String, answer: String, origin: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text(origin?.let { "$it · 질문" } ?: "질문", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.align(Alignment.End))
+            // The channel header belongs to the actual question. Unknown origins
+            // stay unlabelled; this static glyph is not a delivery/read receipt.
             Surface(
                 modifier = Modifier.align(Alignment.End).widthIn(max = 320.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                // A small directional corner identifies the question without
-                // enclosing the long AI answer in another heavy card.
                 shape = CutCornerShape(topStart = 10.dp, topEnd = 4.dp, bottomStart = 10.dp, bottomEnd = 10.dp),
                 contentColor = MaterialTheme.colorScheme.onSurface,
+                border = androidx.compose.foundation.BorderStroke(OpticalMetrics.idleStroke,
+                    MaterialTheme.colorScheme.outlineVariant),
             ) {
-                SelectionContainer {
-                    Text(question, Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
-                        style = MaterialTheme.typography.bodyLarge)
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(origin?.let { "$it · 질문" } ?: "질문",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f).semantics { heading() })
+                        Icon(Icons.AutoMirrored.Outlined.Send, null,
+                            modifier = Modifier.size(16.dp),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    SelectionContainer {
+                        Text(question, style = MaterialTheme.typography.bodyLarge)
+                    }
                 }
             }
         }
@@ -1199,8 +1214,15 @@ private fun ConversationTurn(question: String, answer: String, origin: String? =
                         modifier = Modifier.semantics { heading() })
                     HorizontalDivider(Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant)
                 }
+                // A quiet channel rail associates long/streamed answer text with
+                // its heading without another card or invented "connected" state.
+                val railInk = MaterialTheme.colorScheme.outline
                 SelectionContainer {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(Modifier.fillMaxWidth().drawBehind {
+                        val stroke = OpticalMetrics.idleStroke.toPx()
+                        val x = if (layoutDirection == LayoutDirection.Ltr) stroke / 2f else size.width - stroke / 2f
+                        drawLine(railInk, Offset(x, 0f), Offset(x, size.height), strokeWidth = stroke)
+                    }.padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         answer.split("```").forEachIndexed { index, part ->
                             if (index % 2 == 0)
                                 Text(part.trim(), style = MaterialTheme.typography.bodyLarge)
@@ -1522,18 +1544,27 @@ private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Revie
 @Composable
 private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
     val answers = remember(request.id) { mutableStateMapOf<String, String>() }
-    Card(
-        colors =
-            CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                contentColor = MaterialTheme.colorScheme.onSurface)
+    val asksForInput = request.method == "item/tool/requestUserInput"
+    // Distinguish a question from the existing permission decision before any
+    // details or controls. Neither appearance changes the request contract.
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = OpticalFrameShape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        border = androidx.compose.foundation.BorderStroke(OpticalMetrics.idleStroke,
+            if (asksForInput) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.tertiary),
     ) {
         Column(
-            Modifier.fillMaxWidth().padding(20.dp),
+            Modifier.fillMaxWidth().padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            OpticalStateLine("응답 대기", OpticalStatusTone.ACTION)
-            Text("컴퓨터가 응답을 기다립니다", style = MaterialTheme.typography.titleLarge)
-            if (request.method == "item/tool/requestUserInput") {
+            OpticalStateLine(if (asksForInput) "응답 대기" else "승인 대기", OpticalStatusTone.ACTION)
+            Text(if (asksForInput) "컴퓨터가 응답을 기다립니다" else "PC 요청 승인",
+                style = MaterialTheme.typography.titleLarge,
+                modifier = Modifier.semantics { heading() })
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            if (asksForInput) {
                 val questions = request.params.getJSONArray("questions")
                 for (index in 0 until questions.length()) {
                     val question = questions.getJSONObject(index)
