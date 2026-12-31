@@ -76,6 +76,11 @@ internal object SummaryCoverage {
             digest.update(record.timeOf(segment).toString().toByteArray())
             digest.update(0)
         }
+        val markers = SummaryMarkerFocus.fingerprintContext(record, segments)
+        if (markers.isNotEmpty()) {
+            digest.update("\u0000userMarkers\u0000".toByteArray())
+            digest.update(markers.toByteArray())
+        }
         return digest.digest().joinToString("") { (it.toInt() and 0xFF).toString(16).padStart(2, '0') }
     }
 
