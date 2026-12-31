@@ -1168,7 +1168,8 @@ internal class RayneoConnection(private val context: Context, private val listen
         check(ProtocolCodec.isBleLauncherControl(frame, blePayloadSize)) { "BLE 진단 허용 명령 또는 단일 프레임 크기를 벗어났습니다" }
         check(bleWrites.size < 32) { "BLE 전송 대기열이 혼잡합니다" }
         try {
-            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", beforeWrite, callback = completion)
+            enqueueBleFrame(frame, "BLE 음성 제어 전송 완료 · 기기 회신 별도", beforeWrite,
+                onBusyNotSubmitted = (beforeWrite as? BleTransportClaim)?.onBusyNotSubmitted, callback = completion)
         } catch (error: Exception) {
             fail("BLE 제어 전송 실패: ${error.message}")
         }

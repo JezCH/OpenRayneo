@@ -83,6 +83,14 @@ internal fun a05DeliverReadback(action: A05ReadbackAction?,
     }
 }
 
+/** A complete BLE control frame can be explicitly rejected as BUSY before
+ * submission. Keep the ordinary callable admission contract, but allow the
+ * transport to retract only that attempt's bookkeeping on this exact outcome. */
+internal class BleTransportClaim(private val claim: () -> Boolean,
+                                 val onBusyNotSubmitted: () -> Unit) : () -> Boolean {
+    override fun invoke(): Boolean = claim()
+}
+
 /** One device-operation queue for both UI and Agent calls; wire callbacks remain on the main thread. */
 internal class GlassesRequests(private val main: Handler,
     private val write: (ByteArray, () -> Boolean, (Result<Unit>) -> Unit) -> Unit,
@@ -122,6 +130,11 @@ internal class GlassesRequests(private val main: Handler,
             dispatched = true
             return true
         }
+        // Called only on the main-thread BLE submission boundary for a
+        // single complete frame when Android explicitly says NOT submitted.
+        // Even if the worker has closed its wait, main-thread retirement has
+        // not yet run; clear this rejected attempt before computing debt.
+        @Synchronized fun busyNotSubmitted() { dispatched = false }
         @Synchronized fun closeAndWasDispatched(): Boolean {
             closed = true
             return dispatched
@@ -236,7 +249,8 @@ internal class GlassesRequests(private val main: Handler,
                     correlation.begin(operation.correlationKey)
                 } else trackWrite(window, operation.latch) { operation.error = it }
                 trace(operation, "transport-enqueue", "wait=$wait")
-                sender(frame, { window.claimTransport(generation).also { if (it) onDispatched() } }) { result ->
+                val claim = { window.claimTransport(generation).also { if (it) onDispatched() } }
+                sender(frame, if (overBle) BleTransportClaim(claim, window::busyNotSubmitted) else claim) { result ->
                     trace(operation, "write-result", "success=${result.isSuccess}")
                     if (operation.latch.count > 0L &&
                         (if (result.isFailure) window.acceptsFailure(generation) else window.valid(generation))) {
