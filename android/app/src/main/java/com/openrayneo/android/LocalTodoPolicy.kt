@@ -17,7 +17,7 @@ internal object LocalTodoPolicy {
     }
     private val prefix = Regex("^(?:안경|레이네오)(?:의)?\\s*할\\s*일\\s*")
     private val read = setOf("안경할일목록", "안경할일목록보여줘", "안경할일목록알려줘",
-        "안경할일보여줘", "안경할일알려줘", "안경할일뭐있어",
+        "안경할일보여줘", "안경할일알려줘", "안경할일뭐있어", "안경할일뭐있어요",
         "레이네오할일목록", "레이네오할일목록보여줘", "레이네오할일목록알려줘",
         "레이네오할일보여줘", "레이네오할일알려줘")
     private val suffixes = listOf(
@@ -41,7 +41,7 @@ internal object LocalTodoPolicy {
             "다음페이지", "다음페이지보여줘", "다음쪽", "다음쪽보여줘" -> PageAction.NEXT
             "이전페이지", "이전페이지보여줘", "이전쪽", "이전쪽보여줘" -> PageAction.PREVIOUS
             "현재페이지", "현재페이지보여줘", "다시표시", "다시보여줘" -> PageAction.CURRENT
-            "새로고침", "목록새로고침", "목록다시읽어줘", "다시읽어줘" -> PageAction.RESET
+            "새로고침", "목록새로고침", "목록다시읽어줘", "다시읽어줘", "목록다시읽어주세요", "다시읽어주세요" -> PageAction.RESET
             else -> null
         }
         if (pageAction != null) return Command(Kind.READ, pageAction = pageAction)
