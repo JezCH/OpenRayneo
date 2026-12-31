@@ -135,7 +135,7 @@ internal object NavigationIntentPolicy {
     private const val WALK_MODE = "(?:도보로|도보|걸어서|걸어|뚜벅이로|뚜벅이)"
     private const val HEAD = "(?:길안내|길안네|길안해|길알려|기를안내|길가르쳐|길찾기|길찾아|경로안내|경로찾기|경로찾아|내비게이션|내비|네비)"
     private const val ASK = "(?:해줘|해주세요|해봐|해보세요|해보|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해|켜줘|켜주세요|켜봐|켜|찾아줘|찾아주세요|찾아봐|알려줘|알려주세요|가자|갈래)"
-    private const val PLAIN_ASK = "(?:해줘|해주세요|해|줘|주세요|부탁해|부탁|시작해줘|시작해)"
+    private const val PLAIN_ASK = "(?:해줘|해주세요|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해)"
 
     /**
      * The observed shapes of "take me there", whitespace already removed, most specific first. The
