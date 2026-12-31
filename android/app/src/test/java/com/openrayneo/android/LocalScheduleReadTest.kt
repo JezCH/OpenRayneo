@@ -33,6 +33,19 @@ class LocalScheduleReadTest {
         assertEquals(LocalScheduleRead.Day.TODAY, LocalScheduleRead.parse("안경 오늘 일정목록 알려 주세요"))
     }
 
+    @Test fun politeQuestionScheduleGrammar() {
+        // Exact polite counterparts of the existing informal question endings:
+        // 일정뭐있어 parses and 일정 있어 is asserted above, but their
+        // 뭐있어요 / 있어요 counterparts returned null. The 알려주세요 /
+        // 보여주세요 / 확인해주세요 counterparts already exist, so these
+        // two endings need explicit entries. Day-prefix and no-목록-확인
+        // guards stay unchanged (see unsupportedScheduleFormsStayNull).
+        assertEquals(LocalScheduleRead.Day.TODAY, LocalScheduleRead.parse("오늘 일정뭐있어요"))
+        assertEquals(LocalScheduleRead.Day.TODAY, LocalScheduleRead.parse("오늘 일정 있어요"))
+        assertEquals(LocalScheduleRead.Day.TOMORROW, LocalScheduleRead.parse("내일 일정뭐있어요"))
+        assertEquals(LocalScheduleRead.Day.TOMORROW, LocalScheduleRead.parse("내일 일정 있어요"))
+    }
+
     @Test fun unsupportedScheduleFormsStayNull() {
         assertNull(LocalScheduleRead.parse("모레 일정목록 알려주세요"))
         assertNull(LocalScheduleRead.parse("오늘 일정목록 삭제해주세요"))
@@ -41,6 +54,8 @@ class LocalScheduleReadTest {
         // 해주세요 counterparts of the existing 목록 알려줘/보여줘 entries.
         assertNull(LocalScheduleRead.parse("오늘 일정목록 확인해줘"))
         assertNull(LocalScheduleRead.parse("오늘 일정목록 확인해주세요"))
+        assertNull(LocalScheduleRead.parse("모레 일정뭐있어요"))
+        assertNull(LocalScheduleRead.parse("일정뭐있어요"))
     }
 
     @Test fun briefingPoliteGrammarUnchanged() {
