@@ -76,6 +76,9 @@ internal class RayneoConnection(private val context: Context, private val listen
     // Keep a bounded request until this connection's authentication succeeds.
     private var pendingCapability: ProtocolCodec.Frame? = null
     private var pendingCapabilityAt = 0L
+    // Local ingress revision, not a protocol correlation ID. A delayed
+    // unsent-write callback must not resurrect a query superseded on BLE.
+    private var capabilityRequestRevision = 0L
     private var earlyCapabilitySequence = 0x6a00
     private var earlyCapabilityStatus = "미수신"
     private var initialLauncherStatus = "미조회"
@@ -548,6 +551,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                         else if (frame.protocol == 0x06 && !bleOnly &&
                             ProtocolCodec.isCapabilityRequest(frame)) {
                             val replaced = pendingCapability != null
+                            capabilityRequestRevision++
                             pendingCapability = frame
                             pendingCapabilityAt = android.os.SystemClock.elapsedRealtime()
                             // This ingress is consumed here, not by BridgeService's wire trace.
@@ -631,6 +635,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         pendingCapability = null
         earlyCapabilityStatus = "BLE 응답 전송 중"
         val requestReceivedAt = pendingCapabilityAt
+        val requestRevision = capabilityRequestRevision
         evidence("link-peer", "event=capability-reply-queued source=BLE count=${capabilities.size} ageMs=$requestAge bytes=${bytes.size}")
         runCatching {
             val decoded = ProtocolCodec.StreamDecoder().append(bytes).single()
@@ -654,8 +659,9 @@ internal class RayneoConnection(private val context: Context, private val listen
                     listener.capabilityReplyAllowed() &&
                     android.os.SystemClock.elapsedRealtime() - requestReceivedAt < 5_000L) {
                     // Only an unsent frame is replaceable. Keep original age,
-                    // and never replace a newer actual pending request.
-                    if (pendingCapability == null) {
+                    // and never resurrect an older request after a newer query
+                    // was observed, even if the newer one already left pending.
+                    if (pendingCapability == null && capabilityRequestRevision == requestRevision) {
                         pendingCapability = originalRequest
                         pendingCapabilityAt = requestReceivedAt
                     }
@@ -1321,6 +1327,7 @@ internal class RayneoConnection(private val context: Context, private val listen
         connectionPairValue = 1
         pendingCapability = null
         pendingCapabilityAt = 0L
+        capabilityRequestRevision = 0L
         initialLauncherWait?.let(main::removeCallbacks); initialLauncherWait = null
         initialLauncherProbe.clear()
         initialLauncherStatus = "미조회"
