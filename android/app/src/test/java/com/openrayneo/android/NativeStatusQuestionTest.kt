@@ -75,6 +75,37 @@ class NativeStatusQuestionTest {
             NativeStatusQuestion.parseExplicit("휴대폰 상태 보여주세요"))
     }
 
+    @Test fun politeRemainingPhoneBatteryAndChargeParse() {
+        // Exact polite counterparts of the existing informal remaining and
+        // charging endings (얼마남았어/얼마나남았어/몇퍼센트 남았어/충전
+        // 중이야/충전되고있어): the phone-battery pattern already accepts
+        // 얼마예요 polite amount questions, so the same remaining-charge and
+        // charging questions must not fail only for the -어요 polite ending.
+        // The explicit phone subject stays required; unqualified battery
+        // questions remain glasses queries in LocalDeviceQuery.
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마남았어"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마남았어요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마나 남았어요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 몇퍼센트 남았어요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마남았어요?"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 충전 중이야"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 충전 중이에요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 충전되고있어요"))
+        // No phone subject, mutation and compound forms stay rejected.
+        assertNull(NativeStatusQuestion.parseExplicit("배터리 얼마남았어요"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 충전해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 충전해주세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마남았어요 그리고 충전해줘"))
+    }
+
     @Test fun politeQuestionEndingsParse() {
         // Exact polite counterparts of the informal question endings the firmware,
         // navigation and phone-status patterns already accept (몇버전이야/뭐야/어때/돼/됐어).
