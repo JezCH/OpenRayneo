@@ -288,11 +288,16 @@ internal object GlassesCoordinator {
                     is PageSignal.Ended -> {
                         // Matched terminal page control abandons its return target.
                         // Keeping the feed enabled would block a fresh feature.
+                        val confirmedPhoneStandby = signal.phoneStandbyClosed &&
+                            state.intent == DisplayIntent.PromptStandby && session.phase == PagePhase.READY &&
+                            session.mode == PageMode.PROMPT && session.nativeHint == null &&
+                            session.nativeSubtitle == null && session.writtenContent?.key == "standby" &&
+                            session.content.key == "standby"
                         stopAbandonedNavigation(session)
                         resetSession()
                         setIntent(DisplayIntent.Idle)
                         state = state.copy(ownership = DisplayOwnership.YIELDED, error = signal.message,
-                            nativeHintEnded = signal.nativeHintClosed && session.nativeHint != null,
+                            nativeHintEnded = (signal.nativeHintClosed && session.nativeHint != null) || confirmedPhoneStandby,
                             mediaSubtitleInterrupted = signal.mediaPeerEndReason == 3 &&
                                 signal.message == null && session.nativeSubtitle?.phoneOriginated == true &&
                                 !session.receivesGlassesAudio)
