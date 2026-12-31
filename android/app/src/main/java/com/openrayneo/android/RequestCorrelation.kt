@@ -179,6 +179,13 @@ internal class InitialLauncherProbe(
         return true
     }
 
+    /** Android explicitly rejected this single-chunk submission as busy.
+     * Unlike a successful submission or ambiguous callback/exception, it
+     * cannot produce a reply. The existing queue may retry before the deadline. */
+    fun onBusyNotSubmitted() {
+        if (!handedOff && !observed) attempted = false
+    }
+
     /** A matching status report before FULL is observational readback.
      * No later ordinary request can have been dispatched in this phase. */
     fun observeBeforeHandoff(now: Long): Boolean {
