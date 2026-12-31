@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class A05ReadbackObservationTest {
+    private val status = A05ReadbackKind.STATUS
     private val settings = A05ReadbackKind.SETTINGS
     private val recorder = A05ReadbackKind.RECORDER
     private val idle = JSONObject("""{"action":2,"state":3,"uuid":""}""")
@@ -15,6 +16,8 @@ class A05ReadbackObservationTest {
         assertEquals(settings, a05ReadbackKind(15,4,JSONObject("""{"generalSettings":{"privacyConfig":{"mic_switch":1}}}""")))
         assertEquals(settings, a05ReadbackKind(15,4,JSONObject("""{"generalSettings":{}}""")))
         for (state in 1..3) assertEquals(recorder,a05ReadbackKind(14,5,JSONObject().put("action",2).put("state",state)))
+        assertEquals(status, a05ReadbackKind(15,1,JSONObject("""{"generalStatus":{"battery":70}}""")))
+        assertEquals(RequestCorrelation.Key(15,1),status.key)
         assertEquals(RequestCorrelation.Key(15,4),settings.key)
         assertEquals(RequestCorrelation.Key(14,5),recorder.key)
     }
@@ -26,6 +29,8 @@ class A05ReadbackObservationTest {
         assertNull(a05ReadbackKind(15,4,JSONObject("""{"cmd":"privacy_config","payload":{"data":{"mic_switch":1}}}""")))
         assertNull(a05ReadbackKind(15,4,JSONObject("""{"generalSettings":"{}"}""")))
         assertNull(a05ReadbackKind(15,6,JSONObject("""{"generalSettings":{}}""")))
+        assertNull(a05ReadbackKind(15,3,JSONObject("""{"generalStatus":{"brightness":7}}""")))
+        assertNull(a05ReadbackKind(15,1,JSONObject("""{"generalStatus":"{}"}""")))
     }
 
     @Test fun unknownOrCoercedRecorderStateCannotSettleReadback() {
@@ -38,7 +43,11 @@ class A05ReadbackObservationTest {
     }
 
     private fun uncertain(kind:A05ReadbackKind) =
-        if(kind==settings) A05ReadbackAction.INVALIDATE_MIC else A05ReadbackAction.INVALIDATE_RECORDER
+        when(kind) {
+            settings -> A05ReadbackAction.INVALIDATE_MIC
+            recorder -> A05ReadbackAction.INVALIDATE_RECORDER
+            else -> A05ReadbackAction.IGNORE_STATUS
+        }
 
     @Test fun independentObservationOnlyWithoutDebt() {
         for (kind in A05ReadbackKind.entries) {
@@ -98,6 +107,7 @@ class A05ReadbackObservationTest {
         assertEquals(A05ReadbackAction.OBSERVE,recorder.matched(c.onReply(recorder.key,5L,a05CanonicalReplyValue(idle))))
         assertEquals(A05ReadbackAction.INVALIDATE_MIC,settings.unmatched(c.unansweredCount(settings.key,5L)>0))
         assertEquals(A05ReadbackAction.OBSERVE,recorder.unmatched(c.unansweredCount(recorder.key,5L)>0))
+        assertEquals(A05ReadbackAction.OBSERVE,status.unmatched(c.unansweredCount(status.key,5L)>0))
     }
 
     @Test fun actualDispatchDoesNotPublishUnknownAndRecorderControlFencePrecedesState() {
@@ -109,6 +119,7 @@ class A05ReadbackObservationTest {
         }
         assertEquals(emptyList<String>(),events(null))
         assertEquals(listOf("observe"),events(A05ReadbackAction.OBSERVE))
+        assertEquals(emptyList<String>(),events(A05ReadbackAction.IGNORE_STATUS))
         assertEquals(listOf("invalidateMic"),events(A05ReadbackAction.INVALIDATE_MIC))
         assertEquals(listOf("control","state"),events(A05ReadbackAction.INVALIDATE_RECORDER))
     }

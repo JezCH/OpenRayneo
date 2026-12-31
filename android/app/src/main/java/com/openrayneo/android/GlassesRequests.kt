@@ -35,16 +35,20 @@ internal fun a05CanonicalReplyValue(value: Any?): String = when (value) {
     else -> error("지원하지 않는 JSON 응답 값")
 }
 
-/** The two snapshot types that may open a native menu/recorder admission
- * gate. Keep their A05 observation separate from ordinary unsolicited events. */
+/** Snapshot types that may open an admission gate or settle device status.
+ * Keep A05 attribution separate from ordinary unsolicited events. */
 internal enum class A05ReadbackKind(val key: RequestCorrelation.Key) {
     SETTINGS(RequestCorrelation.Key(0x0f, 4)),
-    RECORDER(RequestCorrelation.Key(0x0e, 5));
+    RECORDER(RequestCorrelation.Key(0x0e, 5)),
+    STATUS(RequestCorrelation.Key(0x0f, 1));
 
     private fun action(uncertain: Boolean): A05ReadbackAction = when {
         !uncertain -> A05ReadbackAction.OBSERVE
         this == SETTINGS -> A05ReadbackAction.INVALIDATE_MIC
-        else -> A05ReadbackAction.INVALIDATE_RECORDER
+        this == RECORDER -> A05ReadbackAction.INVALIDATE_RECORDER
+        // A late initial BLE probe must not settle current status or overwrite
+        // a newer battery/brightness snapshot. Preserve existing verified values.
+        else -> A05ReadbackAction.IGNORE_STATUS
     }
     fun unmatched(priorDebt: Boolean): A05ReadbackAction = action(priorDebt)
     fun outsideWindow(priorDebt: Boolean, dispatchedKey: RequestCorrelation.Key?): A05ReadbackAction =
@@ -53,9 +57,10 @@ internal enum class A05ReadbackKind(val key: RequestCorrelation.Key) {
         decision == RequestCorrelation.Decision.HELD || decision == RequestCorrelation.Decision.CONFLICTED)
 }
 
-internal enum class A05ReadbackAction { OBSERVE, INVALIDATE_MIC, INVALIDATE_RECORDER }
+internal enum class A05ReadbackAction { OBSERVE, INVALIDATE_MIC, INVALIDATE_RECORDER, IGNORE_STATUS }
 
 internal fun a05ReadbackKind(protocol: Int, type: Int, body: JSONObject): A05ReadbackKind? = when {
+    protocol == 0x0f && type == 1 && body.optJSONObject("generalStatus") != null -> A05ReadbackKind.STATUS
     protocol == 0x0f && type == 4 && body.optJSONObject("generalSettings") != null -> A05ReadbackKind.SETTINGS
     protocol == 0x0e && NativeRecorderState.fromReport(type, body.opt("action"), body.opt("state")).confirmed ->
         A05ReadbackKind.RECORDER
@@ -74,7 +79,7 @@ internal fun a05DeliverReadback(action: A05ReadbackAction?,
             invalidateRecorderControl()
             invalidateRecorderState()
         }
-        null -> Unit
+        A05ReadbackAction.IGNORE_STATUS, null -> Unit
     }
 }
 
