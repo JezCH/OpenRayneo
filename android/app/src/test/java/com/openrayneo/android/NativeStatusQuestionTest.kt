@@ -2,10 +2,29 @@
 package com.openrayneo.android
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeStatusQuestionTest {
+    @Test fun politePendingCountDecisionBriefParses() {
+        // Exact polite counterpart of the existing informal 승인대기몇건이야:
+        // sibling decision-inbox entries already pair 알려줘/알려주세요 and
+        // 확인해줘/확인해주세요, and the firmware question above pairs
+        // 몇이야/몇이에요, but the pending-count question had no polite form
+        // (ko-KR decisionBrief returned false on main). Mutation forms and
+        // 결정대기 몇건이에요 (which has no informal base entry) stay rejected.
+        assertTrue(NativeStatusQuestion.decisionBrief("승인대기 몇건이에요"))
+        assertEquals(NativeStatusQuestion.Kind.WORK,
+            NativeStatusQuestion.parseExplicit("승인대기 몇건이에요"))
+        assertEquals(NativeStatusQuestion.Kind.WORK,
+            NativeStatusQuestion.parseExplicit("승인대기몇건이야"))
+        assertFalse(NativeStatusQuestion.decisionBrief("승인해줘"))
+        assertFalse(NativeStatusQuestion.decisionBrief("승인대기 몇건으로 설정해줘"))
+        assertFalse(NativeStatusQuestion.decisionBrief("결정대기 몇건이에요"))
+    }
+
     @Test fun politeSelfStatusAndWorkParse() {
         assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
             NativeStatusQuestion.parseExplicit("이디스 상태 알려주세요"))
