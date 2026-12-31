@@ -7,6 +7,12 @@ internal object NotificationPreviewPolicy {
     private const val GENERIC = "새 알림"
     private val sensitive = Regex("인증|인증번호|보안코드|일회용|비밀번호|승인\\s*번호|확인\\s*코드|핀\\s*번호|verification|passcode|password|one.time|\\botp\\b|\\bpin\\b|security code|sign.in code", RegexOption.IGNORE_CASE)
 
+    // Normalize only the screening copy; preserve the authorized display text.
+    private fun sensitiveText(text: String): String =
+        java.text.Normalizer.normalize(text.filterNot { Character.getType(it) == Character.FORMAT.toInt() },
+            java.text.Normalizer.Form.NFKC)
+            .map { if (it.isWhitespace() || Character.isSpaceChar(it)) ' ' else it }.joinToString("")
+
     // Keep the existing UTF-16 budget without emitting half a surrogate pair.
     private fun bounded(text: String, limit: Int): String? {
         if (text.indices.any { i ->
@@ -28,7 +34,7 @@ internal object NotificationPreviewPolicy {
         if (!previewAllowed) return GENERIC
         return try {
             val (title, body) = read()
-            if (sensitive.containsMatchIn(title + " " + body)) GENERIC
+            if (sensitive.containsMatchIn(sensitiveText(title + " " + body))) GENERIC
             else bounded(listOf(title, body).filter { it.isNotBlank() }.distinct().joinToString(" · "), 100) ?: GENERIC
         } catch (_: Exception) {
             GENERIC
