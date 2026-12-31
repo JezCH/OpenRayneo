@@ -40,6 +40,32 @@ internal object AutomaticMemoryPolicy {
         Term(word, root, flexible)
     }
     private data class Match(val index: Int, val strength: Int, val length: Int)
+    private data class ShortCompound(val left: String, val right: String)
+
+    /** Explicit related search can recover ASR spacing differences for adjacent short
+     * Hangul roots. Do not join across punctuation, newlines, or a first-word particle. */
+    private fun shortCompounds(query: String, terms: List<Term>): List<ShortCompound> {
+        val roots = terms.map { it.root }.filter { it.length == 2 && it.all { ch -> ch in '가'..'힣' } }.toSet()
+        return tokenPattern.findAll(query).zipWithNext().mapNotNull { (first, second) ->
+            val left = first.value
+            val right = stem(second.value)
+            val gap = query.substring(first.range.last + 1, second.range.first)
+            if (left in roots && right in roots && left != right && gap.isNotEmpty() && gap.all { it == ' ' || it == '\t' })
+                ShortCompound(left, right) else null
+        }.distinct().toList()
+    }
+
+    private fun compoundEvidence(compounds: List<ShortCompound>, words: List<MatchResult>): Map<String, Match> {
+        if (compounds.isEmpty()) return emptyMap()
+        val found = mutableMapOf<String, Match>()
+        for (compound in compounds) {
+            val joined = compound.left + compound.right
+            val word = words.firstOrNull { it.value == joined || stem(it.value) == joined } ?: continue
+            found.putIfAbsent(compound.left, Match(word.range.first, 2, compound.left.length))
+            found.putIfAbsent(compound.right, Match(word.range.first + compound.left.length, 2, compound.right.length))
+        }
+        return found
+    }
     private fun match(term: Term, text: String, words: List<MatchResult>): Match? {
         // Short terms must be an entire token or the stem of a token, not an arbitrary substring.
         val whole = words.firstOrNull { it.value == term.literal || it.value == term.root || stem(it.value) == term.root }
@@ -92,14 +118,15 @@ internal object AutomaticMemoryPolicy {
     private data class Evidence(val score: Int, val matches: List<Match>, val coverage: Int)
     private data class RankedExcerpt(val hit: MemoryReferencePolicy.Hit, val coverage: Int)
     private fun evidence(text: String, phrase: String, flexiblePhrase: Regex?, terms: List<Term>,
-                         automatic: Boolean, clippedWordStart: Boolean = false,
+                         compounds: List<ShortCompound>, automatic: Boolean, clippedWordStart: Boolean = false,
                          clippedWordEnd: Boolean = false): Evidence? {
         val exact = text.replace(whitespace, " ").contains(phrase)
         val spaced = !exact && flexiblePhrase?.containsMatchIn(text) == true
         val words = tokenPattern.findAll(text).filterNot {
             (clippedWordStart && it.range.first == 0) || (clippedWordEnd && it.range.last == text.lastIndex)
         }.toList()
-        val matches = terms.mapNotNull { match(it, text, words) }
+        val joined = compoundEvidence(compounds, words)
+        val matches = terms.mapNotNull { match(it, text, words) ?: joined[it.root] }
         if (!exact && !spaced && matches.isEmpty()) return null
         // Preserve the existing unattended-reference admission boundary.
         if (automatic && !spaced && (matches.isEmpty() || (matches.size == 1 && matches[0].length < 3))) return null
@@ -115,7 +142,7 @@ internal object AutomaticMemoryPolicy {
      */
     private fun bestExcerpt(source: MemoryReferencePolicy.Source, text: String, query: String,
                             phrase: String, flexiblePhrase: Regex?, exactPhrase: Regex,
-                            terms: List<Term>, full: Evidence, automatic: Boolean): RankedExcerpt? {
+                            terms: List<Term>, compounds: List<ShortCompound>, full: Evidence, automatic: Boolean): RankedExcerpt? {
         val raw = source.text
         if (raw.length <= MemoryReferencePolicy.MAX_TEXT) return RankedExcerpt(MemoryReferencePolicy.excerpt(source, 0, full.score), full.coverage)
         val width = MemoryReferencePolicy.MAX_TEXT
@@ -128,7 +155,7 @@ internal object AutomaticMemoryPolicy {
             val end = start + hit.excerpt.length
             val left = start > 0 && raw[start - 1].isLetterOrDigit() && raw[start].isLetterOrDigit()
             val right = end < raw.length && end > 0 && raw[end - 1].isLetterOrDigit() && raw[end].isLetterOrDigit()
-            val rank = evidence(normalize(hit.excerpt), phrase, flexiblePhrase, terms, automatic, left, right) ?: return
+            val rank = evidence(normalize(hit.excerpt), phrase, flexiblePhrase, terms, compounds, automatic, left, right) ?: return
             if (best == null || rank.score > best!!.hit.score) best = RankedExcerpt(hit.copy(score = rank.score), rank.coverage)
         }
         // Preserve exact phrase, including irregular whitespace, and real term anchors.
@@ -166,6 +193,8 @@ internal object AutomaticMemoryPolicy {
         val searchQuery = latest ?: query
         val phrase = normalize(searchQuery).replace(whitespace, " ")
         val terms = terms(searchQuery)
+        // Unattended automatic attachment keeps its existing admission and ranking.
+        val compounds = if (automatic) emptyList() else shortCompounds(normalize(searchQuery), terms)
         val lexicalRanking = if (latest == null) ordinaryRanking else {
             val latestOrder = MemoryRecencyPolicy.order(OrdinaryContextPolicy.MIN_SCORE)
             Comparator<Candidate> { left, right ->
@@ -184,8 +213,8 @@ internal object AutomaticMemoryPolicy {
         for (source in records) {
             if (source.recordId.isBlank() || source.segmentId.isBlank() || source.text.isBlank()) continue
             val text = normalize(source.text)
-            val full = evidence(text, phrase, flexiblePhrase, terms, automatic)
-            val match = full?.let { bestExcerpt(source, text, searchQuery, phrase, flexiblePhrase, exactPhrase, terms, it, automatic) }
+            val full = evidence(text, phrase, flexiblePhrase, terms, compounds, automatic)
+            val match = full?.let { bestExcerpt(source, text, searchQuery, phrase, flexiblePhrase, exactPhrase, terms, compounds, it, automatic) }
                 ?: if (linkedRecords) RankedExcerpt(MemoryReferencePolicy.excerpt(source, 0, 0), 0) else continue
             val candidate = Candidate(match.hit, if (automatic) text.replace(whitespace, " ") else "", match.coverage)
             if (automatic || linkedRecords) {
