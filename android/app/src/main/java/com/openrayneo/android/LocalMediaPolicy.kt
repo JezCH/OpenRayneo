@@ -24,7 +24,7 @@ internal object LocalMediaPolicy {
     }
 
     private val subject = Regex("^(?:휴대폰(?:의)?)?(?:음악|미디어)(?:을|를|의)?")
-    private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "재생정보", "재생정보알려줘", "재생정보알려주세요", "재생상태확인", "재생상태알려줘", "재생상태알려주세요", "지금뭐듣고있어", "지금무슨곡이야")
+    private val queries = setOf("현재곡", "현재곡알려줘", "현재곡알려주세요", "지금곡알려줘", "지금곡알려주세요", "재생정보", "재생정보알려줘", "재생정보알려주세요", "재생상태확인", "재생상태알려줘", "재생상태알려주세요", "지금뭐듣고있어", "지금무슨곡이야")
     private val explicitPlay = setOf("재생재개", "재생재개해줘", "재생계속해줘", "재생재개해주세요", "재생계속해주세요")
     private val explicitPause = setOf("재생일시정지", "재생일시정지해줘", "재생일시정지해주세요")
     private val actions = mapOf(
