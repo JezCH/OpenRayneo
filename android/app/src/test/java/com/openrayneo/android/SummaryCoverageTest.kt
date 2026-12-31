@@ -82,4 +82,33 @@ class SummaryCoverageTest {
         assertTrue(SummaryCoverage.owes(reversed))
         assertFalse(SummaryCoverage.owes(whole.copy(segments = emptyList())))
     }
+
+    @Test fun aPartIsBoundToTheUserMarkerEvidenceItWasWrittenFrom() {
+        val first = NativeRecordingMarker(positionSeconds = 2L, content = "기존 메모",
+            source = "glasses", timeBasis = "glasses_status_time")
+        val second = first.copy(positionSeconds = 65L, content = "다음 메모")
+        val whole = record(0, 1, 2).copy(source = ConversationSource.NATIVE,
+            audioSamples = 180L * 16_000L, nativeMarkers = listOf(first, second))
+        val chunk = whole.segments.take(1)
+        val through = whole.endTimeOf(chunk.last())
+        val ids = chunk.map { it.id }
+        val fingerprint = SummaryCoverage.fingerprint(whole, chunk)
+        fun accepts(row: ConversationRecord) = SummaryCoverage.bound(row, ids, fingerprint, through)
+        fun changed(vararg markers: NativeRecordingMarker) = whole.copy(nativeMarkers = markers.toList())
+        assertTrue(accepts(whole))
+        assertFalse(accepts(changed(first.copy(content = "변경"), second)))
+        assertFalse(accepts(changed(first.copy(content = ""), second)))
+        assertFalse(accepts(changed(second)))
+        assertFalse(accepts(changed(first.copy(positionSeconds = 66L), second)))
+        assertTrue(accepts(changed(first, second.copy(content = "다른 구간 변경"))))
+        assertTrue(accepts(changed(first, second, first.copy(positionSeconds = 181L))))
+        assertFalse(SummaryCoverage.bound(whole, ids,
+            SummaryCoverage.fingerprint(changed(), chunk), through))
+        assertEquals(SummaryCoverage.fingerprint(changed(), chunk),
+            SummaryCoverage.fingerprint(whole.copy(source = ConversationSource.REALTIME), chunk))
+        assertEquals(SummaryCoverage.fingerprint(changed(), chunk),
+            SummaryCoverage.fingerprint(whole.copy(audioSamples = 0L), chunk))
+        assertNotEquals(SummaryMarkerFocus.fingerprintContext(whole, whole.segments),
+            SummaryMarkerFocus.fingerprintContext(changed(first, second.copy(content = "변경")), whole.segments))
+    }
 }
