@@ -102,6 +102,23 @@ class LocalDeviceQueryTest {
         assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇 단계예요 그리고 메일 보내줘"))
     }
 
+    @Test fun politeEchoBrightnessQuestionParses() {
+        // Exact polite counterparts of the existing informal 얼마야 ending
+        // on the brightness read path: the battery read in the same file
+        // already accepts 얼마에요 and 얼마인가요, but the brightness read
+        // accepted only 얼마야/얼마예요, so these polite questions returned
+        // null. Controls stay, and a compound request is not a read.
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 얼마야?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 얼마예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 얼마에요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 얼마인가요?")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 얼마에요 그리고 메일 보내줘"))
+    }
+
     @Test fun politeRemainingBatteryQuestionParses() {
         // Exact polite counterparts of the existing informal remaining
         // endings (얼마남았어/얼마나남았어/몇퍼센트 남았어): the battery read
