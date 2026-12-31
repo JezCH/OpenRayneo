@@ -15,15 +15,15 @@ test('crown steps into overview, press toggles, back/repeats do not change view'
 })
 test('both scenes stay in the native safe area',()=>{
   assert.equal(540-2*16,508);assert.equal(220-2*8,204)
-  assert.equal(294+10+2+16+186,508);assert.ok(160*3+12*2<=508)
-  assert.equal(24+2+2+4+60+3+3+10+65+3+1+3+24,204)
-  assert.equal(24+2+2+18+84+2+28+16+1+3+24,204)
-  assert.equal(clockFont('information'),36);assert.equal(valueFont('information'),28)
+  assert.equal(120+12+202+16+142+16,508);assert.equal(160*3+14*2,508)
+  assert.equal(24+4+72+8+64+8+24,204)
+  assert.equal(24+18+80+30+28+24,204)
+  assert.equal(clockFont('information'),48);assert.equal(valueFont('information'),28)
 })
 test('Android frame schema preserves selection, order and unknown fields',()=>{
   const f=parseFrame({schema:1,style:'information',header:'연결 · 70%',priority:'기록 세션',pages:[[{id:'schedule',value:'최근 2건'},{id:'weather',value:'19°C'},{id:'ai',value:'설정됨'}],[{id:'timer',value:'대기'}]]})
   assert.ok(f);assert.equal(f.pages[0][0].id,'schedule');assert.equal(boundedPage(5,f),1)
-  const stale=unavailableFrame(f);assert.equal(stale.header,'EDITH 미연동');assert.equal(stale.priority,'상태 미확인');assert.ok(stale.pages.flat().every(x=>x.value==='미확인'))
+  const stale=unavailableFrame(f);assert.equal(stale.header,'EDITH 미연동');assert.equal(stale.priority,'상태 미확인');assert.equal(stale.core,'unknown');assert.ok(stale.pages.flat().every(x=>x.value==='미확인'))
 })
 test('unsupported IDs, duplicate IDs, malformed style and oversized data rejected',()=>{
   const base={schema:1,style:'optical',header:'연결',priority:'대기'}
@@ -32,4 +32,8 @@ test('unsupported IDs, duplicate IDs, malformed style and oversized data rejecte
   assert.equal(parseFrame({...base,style:'other',pages:[[]]}),null)
   assert.equal(parseFrame({...base,pages:[[{id:'ai',value:'x'.repeat(25)}]]}),null)
   assert.equal(parseFrame({...base,pages:[[]]})?.pages.length,1)
+})
+
+test('core state is explicit and cannot invent a readiness or progress value',()=>{
+ const base={schema:1,style:'optical',header:'연결',priority:'대기',pages:[[]]};assert.equal(parseFrame(base)?.core,'unknown');assert.equal(parseFrame({...base,core:'request'})?.core,'request');assert.equal(parseFrame({...base,core:'78%' }),null)
 })

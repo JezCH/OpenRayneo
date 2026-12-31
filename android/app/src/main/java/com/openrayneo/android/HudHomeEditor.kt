@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -65,6 +66,12 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
     } + "건" else "미확인"
     val weather = content.homeWeather?.takeIf { connected && now - it.fetchedAt in 0L..3_600_000L }
         ?.let { "${it.temp}°C" } ?: "미확인"
+    val core = when {
+        s.aiApprovalCount > 0 -> HudHomeCore.APPROVAL
+        s.phoneRunning || s.computerRunning || s.voiceAiPending -> HudHomeCore.REQUEST
+        model.aiConfigured -> HudHomeCore.CONFIGURED
+        else -> HudHomeCore.OFF
+    }
     return HudHomeFacts(header, priority, mapOf(
         HudHomeMetric.WEATHER to weather,
         HudHomeMetric.TASKS to tasks,
@@ -88,7 +95,7 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
             s.stopwatchRunning -> "스톱워치"
             else -> "대기"
         }
-    ))
+    ), core)
 }
 
 /** The Activity's existing ViewModelStore owns this test-only link. It survives
@@ -165,7 +172,7 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
                 label = { Text(style.label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
         }
     }
-    Note("시간·날짜·연결·배터리·중요 세션 상태는 고정. 정보 중심은 정보 글자 우선, 간결은 시계 우선입니다.")
+    Note("EDITH 광학은 실제 AI 상태 코어와 절삭형 정보 면을 표시합니다. 정보 중심은 큰 정보값, 간결은 시계와 필수 상태만 표시합니다.")
     SectionLabel("표시할 정보와 순서")
     (draft.metrics + HudHomeMetric.entries.filterNot { it in draft.metrics }).forEach { metric ->
         val index = draft.metrics.indexOf(metric)
@@ -215,17 +222,15 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
     val time = now.format(DateTimeFormatter.ofPattern("HH:mm"))
     val date = now.format(DateTimeFormatter.ofPattern("MM.dd"))
     val day = listOf("월","화","수","목","금","토","일")[now.dayOfWeek.value - 1] + "요일"
-    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority) +
+    val context = LocalContext.current
+    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority) + (if (style == HudHomeStyle.OPTICAL) listOf(frame.facts.core.label) else emptyList()) +
         slots.map { it.label + " " + (frame.facts.values[it] ?: "미확인") }
     Canvas(Modifier.fillMaxWidth().aspectRatio(540f / 220f).semantics {
         contentDescription = "안경 홈 배치 미리보기. " + summary.joinToString(" · ")
     }) {
         val c = drawContext.canvas.nativeCanvas
         val p = Paint(Paint.ANTI_ALIAS_FLAG)
-        val ink = 0xff44ff66.toInt(); val mid = 0xff2ca544.toInt(); val dim = 0xff174f22.toInt()
-        fun rect(x: Float, y: Float, w: Float, h: Float, color: Int) {
-            p.color = color; c.drawRect(x, y, x+w, y+h, p)
-        }
+        val ink = 0xff44ff66.toInt(); val mid = 0xff2ca544.toInt()
         fun text(value: String, x: Float, y: Float, w: Float, h: Float, font: Float, color: Int, center: Boolean = false) {
             p.color = color; p.textSize = font; p.typeface = android.graphics.Typeface.create("sans-serif-condensed", android.graphics.Typeface.NORMAL)
             p.textAlign = Paint.Align.LEFT
@@ -238,31 +243,59 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             val offset = if (center) (w - p.measureText(v))/2f else 0f
             c.drawText(v, x+offset, y+(h-p.ascent()-p.descent())/2f, p); c.restore()
         }
-        c.save(); c.scale(size.width/540f, size.height/220f)
-        c.drawColor(android.graphics.Color.BLACK)
-        rect(16f,10f,4f,18f,ink); text("E D I T H",30f,8f,174f,24f,20f,ink)
-        text(frame.facts.header,278f,8f,246f,24f,18f,mid)
-        rect(16f,34f,508f,2f,dim)
-        if (style == HudHomeStyle.QUIET) {
-            text(time,16f,54f,508f,84f,56f,ink,true)
-            text("$date $day",16f,140f,508f,28f,20f,mid,true)
-        } else {
-            text(time,16f,40f,294f,60f,style.clockSize.toFloat(),ink)
-            rect(320f,42f,2f,55f,dim)
-            text(date,338f,40f,186f,32f,26f,ink)
-            text(day,338f,72f,186f,25f,18f,mid)
-            rect(16f,103f,508f,3f,dim)
-            rect(16f,103f,508f*(now.hour*60+now.minute)/1440f,3f,ink)
-            slots.forEachIndexed { i, metric ->
-                val x = 16f+i*172f
-                rect(x,116f,160f,2f,dim)
-                text(metric.label,x,120f,160f,25f,18f,mid)
-                text(frame.facts.values[metric] ?: "미확인",x,145f,160f,36f,style.valueSize.toFloat(),ink)
+        fun asset(id: Int, x: Int, y: Int, w: Int, h: Int, alpha: Float = 1f) {
+            context.getDrawable(id)?.mutate()?.let { drawable ->
+                drawable.alpha = (alpha * 255).toInt()
+                drawable.setBounds(x, y, x + w, y + h)
+                drawable.draw(c)
             }
         }
-        rect(16f,184f,508f,1f,dim)
-        text(frame.facts.priority,16f,188f,402f,24f,18f,ink)
-        text("${page+1}/${frame.profile.pages().size}",456f,188f,68f,24f,18f,mid,true)
+        fun icon(metric: HudHomeMetric): Int = when (metric) {
+            HudHomeMetric.WEATHER -> R.drawable.hud_weather
+            HudHomeMetric.TASKS -> R.drawable.hud_tasks
+            HudHomeMetric.SCHEDULE -> R.drawable.hud_schedule
+            HudHomeMetric.AI -> R.drawable.hud_ai
+            HudHomeMetric.WORK -> R.drawable.hud_work
+            HudHomeMetric.NAVIGATION -> R.drawable.hud_navigation
+            HudHomeMetric.CAPTIONS -> R.drawable.hud_captions
+            HudHomeMetric.NOTIFICATIONS -> R.drawable.hud_notifications
+            HudHomeMetric.TIMER -> R.drawable.hud_timer
+        }
+        c.save(); c.scale(size.width/540f, size.height/220f)
+        c.drawColor(android.graphics.Color.BLACK)
+        asset(when (style) {
+            HudHomeStyle.OPTICAL -> R.drawable.hud_optical
+            HudHomeStyle.INFORMATION -> R.drawable.hud_information
+            HudHomeStyle.QUIET -> R.drawable.hud_quiet
+        }, 0, 0, 540, 220)
+        text("E D I T H",34f,8f,218f,24f,20f,ink)
+        text(frame.facts.header,278f,8f,230f,24f,18f,ink)
+        if (style == HudHomeStyle.QUIET) {
+            text(time,16f,50f,508f,80f,56f,ink,true)
+            text("$date $day",16f,130f,508f,30f,20f,mid,true)
+        } else {
+            if (style == HudHomeStyle.OPTICAL) {
+                asset(R.drawable.hud_core,26,36,100,54,frame.facts.core.brightness)
+                text(frame.facts.core.label,18f,90f,116f,18f,15f,ink,true)
+                text("현재 시각",148f,39f,194f,18f,15f,mid)
+                text(time,148f,57f,194f,48f,44f,ink)
+                text(date,366f,42f,142f,34f,28f,ink)
+                text(day,366f,76f,142f,25f,18f,mid)
+            } else {
+                text(time,28f,39f,292f,65f,48f,ink)
+                text(date,358f,42f,150f,34f,28f,ink)
+                text(day,358f,76f,150f,25f,18f,mid)
+            }
+            slots.forEachIndexed { i, metric ->
+                val x = 16+i*174
+                asset(R.drawable.hud_slot,x,116,160,64)
+                asset(icon(metric),x+8,121,22,22)
+                text(metric.label,(x+35).toFloat(),121f,116f,22f,18f,mid)
+                text(frame.facts.values[metric] ?: "미확인",(x+8).toFloat(),144f,142f,32f,style.valueSize.toFloat(),ink)
+            }
+        }
+        text(frame.facts.priority,24f,188f,410f,24f,18f,ink)
+        text("${page+1}/${frame.profile.pages().size}",450f,188f,66f,24f,18f,mid,true)
         c.restore()
     }
 }

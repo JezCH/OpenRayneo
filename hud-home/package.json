@@ -10,7 +10,7 @@
     "check": "rapp check",
     "build": "rapp build",
     "dev": "rapp dev",
-    "test": "node --experimental-strip-types --test tests/homeModel.test.ts"
+    "test": "node --experimental-strip-types --test tests/*.test.ts"
   },
   "devDependencies": {
     "@rayneo/rapp-packs": "1.0.0"

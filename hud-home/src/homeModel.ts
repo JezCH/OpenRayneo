@@ -8,7 +8,9 @@ export const METRICS = {
 } as const
 export type MetricId = keyof typeof METRICS
 export type Metric = {id:MetricId;value:string}
-export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][]}
+export type CoreState = 'unknown'|'off'|'configured'|'request'|'approval'
+export const CORE_LABELS:Record<CoreState,string>={unknown:'AI 미확인',off:'AI 미설정',configured:'AI 설정됨',request:'AI 처리 중',approval:'AI 승인 대기'}
+export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][];core:CoreState}
 export interface ClockSnapshot {time:string;date:string;day:string;elapsedWidth:number}
 const weekdays = ['일','월','화','수','목','금','토']
 const two = (n:number):string => String(n).padStart(2,'0')
@@ -23,7 +25,7 @@ export function selectView(current:HomeView,code:number,repeat:boolean):HomeView
   if(code===37||code===39)return 'overview'
   return current
 }
-export const clockFont = (style:HomeStyle):number => style==='information'?36:48
+export const clockFont = (style:HomeStyle):number => style==='information'?48:44
 export const valueFont = (style:HomeStyle):number => style==='information'?28:24
 export const boundedPage = (page:number,frame:HomeFrame):number => Math.max(0,Math.min(page,frame.pages.length-1))
 const clean = (x:unknown,n:number): x is string => typeof x==='string' && x.length<=n && !/[\u0000-\u001f\u007f]/.test(x)
@@ -46,9 +48,11 @@ export function parseFrame(raw:unknown):HomeFrame|null {
     pages.push(page)
   }
   if(pages.length>1&&pages.slice(0,-1).some(p=>p.length!==3)||pages.length>1&&pages[pages.length-1].length===0)return null
-  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages}
+  const core=v.core===undefined?'unknown':v.core
+  if(typeof core!=='string'||!Object.prototype.hasOwnProperty.call(CORE_LABELS,core))return null
+  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages,core:core as CoreState}
 }
 export function unavailableFrame(previous?:HomeFrame):HomeFrame {
-  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',
+  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',core:'unknown',
     pages:previous?.pages.map(p=>p.map(m=>({id:m.id,value:'미확인'})))??[[{id:'weather',value:'미확인'},{id:'tasks',value:'미확인'},{id:'schedule',value:'미확인'}]]}
 }
