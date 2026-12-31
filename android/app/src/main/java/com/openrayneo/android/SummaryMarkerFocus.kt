@@ -34,6 +34,20 @@ internal object SummaryMarkerFocus {
     private fun near(segment: SpeechSegment, atMS: Long): Boolean =
         segment.endMS >= atMS - BEFORE_MS && segment.beginMS <= atMS + AFTER_MS
 
+    /** Bind summary reuse to the marker fields and per-segment membership actually sent.
+     * Empty means no marker context; unrelated markers do not invalidate this part. */
+    fun fingerprintContext(record: ConversationRecord, segments: List<SpeechSegment>): String = buildString {
+        for ((marker, atMS) in positions(record)) {
+            val ids = segments.filter { near(it, atMS) }.map { it.id }
+            if (ids.isEmpty()) continue
+            fun field(value: String) { append(value.length).append(':').append(value) }
+            field(marker.positionSeconds.toString())
+            field(marker.content.takeIf { it.isNotBlank() }.orEmpty())
+            field(ids.size.toString())
+            ids.forEach { field(it) }
+        }
+    }
+
     /** Ids of the segments in this request that lie around a user flag. */
     fun flagged(record: ConversationRecord, segments: List<SpeechSegment>): Set<String> {
         val points = positions(record)
