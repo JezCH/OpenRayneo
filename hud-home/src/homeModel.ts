@@ -10,7 +10,11 @@ export type MetricId = keyof typeof METRICS
 export type Metric = {id:MetricId;value:string}
 export type CoreState = 'unknown'|'off'|'configured'|'request'|'approval'
 export const CORE_LABELS:Record<CoreState,string>={unknown:'AI 미확인',off:'AI 미설정',configured:'AI 설정됨',request:'AI 처리 중',approval:'AI 승인 대기'}
-export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][];core:CoreState}
+export const CHANNELS=['neutral','active','review','fault'] as const
+export type Channel=typeof CHANNELS[number]
+export const RECORD_LABELS={unknown:'기록 미확인',idle:'기록 대기',running:'기록 세션',stopping:'기록 종료 중',recovering:'기록 복구 대기'} as const
+export type Recording=keyof typeof RECORD_LABELS
+export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][];core:CoreState;channel:Channel;recording:Recording}
 export interface ClockSnapshot {time:string;date:string;day:string;elapsedWidth:number}
 const weekdays = ['일','월','화','수','목','금','토']
 const two = (n:number):string => String(n).padStart(2,'0')
@@ -50,9 +54,12 @@ export function parseFrame(raw:unknown):HomeFrame|null {
   if(pages.length>1&&pages.slice(0,-1).some(p=>p.length!==3)||pages.length>1&&pages[pages.length-1].length===0)return null
   const core=v.core===undefined?'unknown':v.core
   if(typeof core!=='string'||!Object.prototype.hasOwnProperty.call(CORE_LABELS,core))return null
-  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages,core:core as CoreState}
+  const channel=v.channel===undefined?'neutral':v.channel
+  const recording=v.recording===undefined?'unknown':v.recording
+  if(typeof channel!=='string'||!CHANNELS.includes(channel as Channel)||typeof recording!=='string'||!Object.prototype.hasOwnProperty.call(RECORD_LABELS,recording))return null
+  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages,core:core as CoreState,channel:channel as Channel,recording:recording as Recording}
 }
 export function unavailableFrame(previous?:HomeFrame):HomeFrame {
-  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',core:'unknown',
+  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',core:'unknown',channel:'neutral',recording:'unknown',
     pages:previous?.pages.map(p=>p.map(m=>({id:m.id,value:'미확인'})))??[[{id:'weather',value:'미확인'},{id:'tasks',value:'미확인'},{id:'schedule',value:'미확인'}]]}
 }

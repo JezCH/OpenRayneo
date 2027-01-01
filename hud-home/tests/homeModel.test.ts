@@ -15,9 +15,9 @@ test('crown steps into overview, press toggles, back/repeats do not change view'
 })
 test('both scenes stay in the native safe area',()=>{
   assert.equal(540-2*16,508);assert.equal(220-2*8,204)
-  assert.equal(120+12+202+16+142+16,508);assert.equal(160*3+14*2,508)
-  assert.equal(24+4+72+8+64+8+24,204)
-  assert.equal(24+18+80+30+28+24,204)
+  assert.equal(12+290+48+142+16,508);assert.equal(160*3+14*2,508)
+  assert.equal(24+4+64+4+64+4+40,204)
+  assert.equal(24+4+80+36+20+40,204)
   assert.equal(clockFont('information'),48);assert.equal(valueFont('information'),28)
 })
 test('Android frame schema preserves selection, order and unknown fields',()=>{
@@ -36,4 +36,8 @@ test('unsupported IDs, duplicate IDs, malformed style and oversized data rejecte
 
 test('core state is explicit and cannot invent a readiness or progress value',()=>{
  const base={schema:1,style:'optical',header:'연결',priority:'대기',pages:[[]]};assert.equal(parseFrame(base)?.core,'unknown');assert.equal(parseFrame({...base,core:'request'})?.core,'request');assert.equal(parseFrame({...base,core:'78%' }),null)
+})
+
+test('status channel and independent recording lane clear when source is unavailable',()=>{
+ const base={schema:1,style:'quiet',header:'연결',priority:'화면 오류 · 승인 대기',core:'approval',channel:'fault',recording:'running',pages:[[]]};const current=parseFrame(base);assert.ok(current);assert.equal(current.channel,'fault');assert.equal(current.recording,'running');const stale=unavailableFrame(current);assert.equal(stale.channel,'neutral');assert.equal(stale.recording,'unknown');assert.equal(parseFrame({...base,channel:'ready'}),null);assert.equal(parseFrame({...base,recording:'listening'}),null)
 })

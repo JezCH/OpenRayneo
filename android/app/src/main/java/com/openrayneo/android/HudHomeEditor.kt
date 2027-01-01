@@ -37,20 +37,15 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
         s.deviceSettings.status.deviceInt("battery")?.takeIf { it in 0..100 } else null
     val header = (if (connected) "연결" else "연결 대기") + " · " + (battery?.let { "$it%" } ?: "배터리 —")
     val recording = when {
-        s.conversation.stopping -> "기록 종료 중"
-        s.conversation.running -> "기록 세션"
-        s.alwaysOnResumePending -> "기록 복구 대기"
-        else -> null
+        s.conversation.stopping -> HudHomeRecording.STOPPING
+        s.conversation.running -> HudHomeRecording.RUNNING
+        s.alwaysOnResumePending -> HudHomeRecording.RECOVERING
+        else -> HudHomeRecording.IDLE
     }
-    val other = when {
-        s.aiApprovalCount > 0 -> "AI 승인 대기"
-        s.glasses.navigation.enabled || s.glasses.intent == DisplayIntent.NativeNavigation -> "내비 세션"
-        s.realtimeCaptionActive -> "자막 세션"
-        s.phoneRunning || s.computerRunning || s.voiceAiPending -> "AI 처리 중"
-        s.glasses.error != null -> "화면 확인 필요"
-        else -> "대기"
-    }
-    val priority = if (recording == null) other else if (other == "대기") recording else "$recording · $other"
+    val channel = hudHomeChannel(connected, s.glasses.error != null, s.aiApprovalCount > 0,
+        s.aiAttentionCount > 0, s.glasses.navigation.enabled || s.glasses.intent == DisplayIntent.NativeNavigation,
+        s.realtimeCaptionActive, s.phoneRunning || s.computerRunning || s.voiceAiPending, recording)
+    val priority = channel.message
     val zone = ZoneId.systemDefault()
     val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
     val begin = today.atStartOfDay(zone).toEpochSecond()
@@ -95,7 +90,7 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
             s.stopwatchRunning -> "스톱워치"
             else -> "대기"
         }
-    ), core)
+    ), core, channel.tone, recording)
 }
 
 /** The Activity's existing ViewModelStore owns this test-only link. It survives
@@ -172,7 +167,7 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
                 label = { Text(style.label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
         }
     }
-    Note("EDITH 광학은 실제 AI 상태 코어와 절삭형 정보 면을 표시합니다. 정보 중심은 큰 정보값, 간결은 시계와 필수 상태만 표시합니다.")
+    Note("EDITH 광학은 통합 브리핑 판과 AI 통신 채널을 표시합니다. 오류·승인·기록 상태는 모든 디자인에서 유지됩니다. 간결은 시계와 필수 상태만 표시합니다.")
     SectionLabel("표시할 정보와 순서")
     (draft.metrics + HudHomeMetric.entries.filterNot { it in draft.metrics }).forEach { metric ->
         val index = draft.metrics.indexOf(metric)
@@ -223,7 +218,7 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
     val date = now.format(DateTimeFormatter.ofPattern("MM.dd"))
     val day = listOf("월","화","수","목","금","토","일")[now.dayOfWeek.value - 1] + "요일"
     val context = LocalContext.current
-    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority) + (if (style == HudHomeStyle.OPTICAL) listOf(frame.facts.core.label) else emptyList()) +
+    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority, frame.facts.core.label, frame.facts.recording.label) +
         slots.map { it.label + " " + (frame.facts.values[it] ?: "미확인") }
     Canvas(Modifier.fillMaxWidth().aspectRatio(540f / 220f).semantics {
         contentDescription = "안경 홈 배치 미리보기. " + summary.joinToString(" · ")
@@ -268,34 +263,39 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             HudHomeStyle.INFORMATION -> R.drawable.hud_information
             HudHomeStyle.QUIET -> R.drawable.hud_quiet
         }, 0, 0, 540, 220)
-        text("E D I T H",34f,8f,218f,24f,20f,ink)
-        text(frame.facts.header,278f,8f,230f,24f,18f,ink,end = true)
+        text("EDITH / 개인 단말",24f,8f,172f,24f,18f,android.graphics.Color.BLACK)
+        text(frame.facts.header,230f,8f,286f,24f,18f,ink,end = true)
         if (style == HudHomeStyle.QUIET) {
-            text(time,16f,50f,508f,80f,56f,ink,true)
-            text("$date $day",16f,130f,508f,30f,20f,mid,true)
+            text(time,16f,36f,508f,80f,56f,ink,true)
+            text("$date $day",16f,116f,508f,36f,20f,mid,true)
         } else {
-            if (style == HudHomeStyle.OPTICAL) {
-                asset(R.drawable.hud_core,36,36,81,54,frame.facts.core.brightness)
-                text(frame.facts.core.label,18f,90f,116f,18f,15f,ink,true)
-                text("현재 시각",148f,39f,194f,18f,15f,mid)
-                text(time,148f,57f,194f,48f,44f,ink)
-                text(date,366f,42f,142f,34f,28f,ink)
-                text(day,366f,76f,142f,25f,18f,mid)
-            } else {
-                text(time,28f,39f,292f,65f,48f,ink)
-                text(date,358f,42f,150f,34f,28f,ink)
-                text(day,358f,76f,150f,25f,18f,mid)
+            text(time,28f,36f,290f,64f,if (style == HudHomeStyle.INFORMATION) 52f else 48f,ink)
+            text(date,366f,38f,142f,32f,28f,ink)
+            text(day,366f,70f,142f,26f,18f,mid)
+            text("오늘 브리핑",26f,104f,190f,20f,18f,ink)
+            text("${page+1}/${frame.profile.pages().size}",410f,104f,100f,20f,18f,ink,end = true)
+            repeat(frame.profile.pages().size) { i ->
+                p.color = if (i == page) ink else mid
+                val x = 337f+i*20f
+                c.drawRect(x,112f,x+14f,116f,p)
             }
             slots.forEachIndexed { i, metric ->
                 val x = 16+i*174
-                asset(R.drawable.hud_slot,x,116,160,64)
-                asset(icon(metric),x+8,121,22,22)
-                text(metric.label,(x+35).toFloat(),121f,116f,22f,18f,mid)
-                text(frame.facts.values[metric] ?: "미확인",(x+8).toFloat(),144f,142f,32f,style.valueSize.toFloat(),ink)
+                asset(icon(metric),x+8,124,20,20)
+                text(metric.label,(x+34).toFloat(),124f,120f,20f,18f,mid)
+                text(frame.facts.values[metric] ?: "미확인",(x+8).toFloat(),144f,148f,24f,if (style == HudHomeStyle.INFORMATION) 24f else 22f,ink)
             }
         }
-        text(frame.facts.priority,24f,188f,410f,24f,18f,ink)
-        text("${page+1}/${frame.profile.pages().size}",450f,188f,66f,24f,18f,mid,true)
+        asset(when (frame.facts.channel) {
+            HudHomeChannel.NEUTRAL -> R.drawable.hud_channel_neutral
+            HudHomeChannel.ACTIVE -> R.drawable.hud_channel_active
+            HudHomeChannel.REVIEW -> R.drawable.hud_channel_review
+            HudHomeChannel.FAULT -> R.drawable.hud_channel_fault
+        },16,172,508,40)
+        asset(R.drawable.hud_core,24,176,48,32,frame.facts.core.brightness)
+        text(frame.facts.core.label,80f,172f,284f,18f,18f,mid)
+        text(frame.facts.priority,80f,190f,284f,22f,20f,ink)
+        text(frame.facts.recording.label,380f,172f,136f,40f,18f,ink,true)
         c.restore()
     }
 }

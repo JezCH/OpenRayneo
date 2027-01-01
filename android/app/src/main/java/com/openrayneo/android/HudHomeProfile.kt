@@ -42,8 +42,32 @@ internal enum class HudHomeCore(val wire: String, val label: String, val brightn
     REQUEST("request", "AI 처리 중", 1f),
     APPROVAL("approval", "AI 승인 대기", 1f)
 }
+internal enum class HudHomeChannel(val wire: String) {
+    NEUTRAL("neutral"), ACTIVE("active"), REVIEW("review"), FAULT("fault")
+}
+internal enum class HudHomeRecording(val wire: String, val label: String) {
+    UNKNOWN("unknown", "기록 미확인"), IDLE("idle", "기록 대기"),
+    RUNNING("running", "기록 세션"), STOPPING("stopping", "기록 종료 중"), RECOVERING("recovering", "기록 복구 대기")
+}
+/** View-only status projection. Error and approval cannot be hidden by another active session.
+ * Recording has its own lane and never implies actual microphone capture. */
+internal data class HudHomeChannelState(val tone: HudHomeChannel, val message: String)
+internal fun hudHomeChannel(connected: Boolean, fault: Boolean, approval: Boolean, attention: Boolean,
+    navigation: Boolean, captions: Boolean, requesting: Boolean, recording: HudHomeRecording): HudHomeChannelState = when {
+    fault -> HudHomeChannelState(HudHomeChannel.FAULT, if (approval) "화면 오류 · 승인 대기" else "화면 오류 · 확인 필요")
+    approval -> HudHomeChannelState(HudHomeChannel.REVIEW, "AI 승인 대기")
+    !connected -> HudHomeChannelState(HudHomeChannel.NEUTRAL, "안경 연결 확인 필요")
+    attention -> HudHomeChannelState(HudHomeChannel.REVIEW, "작업 결과 확인 필요")
+    recording == HudHomeRecording.RECOVERING -> HudHomeChannelState(HudHomeChannel.REVIEW, "기록 복구 확인 필요")
+    navigation -> HudHomeChannelState(HudHomeChannel.ACTIVE, "내비 세션")
+    captions -> HudHomeChannelState(HudHomeChannel.ACTIVE, "자막 세션")
+    requesting -> HudHomeChannelState(HudHomeChannel.ACTIVE, "AI 요청 처리 중")
+    else -> HudHomeChannelState(HudHomeChannel.NEUTRAL, "현재 대기")
+}
 internal data class HudHomeFacts(val header: String, val priority: String,
-    val values: Map<HudHomeMetric, String>, val core: HudHomeCore = HudHomeCore.UNKNOWN) {
+    val values: Map<HudHomeMetric, String>, val core: HudHomeCore = HudHomeCore.UNKNOWN,
+    val channel: HudHomeChannel = HudHomeChannel.NEUTRAL,
+    val recording: HudHomeRecording = HudHomeRecording.UNKNOWN) {
     companion object {
         fun unavailable() = HudHomeFacts("EDITH 미연동", "상태 미확인", emptyMap())
     }
@@ -52,7 +76,7 @@ internal data class HudHomeFacts(val header: String, val priority: String,
  * No chat, names, raw notifications, locations, credentials, audio or tool arguments. */
 internal data class HudHomeFrame(val profile: HudHomeProfile, val facts: HudHomeFacts) {
     fun json(): JSONObject = JSONObject().put("schema", 1).put("style", profile.style.wire)
-        .put("header", facts.header).put("priority", facts.priority).put("core", facts.core.wire)
+        .put("header", facts.header).put("priority", facts.priority).put("core", facts.core.wire).put("channel", facts.channel.wire).put("recording", facts.recording.wire)
         .put("pages", JSONArray(profile.pages().map { page -> JSONArray(page.map { metric ->
             JSONObject().put("id", metric.wire).put("value", facts.values[metric] ?: "미확인")
         }) }))
