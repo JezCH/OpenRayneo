@@ -5,6 +5,17 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+// Preserve the terminal GATT callback with its real status/state, not every
+// successful connection/MTU callback. Both existing evidence views use the
+// exact producer vocabulary, including an optional local scope prefix.
+private val gattStateEvent = Regex("""(?:^| )event=state status=(-?\d+) newState=(-?\d+)(?: |$)""")
+private fun terminalGattState(detail: String): Boolean {
+    val match = gattStateEvent.find(detail) ?: return false
+    val status = match.groupValues[1].toIntOrNull() ?: return false
+    val state = match.groupValues[2].toIntOrNull() ?: return false
+    return status != 0 || state == 0
+}
+
 /** Bounded, content-free chronological evidence. No raw protocol bytes, text,
  * GPS coordinates, credentials, device IDs, recording data or request IDs.
  * A bound that drops events must say so: a missing row is not proof that
@@ -113,6 +124,7 @@ internal class DiagnosticTimeline(initial: List<String> = emptyList(), private v
                     detail.startsWith("competing preset END correlated")) -> 4
                 category == "native-gate" && detail.startsWith("wake=") &&
                     (" state=closed " in detail || " state=deferred " in detail || " state=capturing " in detail) -> 4
+                category == "link-gatt" && terminalGattState(detail) -> 3
                 category in STRUCTURAL -> 3
                 category == "link-spp" && ("event=failure" in detail || "event=connect-success" in detail) -> 3
                 category == "link-decoder" && "event=issue" in detail -> 3
@@ -273,6 +285,7 @@ internal class LinkTrialJournal(saved: JSONArray = JSONArray()) {
                     category == "voice-wire" && " rx 0x0d type=8 " in "$row " -> 3
                 category in setOf("link-lifecycle", "link-ingress", "link-peer", "link-phase", "native-gate",
                     "hint-result", "voice-delivery") ||
+                    category == "link-gatt" && terminalGattState(row.substringAfter(" | $category | ")) ||
                     category == "link-spp" && ("event=failure" in row || "event=connect-success" in row) ||
                     category == "link-decoder" && "event=issue" in row ||
                     category.startsWith("wire-0x") && " type=1 " in row -> 2
