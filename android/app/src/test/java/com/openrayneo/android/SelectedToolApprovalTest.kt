@@ -51,6 +51,27 @@ class SelectedToolApprovalTest {
             assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
         }
     }
+    @Test fun politeHaeboseyoFormsGrantTheSameLocationApproval() {
+        // The action suffix already accepts the informal 해 봐/봐 endings (확인해봐,
+        // 알려봐, 찾아봐 in the nearby find list), but their exact polite counterparts
+        // 확인해보세요/알려보세요/찾아보세요 did not reach the same location approval.
+        // Only those counterparts are added; 검색해보세요 stays out because 검색해봐
+        // does not stand in the nearby find grammar, and the weather ending list
+        // has no 해 봐 stem to mirror.
+        for (q in listOf("현재위치확인해보세요", "현재위치알려보세요", "현재위치조회해보세요",
+                "내근처약국찾아보세요")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, JSONObject())
+            assertTrue(q, args.optBoolean(SelectedToolApproval.INTERNAL_KEY))
+        }
+        assertFalse("내 근처 약국 검색해보세요",
+            SelectedToolApproval.authorizes("location_current", "내 근처 약국 검색해보세요", JSONObject()))
+        // Quoted and negated forms stay blocked by the guards above.
+        val before = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
+        for (q in listOf("현재위치확인해보세요하지마", "\"현재위치확인해보세요\"라고 말했어")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, before)
+            assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
+        }
+    }
     /**
      * The spoken variants from v1886 pass the same gate as the spaced wording, and only with the place
      * the current utterance states (2026-12-04 nav utterance slice).
