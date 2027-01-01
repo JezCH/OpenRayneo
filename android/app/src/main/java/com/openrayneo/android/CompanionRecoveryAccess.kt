@@ -93,12 +93,23 @@ internal object CompanionRecoveryAccess {
         if (id < 0 || !saved.getString("classic", null).equals(t.classic, true)) return null
         return CompanionPresenceAdapter.Watch(id, address, saved.getLong("revision", 0))
     }
-    private fun association(c: Context, watch: CompanionPresenceAdapter.Watch): CompanionPresenceAdapter.Association? = runCatching {
-        val info = manager(c).myAssociations.singleOrNull { it.id == watch.associationId && !it.isSelfManaged } ?: return@runCatching null
-        val address = info.deviceMacAddress?.toString() ?: return@runCatching null
-        if (!address.equals(watch.address, true)) null else CompanionPresenceAdapter.Association(info.id, address)
-    }.getOrNull()
+    private fun readAssociation(c: Context, watch: CompanionPresenceAdapter.Watch): CompanionPresenceAdapter.Association? {
+        val info = manager(c).myAssociations.singleOrNull { it.id == watch.associationId && !it.isSelfManaged } ?: return null
+        val address = info.deviceMacAddress?.toString() ?: return null
+        return if (!address.equals(watch.address, true)) null else CompanionPresenceAdapter.Association(info.id, address)
+    }
+    private fun association(c: Context, watch: CompanionPresenceAdapter.Watch): CompanionPresenceAdapter.Association? =
+        runCatching { readAssociation(c, watch) }.getOrNull()
     fun configured(c: Context) = watch(c)?.let { association(c, it) != null } == true
+
+    internal enum class AssociationAdmission { CURRENT, REVOKED, UNKNOWN }
+
+    // A failed CDM query is not a confirmed missing association. Never admit
+    // a connection on UNKNOWN; only keep an already-approved recovery wait.
+    fun recoveryAdmission(c: Context): AssociationAdmission = runCatching {
+        val current = watch(c) ?: return@runCatching AssociationAdmission.REVOKED
+        if (readAssociation(c, current) == null) AssociationAdmission.REVOKED else AssociationAdmission.CURRENT
+    }.getOrDefault(AssociationAdmission.UNKNOWN)
     fun canRearm(c: Context): Boolean = runCatching {
         configured(c) && c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
             c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED &&
@@ -168,8 +179,10 @@ internal object CompanionRecoveryAccess {
             pending.clear()
             return
         }
-        if (association(c, w) == null) {
-            log("association-missing; no recovery admitted")
+        val checkedAssociation = runCatching { readAssociation(c, w) }
+        if (checkedAssociation.getOrNull() == null) {
+            log(if (checkedAssociation.isFailure) "association-query-failed; no recovery admitted"
+                else "association-missing; no recovery admitted")
             pending.clear()
             stopScan(c)
             return
