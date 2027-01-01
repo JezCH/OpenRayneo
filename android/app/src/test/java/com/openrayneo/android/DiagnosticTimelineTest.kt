@@ -4,6 +4,59 @@ import org.junit.Test
 import org.junit.Assert.*
 
 class DiagnosticTimelineTest {
+    @Test fun gattTerminalStatusSurvivesStructuralTimelineFlood() {
+        val t = DiagnosticTimeline()
+        var at = 1L
+        val high = listOf("link-lifecycle", "link-ingress", "link-peer", "link-phase",
+            "link-presence", "native-gate", "hint-result", "voice-delivery",
+            "recording-failure", "route-provider", "navigation-result")
+        high.forEach { category -> repeat(40) { t.add(at++, category, "event=progress") } }
+        val statuses = listOf(19, 147, 133, 8, 0, 62, 257) // illustrative, not inferred for missing device rows
+        val expected = statuses.mapIndexed { index, status ->
+            val detail = "g=${53 + 2 * index} spp=0 auth=false ready=false event=state status=$status newState=0"
+            val stamp = at++
+            t.add(stamp, "link-gatt", detail)
+            t.add(at++, "link-lifecycle", "event=fail origin=gatt-state")
+            "$stamp | link-gatt | $detail"
+        }
+        repeat(50) { t.add(at++, "link-gatt", "event=state status=0 newState=2") }
+        t.add(at++, "link-gatt", "event=state status=error newState=0")
+        t.add(at++, "link-gatt", "event=services status=0")
+        assertEquals(400, t.entries().size)
+        assertTrue(expected.all { it in t.entries() })
+        assertFalse(t.entries().any { "event=state status=0 newState=2" in it })
+        assertFalse(t.entries().any { "status=error" in it })
+        assertTrue(t.droppedByCategory().getValue("link-gatt") >= 52)
+    }
+
+    @Test fun gattTerminalStatusSurvivesItsOwnCategoryLimit() {
+        val t = DiagnosticTimeline(limit = 12, categoryLimit = 3)
+        t.add(1, "link-gatt", "event=state status=0 newState=0")
+        t.add(2, "link-gatt", "event=state status=147 newState=0")
+        repeat(6) { t.add(3L + it, "link-gatt", "event=state status=0 newState=2") }
+        assertEquals(listOf(
+            "1 | link-gatt | event=state status=0 newState=0",
+            "2 | link-gatt | event=state status=147 newState=0",
+            "8 | link-gatt | event=state status=0 newState=2"), t.entries())
+        assertEquals(5, t.droppedByCategory().getValue("link-gatt"))
+    }
+
+    @Test fun labelledTrialRetainsGattFailureStatusUnderStructuralFlood() {
+        val trial = LinkTrialJournal()
+        trial.begin("own-only", 1, "test")
+        val scope = "serviceEpoch=1 g=53 spp=0 auth=false ready=false"
+        repeat(180) { trial.add(2L + it, "link-lifecycle", "event=progress", scope, false) }
+        trial.add(200, "link-gatt", "event=state status=147 newState=0", scope, false)
+        trial.add(201, "link-gatt", "event=state status=0 newState=0", scope, false)
+        trial.add(202, "link-gatt", "event=state status=0 newState=2", scope, false)
+        trial.end(203)
+        val report = trial.export()
+        assertTrue("event=state status=147 newState=0" in report)
+        assertTrue("event=state status=0 newState=0" in report)
+        assertFalse("event=state status=0 newState=2" in report)
+        assertTrue("omitted=3" in report)
+    }
+
     @Test fun newerNativeCaptureBoundariesSurviveOlderNavigationAndStructuralFlood() {
         val t = DiagnosticTimeline(limit = 48, categoryLimit = 10)
         repeat(6) { t.add(it.toLong(), "navigation-start-wire", "startup settled; write and peer ready confirmed") }
