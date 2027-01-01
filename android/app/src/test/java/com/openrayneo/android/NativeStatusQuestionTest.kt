@@ -190,6 +190,26 @@ class NativeStatusQuestionTest {
         assertNull(NativeStatusQuestion.parseExplicit("안경 펌웨어 확인해보세요 그리고 업데이트해줘"))
     }
 
+    @Test fun politeSelfStatusPaakHaeboseyoParses() {
+        // Exact polite counterparts of the informal 파악해봐 endings in the
+        // SELF_STATUS set: sibling entries already pair 알려줘/알려주세요 and
+        // 확인해줘/확인해주세요 (this set has no 파악해줘 stem), so only the
+        // 해보세요 counterparts of the existing 파악해봐 forms are added.
+        assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
+            NativeStatusQuestion.parseExplicit("현재네상태를파악해봐"))
+        assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
+            NativeStatusQuestion.parseExplicit("네상태를파악해봐"))
+        assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
+            NativeStatusQuestion.parseExplicit("현재네상태를파악해보세요"))
+        assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
+            NativeStatusQuestion.parseExplicit("네상태를파악해보세요"))
+        // Subject-less and compound forms stay rejected.
+        assertNull(NativeStatusQuestion.parseExplicit("상태를파악해보세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("파악해보세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("네상태를파악해보세요그리고삭제해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("현재네상태를파악해보세요그리고업데이트해줘"))
+    }
+
     @Test fun mutationAndPassiveGuardsUnchanged() {
         assertNull(NativeStatusQuestion.parseExplicit("시스템 상태 삭제해주세요"))
         assertNull(NativeStatusQuestion.parseExplicit("펌웨어 업데이트해줘"))
