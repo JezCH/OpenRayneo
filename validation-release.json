@@ -1,71 +1,71 @@
 {
-  "tag_name": "validation-v4140",
+  "tag_name": "validation-v4178",
   "draft": false,
   "prerelease": true,
-  "body": "## What's Changed\n* Media read: accept polite now-playing question endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/981\n* E04/A05: normalize device status battery/brightness fields and require meaningful status fact by @JezCH in https://github.com/JezCH/OpenRayneo/pull/982\n* Battery read: accept polite remaining-charge question endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/983\n* Service: keep 30 s notification/weather and 750 ms automatic-playback loops alive after one failing step by @JezCH in https://github.com/JezCH/OpenRayneo/pull/984\n* EDITH VIS-08/S03: 실제 일정 시간축 브리핑 by @JezCH in https://github.com/JezCH/OpenRayneo/pull/985\n* E15/R10: recover explicit Korean compound memory matches by @JezCH in https://github.com/JezCH/OpenRayneo/pull/986\n* E15/R10: preserve exact user highlight evidence across summary reuse by @JezCH in https://github.com/JezCH/OpenRayneo/pull/987\n* E04/A05: clear dispatched flag on explicit BLE BUSY for generic launcher control frames by @JezCH in https://github.com/JezCH/OpenRayneo/pull/988\n* Phone battery: accept polite remaining and charging question endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/989\n* E04/A05: allow one-shot BLE fallback when SPP status reply lacks meaningful fields by @JezCH in https://github.com/JezCH/OpenRayneo/pull/990\n* Phone navigation status: accept polite progress question endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/991\n* KoreanSpeechOutput: routeWatch 예외 시 fail-closed 중지 by @JezCH in https://github.com/JezCH/OpenRayneo/pull/992\n* E04/A05: fail single FULL-link BLE control request on BUSY exhaustion without link teardown by @JezCH in https://github.com/JezCH/OpenRayneo/pull/993\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v4112...validation-v4140",
+  "body": "## What's Changed\n* Navigation failure question: accept polite 왜안돼요 ending by @JezCH in https://github.com/JezCH/OpenRayneo/pull/994\n* Brightness question: accept polite 얼마에요/얼마인가요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/995\n* R01: separate transient CDM lookup failure from revoked association by @JezCH in https://github.com/JezCH/OpenRayneo/pull/996\n* Navigation control: accept polite 켜보세요/확인해보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/997\n* R01: separate saved-target read errors from revoked state and add admission tests by @JezCH in https://github.com/JezCH/OpenRayneo/pull/998\n* Status questions: accept polite 해보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/999\n* E04/A05: keep SPP startup alive when optional initial Launcher BLE probe exhausts BUSY by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1000\n* Phone navigation status: accept polite 해보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1001\n* E04/A05: add permanent BLE BUSY exhaustion disposition policy and unit tests (#993/#1000) by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1002\n* Self status: accept polite 파악해보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1003\n* E04: retain terminal GATT state evidence at lifecycle failure priority by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1004\n* Navigation start: accept polite 찾아보세요/켜보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1005\n* R01: keep BLE wake candidate address bound to its reachability check by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1006\n* Selected location approval: accept polite 해보세요/보세요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1007\n* A05: prevent false SPP request claim before exact socket fence submission by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1008\n* Device step read: accept polite 몇단계에요/몇초에요 endings by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1009\n* R01: preserve Classic ACL disconnect invalidation during storage read failures by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1010\n* Automatic memory: stop polite question endings as keywords by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1011\n* Korean wake: accept polite time/date questions in dedicated path by @JezCH in https://github.com/JezCH/OpenRayneo/pull/1012\n\n\n**Full Changelog**: https://github.com/JezCH/OpenRayneo/compare/validation-v4140...validation-v4178",
   "assets": [
     {
-      "name": "delta-4026-to-4140.orp",
+      "name": "delta-4093-to-4178.orp",
       "state": "uploaded",
-      "size": 14433696,
-      "digest": "sha256:bf492e4729d6afa617d118fc91af0778a9ea02d3c734f4ef24fbfd9d6c30c367",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/delta-4026-to-4140.orp"
+      "size": 14433700,
+      "digest": "sha256:6b20a8873f04c36efce733a3906fb37e04e7ea00985f0d6252cb1361ed81dd2b",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/delta-4093-to-4178.orp"
     },
     {
-      "name": "delta-4093-to-4140.orp",
+      "name": "delta-4112-to-4178.orp",
       "state": "uploaded",
-      "size": 14433696,
-      "digest": "sha256:713b387f12fe5413438620d14f7f6ba26561b77e36feecef24e592cf81e205f4",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/delta-4093-to-4140.orp"
+      "size": 14433700,
+      "digest": "sha256:0cbfb256470fc9280a0722b3403087bfb0d5f8fbebc4422949ef8372a94b524c",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/delta-4112-to-4178.orp"
     },
     {
-      "name": "delta-4112-to-4140.orp",
+      "name": "delta-4140-to-4178.orp",
       "state": "uploaded",
-      "size": 14433696,
-      "digest": "sha256:be6ea991ec3d6425d3cf7f1a7272a9dbd2447f448a4d1014ff7b3d924ecdeab0",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/delta-4112-to-4140.orp"
+      "size": 14433700,
+      "digest": "sha256:9dd56e396d967859bf19c267deb10cfef1c304420da3f788a703ec8d8e17ed43",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/delta-4140-to-4178.orp"
     },
     {
       "name": "mozilla-native-8eada038-r2.sources.tar.gz",
       "state": "uploaded",
       "size": 22653302,
       "digest": "sha256:befddb1e191089957f4795bdacddc80191b6428ac722ee54986b62b4582f3710",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/mozilla-native-8eada038-r2.sources.tar.gz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/mozilla-native-8eada038-r2.sources.tar.gz"
     },
     {
       "name": "openrayneo-badging.txt",
       "state": "uploaded",
       "size": 7781,
-      "digest": "sha256:fe7ade3d4938b4ca412f8daa2159ed5dba66a9600f861eee565581147024e202",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/openrayneo-badging.txt"
+      "digest": "sha256:f089a3dfa2cb48623fa1389589a04ce2b221df643c9b1febac158074682b6739",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/openrayneo-badging.txt"
     },
     {
       "name": "openrayneo-certs.txt",
       "state": "uploaded",
       "size": 961,
       "digest": "sha256:502d49893d48652ce89b20428533ad5def8c99036be5624f65cef70b8562178d",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/openrayneo-certs.txt"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/openrayneo-certs.txt"
     },
     {
       "name": "openrayneo-dsh-0.1.13.tgz",
       "state": "uploaded",
       "size": 24021,
       "digest": "sha256:336a8cbf4e45d0e346b25c50d72472dc5fe769db92a46078c42d6bffc30b201a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/openrayneo-dsh-0.1.13.tgz"
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/openrayneo-dsh-0.1.13.tgz"
     },
     {
       "name": "OpenRayneo-validation.apk",
       "state": "uploaded",
-      "size": 1346835387,
-      "digest": "sha256:194454713a7a5884138972e7d4fb809b5881e7d5c77951d298e646b662ed1407",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/OpenRayneo-validation.apk"
+      "size": 1346835391,
+      "digest": "sha256:87db87c76142c8c6c04117def82888e1830bb35dc909d96eaff88c1944e10c85",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/OpenRayneo-validation.apk"
     },
     {
       "name": "update-manifest.json",
       "state": "uploaded",
       "size": 1643,
-      "digest": "sha256:931a70e86c83f709cab7290a01fe35f76e23ebc6a1c570b4b550b7400643bf1a",
-      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4140/update-manifest.json"
+      "digest": "sha256:9ad606973f5529d6b71726843541a3f2747f3d74e57fe0afee65285d7837fc65",
+      "browser_download_url": "https://github.com/JezCH/OpenRayneo/releases/download/validation-v4178/update-manifest.json"
     }
   ]
 }
