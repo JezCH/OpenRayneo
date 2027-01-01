@@ -228,10 +228,31 @@ internal class ConnectionSupervisor(
     // was removed. Retain only the waiting target; every actual attempt still
     // requires adapterEnabled() and automaticContinuationAllowed().
     private fun requireCompanionRecovery(): Boolean {
-        if (!recoveryPermissions() || companionRecoveryAllowed()) return true
-        cancelRetries()
-        publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨"))
-        return false
+        if (!recoveryPermissions() || !companionOrigin) return true
+        return when (CompanionRecoveryAccess.recoveryAdmission(context)) {
+            CompanionRecoveryAccess.AssociationAdmission.CURRENT -> true
+            CompanionRecoveryAccess.AssociationAdmission.REVOKED -> {
+                cancelRetries()
+                publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨"))
+                false
+            }
+            CompanionRecoveryAccess.AssociationAdmission.UNKNOWN -> {
+                // Keep the selected target, without a live scan or a connection
+                // attempt. Reuse the one existing retry; do not treat this
+                // interrupted watch as evidence of absent glasses.
+                if (watching) reportPresenceWindow("association-unavailable")
+                clearWatchDeadline()
+                transport.stopPresenceWatch()
+                watching = false; waiting = true; automatic = false
+                publish(LinkState(LinkPhase.DISCONNECTED, "안경 미연결 · 시스템 등록 재확인 대기",
+                    state.lastFailure, reconnectWaiting = true))
+                if (!watchScheduled && observeRecoveryAvailable()) {
+                    watchScheduled = true
+                    main.postDelayed(retry, 30_000L)
+                }
+                false
+            }
+        }
     }
     fun cancelRecoveryForRevocation() {
         if (waiting || automatic) { cancelRetries(); transport.disconnect(); publish(LinkState(LinkPhase.DISCONNECTED, "자동 감지 해제됨")) }
