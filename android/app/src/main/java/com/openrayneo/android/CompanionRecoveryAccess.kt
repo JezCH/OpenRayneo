@@ -67,13 +67,14 @@ internal object CompanionRecoveryAccess {
     }
 
     fun supported(c: Context) = c.packageManager.hasSystemFeature(PackageManager.FEATURE_COMPANION_DEVICE_SETUP)
-    private fun remembered(c: Context): Target? = runCatching {
+    private fun readRemembered(c: Context): Target? {
         val saved = AppSettings(c, "last_authenticated_glasses").read()
         val classic = saved.optString("classic")
         val ble = saved.optString("ble")
-        if (!BluetoothAdapter.checkBluetoothAddress(classic) || !BluetoothAdapter.checkBluetoothAddress(ble)) null
+        return if (!BluetoothAdapter.checkBluetoothAddress(classic) || !BluetoothAdapter.checkBluetoothAddress(ble)) null
         else Target(classic, ble)
-    }.getOrNull()
+    }
+    private fun remembered(c: Context): Target? = runCatching { readRemembered(c) }.getOrNull()
     fun target(c: Context): Target? = runCatching {
         if (c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED ||
             c.checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) != PackageManager.PERMISSION_GRANTED) return@runCatching null
@@ -84,13 +85,16 @@ internal object CompanionRecoveryAccess {
     fun matching(c: Context, target: Target): List<AssociationInfo> = runCatching {
         manager(c).myAssociations.filter { !it.isSelfManaged && it.deviceMacAddress?.toString().equals(target.classic, true) }
     }.getOrDefault(emptyList())
-    private fun watch(c: Context): CompanionPresenceAdapter.Watch? {
+    private fun watch(c: Context, readTarget: (Context) -> Target? = ::remembered): CompanionPresenceAdapter.Watch? {
         if (blocked || !supported(c)) return null
         val saved = prefs(c)
-        val t = remembered(c) ?: return null
         val id = saved.getInt("id", -1)
         val address = saved.getString("address", null) ?: return null
-        if (id < 0 || !saved.getString("classic", null).equals(t.classic, true)) return null
+        // An explicitly absent saved consent is decisive even if the encrypted
+        // authenticated target cannot be read. Check it before decryption.
+        if (id < 0) return null
+        val t = readTarget(c) ?: return null
+        if (!saved.getString("classic", null).equals(t.classic, true)) return null
         return CompanionPresenceAdapter.Watch(id, address, saved.getLong("revision", 0))
     }
     private fun readAssociation(c: Context, watch: CompanionPresenceAdapter.Watch): CompanionPresenceAdapter.Association? {
@@ -104,11 +108,17 @@ internal object CompanionRecoveryAccess {
 
     internal enum class AssociationAdmission { CURRENT, REVOKED, UNKNOWN }
 
-    // A failed CDM query is not a confirmed missing association. Never admit
-    // a connection on UNKNOWN; only keep an already-approved recovery wait.
-    fun recoveryAdmission(c: Context): AssociationAdmission = runCatching {
-        val current = watch(c) ?: return@runCatching AssociationAdmission.REVOKED
-        if (readAssociation(c, current) == null) AssociationAdmission.REVOKED else AssociationAdmission.CURRENT
+    // Preserve failures from reading the encrypted authenticated target as
+    // well as from CDM. The normal configured()/allowed() path stays fail-closed.
+    fun recoveryAdmission(c: Context): AssociationAdmission =
+        recoveryAdmission({ watch(c, ::readRemembered) }, { readAssociation(c, it) })
+
+    internal fun recoveryAdmission(
+        selected: () -> CompanionPresenceAdapter.Watch?,
+        association: (CompanionPresenceAdapter.Watch) -> CompanionPresenceAdapter.Association?,
+    ): AssociationAdmission = runCatching {
+        val current = selected() ?: return@runCatching AssociationAdmission.REVOKED
+        if (association(current) == null) AssociationAdmission.REVOKED else AssociationAdmission.CURRENT
     }.getOrDefault(AssociationAdmission.UNKNOWN)
     fun canRearm(c: Context): Boolean = runCatching {
         configured(c) && c.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED &&
