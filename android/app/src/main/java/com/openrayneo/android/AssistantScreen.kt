@@ -1170,7 +1170,7 @@ internal fun AgentProbeCard(model: AppModel, initiallyExpanded: Boolean = false)
 }
 
 @Composable
-private fun ConversationTurn(question: String, answer: String, origin: String? = null) {
+internal fun ConversationTurn(question: String, answer: String, origin: String? = null) {
     Column(verticalArrangement = Arrangement.spacedBy(18.dp)) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             // The channel header belongs to the actual question. Unknown origins
@@ -1543,6 +1543,18 @@ private fun AgentWriteReviewCard(model: AppModel, review: LocalAgentServer.Revie
 
 @Composable
 private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
+    PcRequestCard(request) { buildPayload ->
+        model.attempt {
+            val payload = buildPayload()
+            model.service().codex.reply(request, payload)
+        }
+    }
+}
+
+/** The same presentation is exercised by the debug-only evidence Activity.
+ * Only the production wrapper above owns the live reply route. */
+@Composable
+internal fun PcRequestCard(request: CodexClient.Request, reply: (() -> JSONObject) -> Unit) {
     val answers = remember(request.id) { mutableStateMapOf<String, String>() }
     val asksForInput = request.method == "item/tool/requestUserInput"
     // Distinguish a question from the existing permission decision before any
@@ -1603,7 +1615,7 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                 }
                 ToolButton(
                     onClick = {
-                        model.attempt {
+                        reply {
                             val response = JSONObject()
                             answers.forEach { (id, value) ->
                                 response.put(
@@ -1611,10 +1623,7 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                                     JSONObject().put("answers", JSONArray().put(value)),
                                 )
                             }
-                            model
-                                .service()
-                                .codex
-                                .reply(request, JSONObject().put("answers", response))
+                            JSONObject().put("answers", response)
                         }
                     },
                     enabled =
@@ -1631,24 +1640,14 @@ private fun ApprovalCard(model: AppModel, request: CodexClient.Request) {
                 }
                 ToolButton(
                     onClick = {
-                        model.attempt {
-                            model
-                                .service()
-                                .codex
-                                .reply(request, JSONObject().put("decision", "accept"))
-                        }
+                        reply { JSONObject().put("decision", "accept") }
                     }
                 ) {
                     Text("이번만 허용")
                 }
                 ToolOutlinedButton(
                     onClick = {
-                        model.attempt {
-                            model
-                                .service()
-                                .codex
-                                .reply(request, JSONObject().put("decision", "decline"))
-                        }
+                        reply { JSONObject().put("decision", "decline") }
                     }
                 ) {
                     Text("거부")

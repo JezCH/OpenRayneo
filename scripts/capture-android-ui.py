@@ -640,6 +640,58 @@ def check_clock_task(root, size, scale, out, case):
             adb("shell", "input", "keyevent", "4")
             time.sleep(.7)
 
+def check_dialogue_components(size, out, case):
+    """Exercise populated production display components using only debug-local synthetic data."""
+    appearance = "light" if case.startswith("light") else "dark"
+    def launch_scene(scene):
+        start_checked("-n", f"{PACKAGE}/.DialogueEvidenceActivity",
+                      "--es", "scene", scene, "--es", "appearance", appearance)
+        wait_foreground(PACKAGE, out, case + "-dialogue-" + scene, [False])
+        raw, root = tree()
+        assert matching_nodes(root, "합성 검증 전용 · 외부 실행 없음"), "synthetic scene not observed"
+        return raw, root
+
+    for scene in ("turn", "approval", "input"):
+        try:
+            raw, root = launch_scene(scene)
+            if scene == "turn":
+                _, root = seek_label(root, "휴대폰 · 질문", size)
+                _, root = seek_label(root, "합성 질문:", size)
+                save_check(out, case + "-dialogue-question", tree()[0])
+                _, root = seek_label(root, "AI 답변", size)
+                _, root = seek_label(root, "합성 답변:", size)
+                save_check(out, case + "-dialogue-answer", tree()[0])
+                _, root = seek_label(root, "SYNTHETIC_CODE_ONLY", size)
+                save_check(out, case + "-dialogue-code", tree()[0])
+            elif scene == "approval":
+                _, root = seek_label(root, "승인 대기", size)
+                _, root = seek_label(root, "PC 요청 승인", size)
+                save_check(out, case + "-dialogue-approval", tree()[0])
+                root = action(root, "이번만 허용", size, safe_scroll=True)
+                _, root = seek_label(root, "합성 결과: 허용", size)
+                save_check(out, case + "-dialogue-accept-local", tree()[0])
+                root = action(root, "거부", size, direction=-1, safe_scroll=True)
+                _, root = seek_label(root, "합성 결과: 거부", size)
+                save_check(out, case + "-dialogue-decline-local", tree()[0])
+            else:
+                _, root = seek_label(root, "응답 대기", size)
+                _, root = seek_label(root, "컴퓨터가 응답을 기다립니다", size)
+                save_check(out, case + "-dialogue-input", tree()[0])
+                root = action(root, "합성 선택 A", size, safe_scroll=True)
+                root = action(root, "응답 제출", size, safe_scroll=True)
+                _, root = seek_label(root, "합성 결과: 응답", size)
+                save_check(out, case + "-dialogue-response-local", tree()[0])
+        except (AssertionError, RuntimeError, subprocess.SubprocessError):
+            save_check(out, case + "-dialogue-" + scene + "-failure", tree()[0])
+            raise
+        finally:
+            # Return to the existing main task; no app-data clearing or provider send.
+            adb("shell", "input", "keyevent", "4")
+            time.sleep(.7)
+    return {"populated_dialogue": True, "synthetic_pc_accept_decline_response": True,
+            "external_execution": False}
+
+
 def check_ai_edit(root, size, scale, out, case):
     # Require a usable visible field, not just a clipped accessibility node.
     width, height = map(int, size.split("x"))
@@ -673,7 +725,8 @@ def check_ai_edit(root, size, scale, out, case):
         raise RuntimeError("draft disappeared after leaving keyboard")
     save_check(out, case + "-ai-draft-preserved", raw)
     # Force-stop between test environments, as before.
-    return {"visible_field": True, "focused_and_typed": True, "draft_preserved_after_ime": True}
+    dialogue = check_dialogue_components(size, out, case)
+    return {"visible_field": True, "focused_and_typed": True, "draft_preserved_after_ime": True, **dialogue}
 
 def check_memory(root, size, scale, out, case):
     # The disconnected, empty debug library must not open recording setup by default.
