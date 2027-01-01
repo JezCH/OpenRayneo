@@ -99,6 +99,37 @@ class NaverVoiceCommandTest {
         }
     }
 
+    @Test fun politeHaeboseyoControlGrammar() {
+        val c = NaverVoiceCommand
+        // Exact polite counterparts of the existing informal 해봐 endings:
+        // every 해줘 form in these branches already has its 해주세요 pair,
+        // but 켜봐/확인해봐 had no 켜보세요/확인해보세요 counterpart, so the
+        // polite forms returned null. Controls stay, and guards stay null:
+        // the 안경 subject is still required for the 켜보세요 forms and a
+        // compound request is not a control.
+        val expected = mapOf(
+            "안경 내비를 켜봐" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 내비를 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 네비를 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 내비 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 네비 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 내비게이션을 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "안경 네비게이션을 켜보세요" to NaverVoiceCommand.Control.START_NATIVE,
+            "내비 연결 확인해봐" to NaverVoiceCommand.Control.STATUS,
+            "내비 연결 확인해보세요" to NaverVoiceCommand.Control.STATUS,
+            "네비 연결 확인해보세요" to NaverVoiceCommand.Control.STATUS,
+            "길 안내 상태 확인해봐" to NaverVoiceCommand.Control.STATUS,
+            "길 안내 상태 확인해보세요" to NaverVoiceCommand.Control.STATUS
+        )
+        expected.forEach { (question, control) ->
+            assertEquals(question, control, c.control(question))
+            assertNull(question, c.parse(question))
+        }
+        assertNull(c.control("내비를 켜보세요"))
+        assertNull(c.control("안경 내비를 켜보세요 그리고 기록 삭제"))
+        assertNull(c.control("내비 연결 확인해보세요 그리고 기록 삭제"))
+    }
+
     @Test fun nonControlGuardsStayNull() {
         val c = NaverVoiceCommand
         listOf(
