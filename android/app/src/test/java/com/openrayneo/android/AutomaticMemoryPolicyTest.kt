@@ -21,6 +21,23 @@ class AutomaticMemoryPolicyTest {
         assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 말해주세요"))
     }
 
+    @Test fun politeQuestionStopGrammar() {
+        // Exact polite counterparts of the informal question endings already
+        // in the stop set (뭐야, 뭐였지, 했어/했지, 있어, 있었어, 기억나):
+        // without them the polite token leaked into the topic keywords.
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 뭐예요"))
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 그때 뭐였어요"))
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 그때 했어요"))
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 그때 있었어요"))
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 있어요"))
+        assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 기억나요"))
+        // Longer content tokens that merely end in the same polite forms stay.
+        assertEquals(listOf("서울역", "주차장", "위치", "없어요"),
+            AutomaticMemoryPolicy.keywords("서울역 주차장 위치 없어요"))
+        assertEquals(listOf("서울역", "주차장", "위치", "못했어요"),
+            AutomaticMemoryPolicy.keywords("서울역 주차장 위치 못했어요"))
+    }
+
     @Test fun spacedPoliteStopGrammar() {
         assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 정리해 주세요"))
         assertEquals(topic, AutomaticMemoryPolicy.keywords("서울역 주차장 위치 확인해 주세요"))
