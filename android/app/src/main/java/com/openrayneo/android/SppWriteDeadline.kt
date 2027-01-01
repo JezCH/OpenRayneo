@@ -27,6 +27,12 @@ internal object SppWriteDeadline {
     }
 }
 
+/** Only claim a request after the exact socket and existing write deadline
+ * are ready. Recheck because a synchronous admission callback can retire it.
+ * A claim that races retirement remains conservatively uncertain. */
+internal fun sppSubmissionAllowed(isCurrent: () -> Boolean, claim: () -> Boolean): Boolean =
+    isCurrent() && runCatching(claim).getOrDefault(false) && isCurrent()
+
 /** Shared by the reader, normal writer and priority receipt writer of one
  * socket only. Publish a terminal failure before posting main-thread recovery;
  * a queued write must never continue on that dead socket. A new socket gets

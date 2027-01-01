@@ -1302,7 +1302,10 @@ internal class RayneoConnection(private val context: Context, private val listen
                 main.post { completion(Result.failure(IllegalStateException("SPP 연결이 변경되거나 실패하여 전송하지 않음"))) }
                 return@execute
             }
-            if (!runCatching { beforeWrite() }.getOrDefault(false)) {
+            // Capability preparation has its own pure admission predicate.
+            // Ordinary requests may claim reply debt in beforeWrite, so defer
+            // that claim until the exact socket's write is actually admissible.
+            if (prepareFrame != null && !runCatching { beforeWrite() }.getOrDefault(false)) {
                 main.post { completion(Result.failure(WriteNotSubmitted())) }
                 return@execute
             }
@@ -1311,8 +1314,7 @@ internal class RayneoConnection(private val context: Context, private val listen
                     main.post { completion(Result.failure(WriteNotSubmitted())) }
                     return@execute
                 }
-                if (session != generation || socket !== connection || !readerEvidence.writeFence.open ||
-                    !runCatching { beforeWrite() }.getOrDefault(false)) {
+                if (session != generation || socket !== connection || !readerEvidence.writeFence.open) {
                     main.post { completion(Result.failure(WriteNotSubmitted())) }
                     return@execute
                 }
@@ -1321,14 +1323,27 @@ internal class RayneoConnection(private val context: Context, private val listen
             if (acknowledgement)
                 recordAckQueueDelay(readerEvidence, connection, session, queuedAt)
             try {
+                var submitted = false
                 val written = readerEvidence.writeFence.writeIfOpen {
                     writeSppWithDeadline(connection, session, if (acknowledgement) "ack-write-timeout" else "business-write-timeout") {
+                        // The deadline is armed and the exact socket still owns
+                        // this work before a request may claim its transport.
+                        // If the reader invalidates during the claim, keep the
+                        // conservative uncertainty but never write to that socket.
+                        if (!sppSubmissionAllowed(
+                                { session == generation && socket === connection && readerEvidence.writeFence.open },
+                                beforeWrite)) return@writeSppWithDeadline
+                        submitted = true
                         connection.outputStream.write(bytes)
                         connection.outputStream.flush()
                     }
                 }
                 if (!written) {
                     main.post { completion(Result.failure(IllegalStateException("SPP 연결 실패로 전송하지 않음"))) }
+                    return@execute
+                }
+                if (!submitted) {
+                    main.post { completion(Result.failure(WriteNotSubmitted())) }
                     return@execute
                 }
                 main.post { completion(if (session == generation && socket === connection && ready) Result.success(Unit) else Result.failure(IllegalStateException("연결이 변경됨"))) }

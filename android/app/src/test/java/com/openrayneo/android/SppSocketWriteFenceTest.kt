@@ -9,6 +9,35 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
 class SppSocketWriteFenceTest {
+    @Test fun closedFenceDoesNotClaimRequestDebt() {
+        val fence = SppSocketWriteFence()
+        fence.invalidate()
+        var claims = 0
+        assertFalse(sppSubmissionAllowed({ fence.open }) { claims++; true })
+        assertEquals(0, claims)
+    }
+
+    @Test fun invalidationDuringClaimRemainsUncertainButDoesNotWrite() {
+        val fence = SppSocketWriteFence()
+        var claims = 0
+        assertFalse(sppSubmissionAllowed({ fence.open }) { claims++; fence.invalidate(); true })
+        assertEquals(1, claims)
+    }
+
+    @Test fun permissionFailureDoesNotPoisonHealthySocket() {
+        val fence = SppSocketWriteFence()
+        assertFalse(sppSubmissionAllowed({ fence.open }) { false })
+        assertFalse(sppSubmissionAllowed({ fence.open }) { error("cancelled") })
+        assertTrue(fence.open)
+    }
+
+    @Test fun healthyClaimExactlyOnce() {
+        val fence = SppSocketWriteFence()
+        var claims = 0
+        assertTrue(sppSubmissionAllowed({ fence.open }) { claims++; true })
+        assertEquals(1, claims)
+    }
+
     private fun await(latch:CountDownLatch) = assertTrue(latch.await(5,TimeUnit.SECONDS))
 
     @Test fun terminalWriteFailureFencesQueuedAckAndBusinessBeforeOwnerCallback() {
