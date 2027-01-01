@@ -823,10 +823,18 @@ internal class RayneoConnection(private val context: Context, private val listen
         // control, or the explicitly marked optional initial Launcher read.
         // The latter must not abort the independently progressing RFCOMM setup.
         val next = bleWrites.first()
-        val optionalProbe = !ready && next.optionalInitialLauncherProbe
-        val fullControl = ready && next.onBusyNotSubmitted != null && next.callback != null
-        if (result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY &&
-            authenticationHandled && !bleOnly && (optionalProbe || fullControl)) {
+        val disposition = bleBusyExhaustionDisposition(
+            explicitBusy = result == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY,
+            authenticated = authenticationHandled,
+            bleOnly = bleOnly,
+            ready = ready,
+            optionalInitialProbe = next.optionalInitialLauncherProbe,
+            guarded = next.beforeWrite != null,
+            tracksNonSubmission = next.onBusyNotSubmitted != null,
+            hasCompletion = next.callback != null,
+        )
+        val optionalProbe = disposition == BleBusyDisposition.DROP_OPTIONAL_INITIAL_PROBE
+        if (disposition != BleBusyDisposition.ORDINARY) {
             val rejected = bleWrites.removeFirst()
             evidence("link-peer", "event=${if (optionalProbe) "initial-launcher-busy-exhausted" else "ble-control-busy-exhausted"} notSubmitted=true retries=$bleBusyRetries")
             bleBusyRetries = 0
