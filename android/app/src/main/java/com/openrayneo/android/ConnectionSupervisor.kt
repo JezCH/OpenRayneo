@@ -14,6 +14,15 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Handler
 
+/** Keep the address candidate bound to the exact reachability check that supplied it.
+ * An independent valid CDM/ACL hint must not renew a stale BLE address. */
+internal data class PendingCompanionWake(val check: () -> Boolean, val ble: String?)
+internal data class CurrentCompanionWake(val current: Boolean, val ble: String?)
+internal fun currentCompanionWake(hints: Collection<PendingCompanionWake>): CurrentCompanionWake {
+    val valid = hints.filter { runCatching(it.check).getOrDefault(false) }
+    return CurrentCompanionWake(valid.isNotEmpty(), valid.lastOrNull { it.ble != null }?.ble)
+}
+
 /** A previously authenticated pair gets one bounded direct reconnect after losing a live link,
  * then waits for a connectable advertisement. Two silent/failed scan windows permit
  * one bounded Android autoConnect probe, never parallel with the scan or a direct attempt.
@@ -64,7 +73,7 @@ internal class ConnectionSupervisor(
     // a selected peer's actual ACL_CONNECTED broadcast, not scan silence.
     private var aclWakePending = false
     private var aclWakeUsed = false
-    private val companionWakeChecks = linkedMapOf<String, () -> Boolean>()
+    private val companionWakeChecks = linkedMapOf<String, PendingCompanionWake>()
     private data class DeferredWake(val address: String, val check: () -> Boolean, val ble: String?, val source: String, val epoch: Long)
     private val deferredWakes = RecoveryHintInbox<DeferredWake>({ it.source }, { runCatching(it.check).getOrDefault(false) })
     private var companionOrigin = false
@@ -290,8 +299,7 @@ internal class ConnectionSupervisor(
             // callback. Replay that hint without replenishing the retry budget.
             if (fresh) externalWakeAttempts = 0
         }
-        // Updating target invalidates a running watch's identity reference; do
-        // so only when a wake is admitted and the actual address has changed.
+        // A BLE address hint stays provisional until the existing retry admits it.
         onSelectedReachable({ address }, associationStillCurrent, source, ble)
     }
 
@@ -319,11 +327,10 @@ internal class ConnectionSupervisor(
             // Do not overwrite independent ACL or live-link-loss evidence.
             if (externalWakeAttempts >= 3) return // retain the existing filtered watch, not an extra direct loop
             val alreadyPending = companionWakeChecks.isNotEmpty()
-            companionWakeChecks[source] = associationStillCurrent
-            if (ble != null && !ble.equals(expected.bluetooth.address, true) && address.equals(expected.classicAddress, true)) {
-                val adapter = context.getSystemService(BluetoothManager::class.java).adapter
-                runCatching { adapter.getRemoteDevice(ble) }.onSuccess { target = expected.copy(bluetooth = it) }
-            }
+            // Keep the rotating address attached to its own freshness check.
+            // Do not change the remembered recovery target until dispatch.
+            companionWakeChecks[source] = PendingCompanionWake(associationStillCurrent,
+                ble?.takeIf { address.equals(expected.classicAddress, true) })
             if (alreadyPending) return
         }
         // Stop the old scan and its callback generation before scheduling the
@@ -448,28 +455,36 @@ internal class ConnectionSupervisor(
         var rejectedCompanionWake = false
         if (fastReconnectPending || aclWakePending || companionWakeChecks.isNotEmpty()) {
             val independentWake = fastReconnectPending || aclWakePending
-            val checks = companionWakeChecks.values.toList()
-            val check: (() -> Boolean)? = if (checks.isEmpty()) null else { { checks.any { runCatching(it).getOrDefault(false) } } }
+            val hadCompanionWake = companionWakeChecks.isNotEmpty()
+            val wake = currentCompanionWake(companionWakeChecks.values.toList())
             val reason = when {
                 aclWakePending -> "selected-acl-connected"
                 fastReconnectPending -> "live-link-loss"
-                check != null -> "selected-companion-appeared"
+                hadCompanionWake -> "selected-companion-appeared"
                 else -> "live-link-loss"
             }
-            rejectedCompanionWake = !independentWake && check != null && !runCatching(check).getOrDefault(false)
+            rejectedCompanionWake = !independentWake && hadCompanionWake && !wake.current
             companionWakeChecks.clear()
             fastReconnectPending = false; aclWakePending = false
             if (!rejectedCompanionWake && confirmedBond(expected)) {
                 transport.stopPresenceWatch()
                 watching = false; waiting = false; automatic = true
-                if (check == null || independentWake) beginAutomaticAttempt()
+                if (!hadCompanionWake || independentWake) beginAutomaticAttempt()
                 else {
                     externalWakeAttempts++
                     lastCompanionAttemptAt = android.os.SystemClock.elapsedRealtime()
                     scanFallback.connectionAttempt()
                 }
+                // Only a still-current hint may replace the existing BLE target.
+                // A stale hint, an independent reachability signal, or an address
+                // lookup failure keeps the previously authenticated target.
+                val attemptTarget = wake.ble?.takeUnless { it.equals(expected.bluetooth.address, true) }?.let { address ->
+                    runCatching { context.getSystemService(BluetoothManager::class.java).adapter.getRemoteDevice(address) }
+                        .getOrNull()?.let { expected.copy(bluetooth = it) }
+                } ?: expected
+                target = attemptTarget
                 linkEvidenceEvent("link-lifecycle", "event=bounded-direct-reconnect after=$reason")
-                runCatching { transport.connect(expected, automatic = true) }
+                runCatching { transport.connect(attemptTarget, automatic = true) }
                     .onFailure { transport.abortConnection(it.message ?: "직접 재연결 실패") }
                 return
             }
