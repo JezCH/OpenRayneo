@@ -169,6 +169,27 @@ class NativeStatusQuestionTest {
             NativeStatusQuestion.parseExplicit("지금 우리 펌웨어 버전 알려줘"))
     }
 
+    @Test fun politeHaeboseyoStatusParses() {
+        // Exact polite counterparts of the informal 해봐 endings the firmware,
+        // navigation and navigation-failure patterns already accept alongside
+        // 해줘/해주세요 pairs, but the 해보세요 forms returned null.
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("안경 펌웨어 확인해보세요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 연동 상태 파악해보세요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 연동 상태 확인해보세요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 왜안되는지 확인해보세요"))
+        assertEquals(NativeStatusQuestion.Kind.NAVIGATION,
+            NativeStatusQuestion.parseExplicit("내비게이션 실패이유 확인해보세요"))
+        // The navigation subject stays required, and compound forms stay rejected.
+        assertNull(NativeStatusQuestion.parseExplicit("왜안되는지 확인해보세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("실패이유 확인해보세요"))
+        assertNull(NativeStatusQuestion.parseExplicit("내비게이션 왜안되는지 확인해보세요 그리고 다시해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("안경 펌웨어 확인해보세요 그리고 업데이트해줘"))
+    }
+
     @Test fun mutationAndPassiveGuardsUnchanged() {
         assertNull(NativeStatusQuestion.parseExplicit("시스템 상태 삭제해주세요"))
         assertNull(NativeStatusQuestion.parseExplicit("펌웨어 업데이트해줘"))
