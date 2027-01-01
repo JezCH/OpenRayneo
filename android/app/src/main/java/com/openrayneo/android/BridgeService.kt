@@ -7923,9 +7923,9 @@ internal class BridgeService : Service() {
                 updateNotification(); answer
             }
             focus != null -> applyFocusCommand(focus)
-            normalized in setOf("지금몇시야", "현재시간알려줘", "시간알려줘") ->
+            normalized in setOf("지금몇시야", "현재시간알려줘", "시간알려줘", "지금몇시예요", "지금몇시인가요") ->
                 java.text.SimpleDateFormat("a h시 m분", java.util.Locale.KOREA).format(java.util.Date())
-            normalized in setOf("오늘며칠이야", "오늘날짜알려줘", "날짜알려줘") ->
+            normalized in setOf("오늘며칠이야", "오늘날짜알려줘", "날짜알려줘", "오늘며칠이에요") ->
                 java.text.SimpleDateFormat("yyyy년 M월 d일 EEEE", java.util.Locale.KOREA).format(java.util.Date())
             else -> null
         }
