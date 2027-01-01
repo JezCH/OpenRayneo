@@ -119,6 +119,36 @@ class LocalDeviceQueryTest {
         assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 얼마에요 그리고 메일 보내줘"))
     }
 
+    @Test fun politeEchoStepQuestionParses() {
+        // Exact polite counterparts of the existing informal 몇단계야/몇초야
+        // endings on the brightness, display and lock read paths: the battery
+        // read in the same file already accepts the 에요 variant
+        // (몇퍼센트에요), but these reads accepted only 몇단계야/몇단계예요 and
+        // 몇초야/몇초예요, so the 에요 questions returned null. Controls stay,
+        // and subject-less display and compound forms are not reads.
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇단계야?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇단계예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇단계에요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 몇퍼센트에요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면높이 몇단계에요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면거리 몇단계에요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초야?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초예요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초에요?")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("화면높이 몇단계에요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇단계에요 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초에요 그리고 메일 보내줘"))
+    }
+
     @Test fun politeRemainingBatteryQuestionParses() {
         // Exact polite counterparts of the existing informal remaining
         // endings (얼마남았어/얼마나남았어/몇퍼센트 남았어): the battery read

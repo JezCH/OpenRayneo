@@ -13,7 +13,7 @@ internal object LocalDeviceQuery {
     private val batteryRead = Regex("^(?:(?:안경|레이네오)(?:의)?(?:배터리|베터리|밧데리)|(?:배터리|베터리|밧데리))(?:잔량)?(?:가|는|를|이|은|을)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|얼마야|얼마예요|얼마에요|얼마인가요|얼마남았어|얼마남았어요|얼마나남았어|얼마나남았어요|얼마남았나요|얼마나남았나요|몇(?:퍼센트|프로|%)(?:야|예요|에요|남았어|남았어요|남았나요)?|상태|잔량)$")
     private val batteryQueries = subjects.flatMap { subject -> endings.map { subject + it } }.toSet()
     private val brightness = "(?:(?:안경(?:의|화면)?|레이네오(?:의|화면)?)|화면)?밝기(?:를|가|는)?"
-    private val read = Regex("^$brightness(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|얼마야|얼마예요|얼마에요|얼마인가요|몇단계야|몇단계예요)$")
+    private val read = Regex("^$brightness(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|얼마야|얼마예요|얼마에요|얼마인가요|몇단계야|몇단계예요|몇단계에요)$")
     private val up = Regex("^$brightness(?:올려|올려줘|올려주세요|높여|높여줘|높여주세요|한단계올려줘|한단계올려주세요|한단계높여줘|한단계높여주세요)$")
     private val down = Regex("^$brightness(?:내려|내려줘|내려주세요|낮춰|낮춰줘|낮춰주세요|한단계내려줘|한단계내려주세요|한단계낮춰줘|한단계낮춰주세요)$")
     private val set = Regex("^$brightness($numeral)단계(?:로)?(?:설정해|설정해줘|설정해주세요|맞춰|맞춰줘|맞춰주세요|바꿔|바꿔줘|바꿔주세요)$")
@@ -21,9 +21,9 @@ internal object LocalDeviceQuery {
     private val device = "(?:안경|레이네오)(?:의)?"
     private val autoBrightness = Regex("^${device}(?:화면)?자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있니)$")
     private val ledAutoBrightness = Regex("^${device}표시등자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있니)$")
-    private val heightRead = Regex("^${device}화면높이(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요)$")
-    private val distanceRead = Regex("^${device}화면거리(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요)$")
-    private val lockRead = Regex("^${device}(?:자동절전|자동잠금)(?:시간)?(?:이|은)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇초야|몇초예요)$")
+    private val heightRead = Regex("^${device}화면높이(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요|몇단계에요)$")
+    private val distanceRead = Regex("^${device}화면거리(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요|몇단계에요)$")
+    private val lockRead = Regex("^${device}(?:자동절전|자동잠금)(?:시간)?(?:이|은)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇초야|몇초예요|몇초에요)$")
     private val heightSet = Regex("^${device}화면높이(?:를)?($numeral)단계(?:로)?(?:설정해|설정해줘|설정해주세요|맞춰|맞춰줘|맞춰주세요|바꿔|바꿔줘|바꿔주세요)$")
     private val distanceSet = Regex("^${device}화면거리(?:를)?($numeral)단계(?:로)?(?:설정해|설정해줘|설정해주세요|맞춰|맞춰줘|맞춰주세요|바꿔|바꿔줘|바꿔주세요)$")
     private val lockSet = Regex("^${device}(?:자동절전|자동잠금)(?:시간)?(?:을|를)?($numeral)초(?:로)?(?:설정해|설정해줘|설정해주세요|맞춰|맞춰줘|맞춰주세요|바꿔|바꿔줘|바꿔주세요)$")
