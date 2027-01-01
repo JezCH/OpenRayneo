@@ -26,6 +26,27 @@ import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
 
+/** In-memory evidence for the one independently observed Classic ACL peer.
+ * A terminal broadcast for that peer can retire the evidence even if the
+ * encrypted saved target is temporarily unreadable. Never admits a new peer. */
+internal class RecoveryAclHintState {
+    private var address: String? = null
+    private var epoch = 0L
+
+    fun observeConnected(verifiedAddress: String): Long {
+        if (!matches(verifiedAddress)) epoch++
+        address = verifiedAddress
+        return epoch
+    }
+
+    fun matches(peer: String): Boolean = peer.equals(address, true)
+    fun current(ticketEpoch: Long): Boolean = address != null && epoch == ticketEpoch
+    fun clear(forceNewEpoch: Boolean = false) {
+        if (forceNewEpoch || address != null) epoch++
+        address = null
+    }
+}
+
 /** CDM and a narrowly filtered OS scan supply hints only. The supervisor owns
  * every connection; a hint is never RNLink authentication or FULL. */
 @SuppressLint("MissingPermission")
@@ -43,8 +64,7 @@ internal object CompanionRecoveryAccess {
     private var manualPaused = false
     const val MANUAL_PAUSE_MS = 30_000L
     private val pending = RecoveryHintInbox<Reachability>({ it.source }, { it.valid() })
-    private var aclEpoch = 0L
-    private var aclPresent = false
+    private val aclPresence = RecoveryAclHintState()
     private var lastAdvertisementAt = -30_000L
     private var lastAdvertisementAddress: String? = null
     private var advertisementEpoch = 0L
@@ -206,7 +226,7 @@ internal object CompanionRecoveryAccess {
         if (t == null) invalidateUnavailableScan(c)
         else runCatching { armScan(c, t) }.onFailure { e -> log("scan-arm-failed type=" + e.javaClass.simpleName) }
     }
-    fun adapterOff() { aclPresent = false; aclEpoch++; pending.clear(); scanArmed = false; scanTarget = null; scanErrorRetryFor = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
+    fun adapterOff() { aclPresence.clear(forceNewEpoch = true); pending.clear(); scanArmed = false; scanTarget = null; scanErrorRetryFor = null; armed = null; lastAdvertisementAddress = null; lastAdvertisementAt = -30_000L; lastAdvertisementOffer = -30_000L; advertisementEpoch++; lastCdmCheck = null }
     fun pauseManual() { manualPaused = true; pending.clear() }
     fun resumeManual() { manualPaused = false }
     fun onAuthenticated(c: Context, classic: String) {
@@ -246,7 +266,7 @@ internal object CompanionRecoveryAccess {
     }
     fun disable(c: Context) {
         check(onMain())
-        blocked = true; pending.clear(); armed = null; aclPresent = false; aclEpoch++
+        blocked = true; pending.clear(); armed = null; aclPresence.clear(forceNewEpoch = true)
         val saved = prefs(c)
         val id = saved.getInt("id", -1)
         val address = saved.getString("address", null)
@@ -340,8 +360,7 @@ internal object CompanionRecoveryAccess {
         }
     }
     private fun clearAclPresence() {
-        if (aclPresent) aclEpoch++
-        aclPresent = false
+        aclPresence.clear()
         pending.remove("acl")
     }
 
@@ -351,10 +370,11 @@ internal object CompanionRecoveryAccess {
         if (transport == BluetoothDevice.TRANSPORT_LE) return
         if (intent.action == BluetoothDevice.ACTION_ACL_DISCONNECTED ||
             intent.action == BluetoothDevice.ACTION_ACL_DISCONNECT_REQUESTED) {
-            // Negative evidence does not require a currently bonded, permitted
-            // target. Retire only the remembered Classic peer, even if target()
-            // is temporarily unavailable; no new connection is admitted here.
-            if (!d.address.equals(remembered(c)?.classic, true)) return
+            // Negative evidence does not require reading the encrypted target.
+            // The currently observed peer was already matched at admission.
+            // Retire its old hint even if that store is temporarily unreadable;
+            // unrelated or LE events must not retire it.
+            if (!aclPresence.matches(d.address) && !d.address.equals(remembered(c)?.classic, true)) return
             clearAclPresence()
             log("acl-disconnected classicAddressMatch=true transport=$transport")
             return
@@ -364,12 +384,10 @@ internal object CompanionRecoveryAccess {
         val w = watch(c) ?: return
         val t = target(c) ?: run { invalidateUnavailableScan(c); return }
         if (!d.address.equals(t.classic, true)) return
-        if (!aclPresent) aclEpoch++
-        aclPresent = true
-        val epoch = aclEpoch
+        val epoch = aclPresence.observeConnected(d.address)
         log("acl-connected classicAddressMatch=true bonded=true transport=$transport")
         reconcile(c)
-        offer(c, w, null, "acl", epoch) { aclPresent && aclEpoch == epoch }
+        offer(c, w, null, "acl", epoch) { aclPresence.current(epoch) }
     }
     fun takeWake(): List<Reachability> {
         check(onMain())
