@@ -346,4 +346,26 @@ class NavigationIntentPolicyTest {
         assertNull(parse("왜안돼요그리고다시해줘"))
         assertNull(parse("지금어디까지진행됐어요그리고길안내해줘"))
     }
+
+    @Test fun politeHaeboseyoPhoneNavigationStatusParses() {
+        // Exact polite counterparts of the informal 해봐 endings the
+        // context-bound status question and the connection check already
+        // accept alongside 해줘/해주세요 pairs, but the 해보세요 forms
+        // returned null. The 중단 question keeps its navigation-context
+        // bound; the connection check, like its 해줘 form, is not
+        // context-bound. Subject-less and compound forms stay null.
+        fun parse(text: String, hasContext: Boolean = true) =
+            PhoneNavigationTurn.parse(text, true, true, false, true, hasContext)
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("어디부분에서중단된건지확인해보세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해보세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("내비연결점검해보세요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해보세요", hasContext = false))
+        // The informal/해줘 forms are unchanged.
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("어디부분에서중단된건지확인해봐"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("네비연결점검해봐", hasContext = false))
+        assertNull(parse("어디부분에서중단된건지확인해보세요", hasContext = false))
+        assertNull(parse("어디부분에서중단된건지확인해보세요그리고다시해줘"))
+        assertNull(parse("네비연결점검해보세요그리고다시해줘"))
+        assertNull(parse("점검해보세요"))
+    }
 }
