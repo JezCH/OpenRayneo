@@ -67,6 +67,28 @@ class NavigationIntentPolicyTest {
         assertFalse(start("집으로 안내 하지 마"))
     }
 
+    @Test fun politeFindAndTurnOnStartParses() {
+        // ASK already accepts the informal 찾아봐/켜봐 endings (and the first start pattern
+        // accepts 찾아봐 after 가는 길), but their exact polite counterparts returned no
+        // destination. Only 찾아보세요/켜보세요 are added, each where its informal stem already
+        // stands; 알려보세요 stays out because this grammar has no 알려봐 stem.
+        assertEquals("집", destination("집으로 가는 길 찾아봐"))
+        assertEquals("집", destination("집으로 가는 길 찾아보세요"))
+        assertTrue(start("집으로 가는 길 찾아보세요"))
+        assertEquals("집", destination("집까지 가는 길 찾아보세요"))
+        assertEquals("집", destination("집으로 길안내 켜봐"))
+        assertEquals("집", destination("집으로 길안내 켜보세요"))
+        assertTrue(start("집으로 길안내 켜보세요"))
+        // No destination, a compound request, a negation or a stem-less polite form never starts.
+        assertFalse(start("가는 길 찾아보세요"))
+        assertFalse(start("길안내 켜보세요"))
+        assertNull(destination("집으로 가는 길 찾아보세요 그리고 날씨 알려줘"))
+        assertFalse(start("집으로 가는 길 찾아보세요 그리고 날씨 알려줘"))
+        assertFalse(start("집으로 가는 길 찾아보세요 하지 마"))
+        assertFalse(start("네비 켜보세요"))
+        assertNull(destination("집으로 가는 길 알려보세요"))
+    }
+
     @Test fun failedSearchCorrectionRequiresANewSpokenWalkingDestination() {
         val failed = "어거킹총아점"
         assertEquals("버거킹 청라점", NavigationIntentPolicy.correctedWalkingRequest("아니, 버거킹 청라점으로", failed)?.destination)

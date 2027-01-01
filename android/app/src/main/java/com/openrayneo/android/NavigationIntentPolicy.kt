@@ -98,7 +98,7 @@ internal object NavigationIntentPolicy {
     private val QUOTED = listOf("\"", "“", "”", "‘", "’")
 
     private val DIRECTIVE = listOf(
-        "해줘", "해주세요", "해봐", "해보", "해", "찾아줘", "찾아주세요", "찾아봐", "안내해",
+        "해줘", "해주세요", "해봐", "해보", "해", "찾아줘", "찾아주세요", "찾아봐", "찾아보세요", "안내해",
         "시작해", "켜줘", "켜주세요", "데려다줘", "데려다주세요", "알려줘", "알려주세요",
         "검색해", "검색을해", "부탁", "가자", "갈래"
     )
@@ -134,7 +134,7 @@ internal object NavigationIntentPolicy {
     private const val PARTICLE = "(?:까지|으로|로|에|을|를)"
     private const val WALK_MODE = "(?:도보로|도보|걸어서|걸어|뚜벅이로|뚜벅이)"
     private const val HEAD = "(?:길안내|길안네|길안해|길알려|기를안내|길가르쳐|길찾기|길찾아|경로안내|경로찾기|경로찾아|내비게이션|내비|네비)"
-    private const val ASK = "(?:해줘|해주세요|해봐|해보세요|해보|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해|켜줘|켜주세요|켜봐|켜|찾아줘|찾아주세요|찾아봐|알려줘|알려주세요|가자|갈래)"
+    private const val ASK = "(?:해줘|해주세요|해봐|해보세요|해보|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해|켜줘|켜주세요|켜봐|켜보세요|켜|찾아줘|찾아주세요|찾아봐|찾아보세요|알려줘|알려주세요|가자|갈래)"
     private const val PLAIN_ASK = "(?:해줘|해주세요|해|줘|주세요|부탁해|부탁|시작해줘|시작해주세요|시작해)"
 
     /**
@@ -147,7 +147,7 @@ internal object NavigationIntentPolicy {
      * conversation ("사용법 안내해줘"), so those two forms must be present.
      */
     private val START_PATTERNS = listOf(
-        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아주세요|찾아봐|알려줘|알려주세요|알려|찾아|안내해줘|안내해주세요)$"),
+        Regex("^(.{1,120}?)(?:까지|으로|로|에(?!서))(?:가는|갈)길(?:찾아줘|찾아주세요|찾아봐|찾아보세요|알려줘|알려주세요|알려|찾아|안내해줘|안내해주세요)$"),
         Regex("^(.{1,120}?)${PARTICLE}?(?:데려다|데려|데리고가)(?:줘|주세요|주|가줘|가)$"),
         Regex("^(.{1,120}?)${PARTICLE}${WALK_MODE}?길을안내(?:해줘|해주세요|해봐|해보세요|해)$"),
         // v2061: Korean speech can put the walking modifier after 길을.
