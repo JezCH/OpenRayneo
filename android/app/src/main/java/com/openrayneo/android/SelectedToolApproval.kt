@@ -23,7 +23,7 @@ internal object SelectedToolApproval {
         if (listOf("설정", "권한", "상태", "정확도", "오차", "원리", "사용법", "방법", "기술",
                 "켜져", "꺼져", "활성화여부", "수신여부", "settings", "permission",
                 "status", "enabled", "accuracy", "howdoes").any { text.contains(it) }) return false
-        val action = "(?:조회|확인|찍어|가져와|알려|보여|측정|받아|파악|알고싶어)(?:해줘|해주세요|해봐|해|줘|주세요|봐)?"
+        val action = "(?:조회|확인|찍어|가져와|알려|보여|측정|받아|파악|알고싶어)(?:해줘|해주세요|해봐|해보세요|해|줘|주세요|보세요|봐)?"
         val target = "(?:(?:지금|현재)?(?:내|나의|휴대폰|핸드폰|폰)?(?:현재위치|현위치|위치|좌표|gps(?:위치|좌표)?|지피에스(?:위치|좌표)?|위도경도))"
         if (Regex("^" + target + "(?:를|을)?(?:" + action + ")?$").matches(text) ||
             Regex("^(?:please)?(?:get|show|check|find|tellme)(?:my|current)?(?:gpsfix|gpslocation|gpscoordinates|currentlocation|mylocation|mycoordinates)$").matches(text) ||
@@ -33,7 +33,7 @@ internal object SelectedToolApproval {
             Regex("^(?:지금|현재)?(?:내가|나는|난|여기가|여기)?어디(?:야|인지|에있어|에있는지|에있는거야|에있니|있는지)?(?:" + action + ")?$").matches(text)) return true
         if (listOf("기준", "에서", "까지", "인근의", "근처의").any { text.contains(it) }) return false
         val generic = "(?:약국|편의점|병원|식당|음식점|카페|주유소|화장실|주차장|버스정류장|지하철역|은행|마트)"
-        val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아주세요|검색해줘|검색해주세요|알려줘|알려주세요|보여줘|보여주세요|어디야|어디있어)?"
+        val find = "(?:을|를|이|가)?(?:찾아줘|찾아봐|찾아보세요|찾아주세요|검색해줘|검색해주세요|알려줘|알려주세요|보여줘|보여주세요|어디야|어디있어)?"
         // Generic nearby requests have no alternative reference place.
         if (Regex("^(?:내근처|내주변|지금근처|여기근처|이근처|이주변|내게가까운|근처|주변|가까운|가장가까운|인근)" + generic + find + "$").matches(text)) return true
         val englishGeneric = "(?:pharmacy|pharmacies|cafe|cafes|restaurant|restaurants|hospital|hospitals|conveniencestore|conveniencestores|parking|gasstation|gasstations|restroom|restrooms)"
