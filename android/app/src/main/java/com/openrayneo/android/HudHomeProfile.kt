@@ -6,9 +6,9 @@ import org.json.JSONObject
 
 /** Versioned lens-home presentation, separate from the stock dashboard wire settings. */
 internal enum class HudHomeStyle(val wire: String, val label: String, val clockSize: Int, val valueSize: Int) {
-    OPTICAL("optical", "EDITH 광학", 44, 24),
-    INFORMATION("information", "정보 중심", 48, 28),
-    QUIET("quiet", "간결", 56, 24);
+    OPTICAL("optical", "EDITH 광학", 48, 22),
+    INFORMATION("information", "정보 중심", 52, 24),
+    QUIET("quiet", "간결", 56, 22);
     companion object { fun parse(wire: String) = entries.firstOrNull { it.wire == wire } }
 }
 internal enum class HudHomeMetric(val wire: String, val label: String) {
@@ -35,13 +35,18 @@ internal data class HudHomeProfile(val style: HudHomeStyle = HudHomeStyle.OPTICA
         }
     }
 }
-internal enum class HudHomeCore(val wire: String, val label: String, val brightness: Float) {
-    UNKNOWN("unknown", "AI 미확인", .55f),
-    OFF("off", "AI 미설정", .55f),
-    CONFIGURED("configured", "AI 설정됨", .82f),
-    REQUEST("request", "AI 처리 중", 1f),
-    APPROVAL("approval", "AI 승인 대기", 1f)
+// Preserve schema-1 "core" wire key: this is AI state, not an artwork requirement.
+internal enum class HudHomeCore(val wire: String, val label: String) {
+    UNKNOWN("unknown", "AI 미확인"),
+    OFF("off", "AI 미설정"),
+    CONFIGURED("configured", "AI 설정됨"),
+    REQUEST("request", "AI 처리 중"),
+    APPROVAL("approval", "AI 승인 대기")
 }
+internal fun hudHomeChannelHeading(core: HudHomeCore, priority: String): String =
+    if ((core == HudHomeCore.APPROVAL && priority.contains("승인 대기")) ||
+        (core == HudHomeCore.REQUEST && priority == "AI 요청 처리 중")) "통신 / AI"
+    else "통신 / ${core.label}"
 internal enum class HudHomeChannel(val wire: String) {
     NEUTRAL("neutral"), ACTIVE("active"), REVIEW("review"), FAULT("fault")
 }

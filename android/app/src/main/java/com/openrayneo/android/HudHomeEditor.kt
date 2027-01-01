@@ -218,7 +218,7 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
     val date = now.format(DateTimeFormatter.ofPattern("MM.dd"))
     val day = listOf("월","화","수","목","금","토","일")[now.dayOfWeek.value - 1] + "요일"
     val context = LocalContext.current
-    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority, frame.facts.core.label, frame.facts.recording.label) +
+    val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority, hudHomeChannelHeading(frame.facts.core, frame.facts.priority), frame.facts.recording.label) +
         slots.map { it.label + " " + (frame.facts.values[it] ?: "미확인") }
     Canvas(Modifier.fillMaxWidth().aspectRatio(540f / 220f).semantics {
         contentDescription = "안경 홈 배치 미리보기. " + summary.joinToString(" · ")
@@ -269,13 +269,13 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             text(time,16f,36f,508f,80f,56f,ink,true)
             text("$date $day",16f,116f,508f,36f,20f,mid,true)
         } else {
-            text(time,28f,36f,290f,64f,if (style == HudHomeStyle.INFORMATION) 52f else 48f,ink)
+            text(time,28f,36f,290f,64f,style.clockSize.toFloat(),ink)
             text(date,366f,38f,142f,32f,28f,ink)
             text(day,366f,70f,142f,26f,18f,mid)
             text("오늘 브리핑",26f,104f,190f,20f,18f,ink)
             text("${page+1}/${frame.profile.pages().size}",410f,104f,100f,20f,18f,ink,end = true)
             repeat(frame.profile.pages().size) { i ->
-                p.color = if (i == page) ink else mid
+                p.color = if (i == page) ink else 0xff1f732e.toInt()
                 val x = 337f+i*20f
                 c.drawRect(x,112f,x+14f,116f,p)
             }
@@ -283,7 +283,7 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
                 val x = 16+i*174
                 asset(icon(metric),x+8,124,20,20)
                 text(metric.label,(x+34).toFloat(),124f,120f,20f,18f,mid)
-                text(frame.facts.values[metric] ?: "미확인",(x+8).toFloat(),144f,148f,24f,if (style == HudHomeStyle.INFORMATION) 24f else 22f,ink)
+                text(frame.facts.values[metric] ?: "미확인",(x+8).toFloat(),144f,148f,24f,style.valueSize.toFloat(),ink)
             }
         }
         asset(when (frame.facts.channel) {
@@ -292,9 +292,8 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             HudHomeChannel.REVIEW -> R.drawable.hud_channel_review
             HudHomeChannel.FAULT -> R.drawable.hud_channel_fault
         },16,172,508,40)
-        asset(R.drawable.hud_core,24,176,48,32,frame.facts.core.brightness)
-        text(frame.facts.core.label,80f,172f,284f,18f,18f,mid)
-        text(frame.facts.priority,80f,190f,284f,22f,20f,ink)
+        text(hudHomeChannelHeading(frame.facts.core, frame.facts.priority),44f,172f,320f,18f,16f,mid)
+        text(frame.facts.priority,44f,190f,320f,22f,22f,ink)
         text(frame.facts.recording.label,380f,172f,136f,40f,18f,ink,true)
         c.restore()
     }

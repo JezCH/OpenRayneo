@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {Column,Row,Stack,Text,Space,Image,UIScene,KeyEvent,appContext,state,timers,type InputEvent,type UI,type State} from 'rapp'
-import {METRICS,CORE_LABELS,RECORD_LABELS,clockSnapshot,selectView,boundedPage,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
+import {METRICS,RECORD_LABELS,channelHeading,clockSnapshot,selectView,boundedPage,clockFont,valueFont,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
 import {pairing,readHome,linkStatus} from './homeLink.ts'
 const INK=0x44ff66,BLACK=0x000000,MID=0x2ca544
 const update=<T extends string|number>(leaf:{get():T;set(v:T):void},value:T)=>{if(leaf.get()!==value)leaf.set(value)}
@@ -35,8 +35,7 @@ export class EdithHomeScene extends UIScene {
   private readonly pageVisible=[state<number>(1),state<number>(0),state<number>(0)]
   private readonly pageInk=[state<number>(1),state<number>(0.45),state<number>(0.45)]
   private readonly slots=[new Slot(),new Slot(),new Slot()]
-  private readonly coreLabel=state(CORE_LABELS.unknown)
-  private readonly coreLight=state<number>(0.55)
+  private readonly channelTitle=state('통신 / AI 미확인')
   private readonly optical=state<number>(1)
   private readonly information=state<number>(0)
   private readonly quiet=state<number>(0)
@@ -51,7 +50,7 @@ export class EdithHomeScene extends UIScene {
   private render():void {
     this.page=boundedPage(this.page,this.frame)
     update(this.header,this.frame.header);update(this.priority,this.frame.priority)
-    update(this.metricSize,this.frame.style==='information'?24:22)
+    update(this.metricSize,valueFont(this.frame.style))
     update(this.channel,'@icons/hud_channel_'+this.frame.channel+'.svg')
     update(this.recording,RECORD_LABELS[this.frame.recording])
     this.pageVisible.forEach((leaf,i)=>update(leaf,i<this.frame.pages.length?1:0))
@@ -65,8 +64,7 @@ export class EdithHomeScene extends UIScene {
       update(slot.visible,item?1:0)
     })
     update(this.pageLabel,(this.page+1)+'/'+this.frame.pages.length)
-    update(this.coreLabel,CORE_LABELS[this.frame.core])
-    update(this.coreLight,this.frame.core==='request'||this.frame.core==='approval'?1:this.frame.core==='configured'?0.82:0.55)
+    update(this.channelTitle,channelHeading(this.frame.core,this.frame.priority))
     update(this.optical,this.view==='overview'&&this.frame.style!=='information'?1:0)
     update(this.information,this.view==='overview'&&this.frame.style==='information'?1:0)
     update(this.quiet,this.view==='quiet'?1:0)
@@ -135,11 +133,11 @@ export class EdithHomeScene extends UIScene {
     return Stack({gravity:'topStart'},[
       Image({res:this.channel,fit:'fit'}).style({width:508,height:40}),
       Row({align:'center'},[
-        Space(8),Image({res:'@icons/hud_core.svg',fit:'fit'}).style({width:48,height:32,opacity:this.coreLight}),Space(8),
+        Space(28),
         Column({},[
-          Text({str:this.coreLabel,maxLines:1}).style({width:284,height:18,fontSize:18,textColor:MID}),
-          Text({str:this.priority,maxLines:1}).style({width:284,height:22,fontSize:20,textColor:INK})
-        ]).style({width:284,height:40}),Space(16),
+          Text({str:this.channelTitle,maxLines:1}).style({width:320,height:18,fontSize:16,textColor:MID}),
+          Text({str:this.priority,maxLines:1}).style({width:320,height:22,fontSize:22,textColor:INK})
+        ]).style({width:320,height:40}),Space(16),
         Text({str:this.recording,maxLines:1,align:'center',gravity:'center'}).style({width:136,height:40,fontSize:18,textColor:INK}),Space(8)
       ]).style({width:508,height:40})
     ]).style({width:508,height:40})
@@ -152,7 +150,7 @@ export class EdithHomeScene extends UIScene {
   }
   private mainClock(information:boolean):UI {
     return Row({align:'center'},[
-      Space(12),Text({str:this.time,maxLines:1}).style({width:290,height:64,fontSize:information?52:48,textColor:INK}),
+      Space(12),Text({str:this.time,maxLines:1}).style({width:290,height:64,fontSize:clockFont(information?'information':'optical'),textColor:INK}),
       Space(48),this.dates(),Space(16)
     ]).style({width:508,height:64})
   }

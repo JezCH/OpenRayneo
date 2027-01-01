@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {HUD,clockSnapshot,selectView,parseFrame,unavailableFrame,boundedPage,clockFont,valueFont} from '../src/homeModel.ts'
+import {HUD,clockSnapshot,selectView,parseFrame,unavailableFrame,boundedPage,clockFont,valueFont,channelHeading} from '../src/homeModel.ts'
 test('midnight and last minute stay inside safe area',()=>{
   const a=clockSnapshot(new Date(2026,11,31,0,0));assert.equal(a.time,'00:00');assert.equal(a.date,'12.31');assert.equal(a.day,'목요일');assert.equal(a.elapsedWidth,0)
   const b=clockSnapshot(new Date(2026,11,31,23,59));assert.equal(b.time,'23:59');assert.ok(b.elapsedWidth>0&&b.elapsedWidth<HUD.innerWidth)
@@ -18,7 +18,9 @@ test('both scenes stay in the native safe area',()=>{
   assert.equal(12+290+48+142+16,508);assert.equal(160*3+14*2,508)
   assert.equal(24+4+64+4+64+4+40,204)
   assert.equal(24+4+80+36+20+40,204)
-  assert.equal(clockFont('information'),48);assert.equal(valueFont('information'),28)
+  assert.equal(clockFont('information'),52);assert.equal(valueFont('information'),24)
+  assert.equal(clockFont('optical'),48);assert.equal(valueFont('optical'),22)
+  assert.equal(28+320+16+136+8,508)
 })
 test('Android frame schema preserves selection, order and unknown fields',()=>{
   const f=parseFrame({schema:1,style:'information',header:'연결 · 70%',priority:'기록 세션',pages:[[{id:'schedule',value:'최근 2건'},{id:'weather',value:'19°C'},{id:'ai',value:'설정됨'}],[{id:'timer',value:'대기'}]]})
@@ -40,4 +42,13 @@ test('core state is explicit and cannot invent a readiness or progress value',()
 
 test('status channel and independent recording lane clear when source is unavailable',()=>{
  const base={schema:1,style:'quiet',header:'연결',priority:'화면 오류 · 승인 대기',core:'approval',channel:'fault',recording:'running',pages:[[]]};const current=parseFrame(base);assert.ok(current);assert.equal(current.channel,'fault');assert.equal(current.recording,'running');const stale=unavailableFrame(current);assert.equal(stale.channel,'neutral');assert.equal(stale.recording,'unknown');assert.equal(parseFrame({...base,channel:'ready'}),null);assert.equal(parseFrame({...base,recording:'listening'}),null)
+})
+
+test('communication header avoids duplicate alerts and retains independent AI status',()=>{
+ assert.equal(channelHeading('approval','AI 승인 대기'),'통신 / AI')
+ assert.equal(channelHeading('approval','화면 오류 · 승인 대기'),'통신 / AI')
+ assert.equal(channelHeading('request','AI 요청 처리 중'),'통신 / AI')
+ assert.equal(channelHeading('request','내비 세션'),'통신 / AI 처리 중')
+ assert.equal(channelHeading('unknown','상태 미확인'),'통신 / AI 미확인')
+ assert.equal(channelHeading('configured','현재 대기'),'통신 / AI 설정됨')
 })

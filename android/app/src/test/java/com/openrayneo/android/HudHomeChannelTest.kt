@@ -3,6 +3,13 @@ package com.openrayneo.android
 import org.junit.Assert.*
 import org.junit.Test
 class HudHomeChannelTest {
+    @Test fun channelHeadingAvoidsDuplicateAlertButPreservesIndependentAiState() {
+        assertEquals("통신 / AI",hudHomeChannelHeading(HudHomeCore.APPROVAL,"AI 승인 대기"))
+        assertEquals("통신 / AI",hudHomeChannelHeading(HudHomeCore.APPROVAL,"화면 오류 · 승인 대기"))
+        assertEquals("통신 / AI",hudHomeChannelHeading(HudHomeCore.REQUEST,"AI 요청 처리 중"))
+        assertEquals("통신 / AI 처리 중",hudHomeChannelHeading(HudHomeCore.REQUEST,"내비 세션"))
+        assertEquals("통신 / AI 미확인",hudHomeChannelHeading(HudHomeCore.UNKNOWN,"상태 미확인"))
+    }
     @Test fun faultAndApprovalRemainVisibleDuringRecordingAndNavigation() {
         val s=hudHomeChannel(true,true,true,true,true,true,true,HudHomeRecording.RUNNING)
         assertEquals(HudHomeChannel.FAULT,s.tone)

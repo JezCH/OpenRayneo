@@ -10,6 +10,11 @@ export type MetricId = keyof typeof METRICS
 export type Metric = {id:MetricId;value:string}
 export type CoreState = 'unknown'|'off'|'configured'|'request'|'approval'
 export const CORE_LABELS:Record<CoreState,string>={unknown:'AI 미확인',off:'AI 미설정',configured:'AI 설정됨',request:'AI 처리 중',approval:'AI 승인 대기'}
+/** Channel heading is source identification, not a duplicate alert or inferred readiness. */
+export function channelHeading(core:CoreState,priority:string):string {
+  if(core==='approval'&&priority.includes('승인 대기')||core==='request'&&priority==='AI 요청 처리 중')return '통신 / AI'
+  return '통신 / '+CORE_LABELS[core]
+}
 export const CHANNELS=['neutral','active','review','fault'] as const
 export type Channel=typeof CHANNELS[number]
 export const RECORD_LABELS={unknown:'기록 미확인',idle:'기록 대기',running:'기록 세션',stopping:'기록 종료 중',recovering:'기록 복구 대기'} as const
@@ -29,8 +34,8 @@ export function selectView(current:HomeView,code:number,repeat:boolean):HomeView
   if(code===37||code===39)return 'overview'
   return current
 }
-export const clockFont = (style:HomeStyle):number => style==='information'?48:44
-export const valueFont = (style:HomeStyle):number => style==='information'?28:24
+export const clockFont = (style:HomeStyle):number => style==='information'?52:48
+export const valueFont = (style:HomeStyle):number => style==='information'?24:22
 export const boundedPage = (page:number,frame:HomeFrame):number => Math.max(0,Math.min(page,frame.pages.length-1))
 const clean = (x:unknown,n:number): x is string => typeof x==='string' && x.length<=n && !/[\u0000-\u001f\u007f]/.test(x)
 export function parseFrame(raw:unknown):HomeFrame|null {
