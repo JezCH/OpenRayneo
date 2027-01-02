@@ -171,7 +171,7 @@ function coverageIssues(plan,contains,ignoreBatch=null){
   return issues;
 }
 function diffPaths(cwd,from,to,deletedOnly=false){
-  const args=["diff","--no-renames","--name-only","-z",...(deletedOnly?["--diff-filter=D"]:[]),from,to,"--"];
+  const args=["diff","--no-renames","--no-relative","--ignore-submodules=none","--name-only","-z",...(deletedOnly?["--diff-filter=D"]:[]),from,to,"--"];
   const raw=execFileSync("git",args,{cwd,encoding:"utf8",maxBuffer:64*1024*1024});
   return raw?raw.slice(0,-1).split("\0"):[];
 }
@@ -261,6 +261,7 @@ function reconcile(plan,batchNumber){
   fetchRef(cwd,"refs/heads/main",s.main);
   const b=s.prs.find(p=>p.number===batchNumber);
   if(!b?.batch||!b.mergedAt||b.base!=="main")fail("Batch PR not confirmed merged to main");
+  if(!b.frozenHead||b.frozenHead!==b.head)fail("Merged batch does not match its frozen Candidate pin; audit actual merge before marking source coverage");
   fetchRef(cwd,"refs/pull/"+b.number+"/head",b.head);
   if(!ancestor(cwd,b.head,s.main))fail("Batch head not in main; possible squash/rebase. Do not close sources.");
   validatePlan(plan);
@@ -367,7 +368,7 @@ function writeScope(base, target, scopePath, cwd=process.cwd()){
     if(lineage.length!==2||lineage[0]!==target||lineage[1]!==base)fail("Target must be one ordinary commit directly on pinned base");
   }
   const changed=deleted=>{
-    const raw=decode(gitBytes("diff","--no-ext-diff","--no-renames","--name-only","-z",...(deleted?["--diff-filter=D"]:[]),...(target==="index"?["--cached",base]:[base,target]),"--"));
+    const raw=decode(gitBytes("diff","--no-ext-diff","--no-renames","--no-relative","--ignore-submodules=none","--name-only","-z",...(deleted?["--diff-filter=D"]:[]),...(target==="index"?["--cached",base]:[base,target]),"--"));
     return raw?raw.slice(0,-1).split("\0"):[];
   };
   const paths=changed(false),removed=changed(true),allowed=new Set(scope.allowedPaths),deletions=new Set(scope.approvedDeletions);
