@@ -42,7 +42,13 @@ internal class CompanionPresenceAdapter(
 
     private fun accept(id: Int?, address: String?, event: Event, source: Source = Source.LEGACY) {
         if (!onOwnerThread() || event == Event.IGNORE) return
-        val watch = selected() ?: return
+        // A terminal event can retire previously admitted evidence even
+        // when the saved target is momentarily unreadable. Never admit a
+        // new peer or a positive observation from the cached watch.
+        val watch = selected() ?: when (event) {
+            Event.DISAPPEARED, Event.REMOVED -> activeWatch
+            else -> null
+        } ?: return
         if (id == null && address == null) return
         if (id != null && id != watch.associationId) return
         if (address != null && !address.equals(watch.address, ignoreCase = true)) return
