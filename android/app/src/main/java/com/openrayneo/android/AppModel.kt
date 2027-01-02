@@ -486,13 +486,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
     private val formBaseline = mutableMapOf<String, String>()
     private var seenReplyCoachPreferenceRevision = -1L
     val recommendedPending get() = FeatureDefaults.recommendedChanges { config.optString(it) }.isNotEmpty()
-    val recommendedEditable get() = state.available && state.recordingConflictRoute == null
-    fun applyRecommendedSettings() = attempt {
-        check(recommendedEditable) { "다른 기능을 종료한 후 권장 설정을 적용하세요" }
-        val stored = settings.readStored()
-        val changes = FeatureDefaults.recommendedChanges { stored.optString(it) }
-        if (changes.isNotEmpty()) saveConfig(changes)
-        else notice = "기존 설정을 그대로 유지합니다"
+    val activationChoices get() = FeatureDefaults.activationChanges { config.optString(it) }
+    val recommendedEditable get() = state.available && state.recordingConflictRoute == null && !state.migration.busy
+    fun applyRecommendedSettings(selected: Set<String>, expected: Map<String, String>) = attempt {
+        check(recommendedEditable) { "다른 기능과 기록 이전을 종료한 후 권장 설정을 적용하세요" }
+        require(selected.isNotEmpty() && selected.all { it in expected && it in FeatureDefaults.activationTargets })
+        val changes = FeatureDefaults.activationTargets.filterKeys { it in selected }
+        commitConfig(changes, expectedFeatureSettings = expected.filterKeys { it in selected })
     }
     fun saveVoiceDrafts(keys: List<String>) {
         val changes = FeatureDefaults.changedDrafts(keys, formBaseline, formDrafts)
@@ -1208,11 +1208,13 @@ internal class AppModel(application: Application) : AndroidViewModel(application
 
     fun saveConfig(values: Map<String, String>) = attempt { commitConfig(values) }
 
-    private fun commitConfig(values: Map<String, String>, expectedAiSettings: Pair<String, String>? = null) {
+    private fun commitConfig(values: Map<String, String>, expectedAiSettings: Pair<String, String>? = null,
+                             expectedFeatureSettings: Map<String, String> = emptyMap()) {
         check(!state.migration.busy || !values.containsKey("memoryAutoSummary") || !SummaryDispatchPolicy.autoEnabled(values.getValue("memoryAutoSummary"))) { "기록 이전 중에는 자동 요약을 켤 수 없습니다" }
         val baseline = settings.readStored()
         val stored = JSONObject(baseline.toString())
         val old = settings.effective(baseline)
+        check(expectedFeatureSettings.all { (key, value) -> old.optString(key) == value }) { "기능 설정이 변경되었습니다. 다시 확인하세요." }
         check(expectedAiSettings == null || AiModelSelection.settingsSnapshot(old) == expectedAiSettings) { "AI 설정이 변경되었습니다. 다시 확인하세요." }
         values.forEach { (key, value) -> stored.put(key, value.trim()) }
         val updated = settings.effective(stored)

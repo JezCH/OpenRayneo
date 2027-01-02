@@ -225,7 +225,7 @@ internal fun CompanionApp(model: AppModel, actions: UiActions, phoneInput: Strin
                     { navigateLegacy(it) }, { openRoute(it) }, { devices = true },
                     directNexus = route == "nexus")
                 "feature-controls" -> LazyColumn(contentPadding = PaddingValues(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (model.recommendedPending) item { RecommendedSettingsCard(model) }
+                    if (model.activationChoices.isNotEmpty()) item { RecommendedSettingsCard(model) }
                     item { HomeFeatureDashboard(model, { navigateLegacy(it) }, { openRoute(it) }, { devices = true }) }
                 }
                 "model",

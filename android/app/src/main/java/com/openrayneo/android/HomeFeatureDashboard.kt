@@ -2,6 +2,8 @@
 package com.openrayneo.android
 
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -11,20 +13,53 @@ import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun RecommendedSettingsCard(model: AppModel) {
-    if (!model.recommendedPending) return
-    var confirm by remember { mutableStateOf(false) }
+    val choices = model.activationChoices
+    if (choices.isEmpty()) return
+    var snapshot by remember { mutableStateOf<Map<String, String>?>(null) }
+    var selected by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val labels = mapOf(
+        "nativeAutoAnswer" to "안경 기본 호출 자동 응답",
+        "ambientWakeEnabled" to "기록 중 한국어 호출",
+        "ambientWakeContext" to "한국어 호출 후속 대화 문맥",
+        "fastRealtimeHints" to "실시간 힌트 빠른 표시",
+        "memorySuggestOnSend" to "관련 기록 자동 추천 (기기 내 검색)",
+        "asrKeepLoaded" to "음성 인식 모델 메모리 유지",
+        "memoryAutoSummary" to "기록 자동 요약 (AI로 기록 텍스트 전송)",
+        "voiceAlwaysOnStart" to "음성 명령으로 종일 기록 시작 허용"
+    )
     ContentCard {
         Text("권장 AI 비서 설정", style = MaterialTheme.typography.titleMedium)
-        Note("아직 지정하지 않은 호출·후속 대화·빠른 힌트 설정을 한 번에 준비합니다. 이미 지정한 ON/OFF와 모델은 유지합니다.")
-        ToolButton(onClick = { confirm = true }, enabled = model.recommendedEditable,
-            modifier = Modifier.fillMaxWidth()) { Text("권장 설정 적용") }
-        Note("녹음 또는 AI 요청을 지금 시작하지 않습니다. 장기 대화 공유는 AI 화면에서 별도 동의합니다.")
+        Note("꺼져 있거나 아직 설정하지 않은 기능 ${choices.size}개 · 원하는 기능만 한 번에 켭니다.")
+        ToolButton(onClick = {
+            snapshot = choices.keys.associateWith { model.config.optString(it) }
+            // Previously saved OFF is a choice, not a missing setup.
+            selected = FeatureDefaults.recommendedChanges { model.config.optString(it) }.keys.intersect(choices.keys)
+        }, enabled = model.recommendedEditable, modifier = Modifier.fillMaxWidth()) { Text("권장 기능 선택 및 적용") }
     }
-    if (confirm) OpticalDecisionDialog(onDismissRequest = { confirm = false },
-        title = { Text("권장 설정을 적용할까요?") },
-        text = { Text("미설정 항목에 한해 안경 기본 호출 자동 응답, 기록 중 한국어 호출, 명시 호출의 짧은 대화 맥락 및 빠른 힌트를 허용합니다. 연결된 AI에 질문이나 힌트가 전송될 수 있으며 이용량이 발생할 수 있습니다. 실제 녹음은 직접 시작해야 하고 업무 승인은 유지됩니다.") },
-        confirmButton = { OpticalDialogConfirm(enabled = model.recommendedEditable, onClick = { confirm = false; model.applyRecommendedSettings() }) { Text("동의하고 적용") } },
-        dismissButton = { OpticalDialogDismiss(onClick = { confirm = false }) { Text("나중에") } })
+    snapshot?.let { expected ->
+        OpticalDecisionDialog(onDismissRequest = { snapshot = null },
+            title = { Text("사용할 권장 기능 선택") },
+            text = {
+                Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("호출·힌트·요약은 연결된 AI에 질문이나 기록을 보내며 이용량이 발생할 수 있습니다. 종일 기록은 참여자 동의가 있는 곳에서 직접 시작하세요. 업무 승인과 기존 공유 범위는 유지됩니다.")
+                    TextButton(onClick = { selected = if (selected == expected.keys) emptySet() else expected.keys }) {
+                        Text(if (selected == expected.keys) "모두 선택 해제" else "모두 선택")
+                    }
+                    expected.keys.forEach { key ->
+                        OpticalCheckRow(checked = key in selected, onCheckedChange = { enabled ->
+                            selected = if (enabled) selected + key else selected - key
+                        }) { Text(labels.getValue(key)) }
+                    }
+                    Note("선택하지 않은 설정과 기존 명시적 선택은 변경하지 않습니다. 이 동의만으로 녹음을 시작하지 않습니다.")
+                }
+            },
+            confirmButton = { OpticalDialogConfirm(enabled = model.recommendedEditable && selected.isNotEmpty(), onClick = {
+                snapshot = null
+                model.applyRecommendedSettings(selected, expected)
+            }) { Text("동의하고 선택 기능 켜기") } },
+            dismissButton = { OpticalDialogDismiss(onClick = { snapshot = null }) { Text("취소") } })
+    }
 }
 
 @Composable
