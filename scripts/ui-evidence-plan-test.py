@@ -108,6 +108,57 @@ def main():
     check(smoke["checks"] == 5 and smoke["screens"] == 5 and len(smoke["cases"]) == 1,
           "smoke must run 5 checks and capture all 5 tabs in one case")
 
+    # Prove the narrow palette exception against source, not filename.
+    theme = (b"private val Day =\n    lightColorScheme(\n"
+             b"        primary = Color(0xFF005D80),\n    )\n"
+             b"private val Night =\n    darkColorScheme(\n"
+             b"        primary = Color(0xFF83DFFF),\n    )\n"
+             b"val touchTarget = 48.dp\n")
+    recolored = theme.replace(b"0xFF005D80", b"0xFF116688", 1)
+    check(scope.palette_literals_only(theme, recolored), "opaque palette-only change not recognized")
+    check(not scope.palette_literals_only(theme, theme), "unchanged file classified as palette change")
+    for changed in (recolored.replace(b"48.dp", b"24.dp", 1),
+                    recolored.replace(b"0xFF116688", b"0x00116688", 1),
+                    recolored + b"\n// non-palette change\n",
+                    recolored.replace(b"private val Night =", b"private val Other =")):
+        check(not scope.palette_literals_only(theme, changed), "non-palette change accepted")
+    check(scope.execution_profile("pull_request", True, scope.SMOKE, palette_only=True)
+          == ("focused", scope.SMOKE, scope.CASES[:2]), "palette profile must retain day/night smoke")
+    check(scope.execution_profile("pull_request", True, scope.SMOKE, pr_full=True, palette_only=True)
+          == ("full", scope.ALL, scope.CASES), "palette must not downgrade full evidence")
+    for case in scope.CASES:
+        check(scope.execution_profile("workflow_dispatch", True, scope.ALL, "focused", "task-first",
+                                      requested_case=case) == ("focused", ("task-first",), (case,)),
+              "focused appearance selection incorrect: " + case)
+    for profile, suite, case in (("full", "", scope.CASES[-1]), ("focused", "task-first", "bad")):
+        try:
+            scope.execution_profile("workflow_dispatch", True, scope.ALL, profile, suite, requested_case=case)
+        except ValueError:
+            pass
+        else:
+            check(False, "invalid case selection accepted")
+    for event, profile, actual, details, expected in (
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"palette_only":True,"paths":[scope.PALETTE_PATH]}, False),
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"paths":[scope.PALETTE_PATH]}, True),
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"paths":[scope.PREFIX+"EdithPrecisionCore.kt"]}, False),
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"paths":[scope.PREFIX+"OpticalFrame.kt"]}, True),
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"paths":[scope.PREFIX+"ConversationScreen.kt"]}, True),
+        ("pull_request", "focused", scope.SMOKE, {"proved":True,"paths":[scope.PREFIX+"RecordStore.kt"]}, True),
+        ("pull_request", "focused", scope.ALL, {"proved":True,"paths":["scripts/edith-record-fixture.py"]}, True),
+        ("pull_request", "focused", scope.ALL, {}, True),
+        ("workflow_dispatch", "focused", ("task-first",), {}, True),
+        ("workflow_dispatch", "focused", ("nexus-ux",), {}, False),
+        ("pull_request", "full", scope.ALL, {"proved":True,"palette_only":True}, True),
+        ("workflow_dispatch", "full", scope.ALL, {}, True),
+        ("pull_request", "none", (), {}, False),
+    ):
+        check(scope.archive_required(event, profile, actual, details) == expected,
+              "archive plan mismatch: " + repr((event, profile, actual, details)))
+    check("if: needs.plan.outputs.archive == 'true'" in workflow, "archive must use the verified plan")
+    check('if [ "$UI_PROFILE" = full ]; then test "$ARCHIVE_REQUIRED" = true; fi' in workflow,
+          "full gate must require archive")
+    check("REQUESTED_CASE:" in workflow and "screen_case:" in workflow, "focused case not wired")
+
     # 3. Ensure the workflow uses the dynamic matrix and selected suites.
     for needle in ('matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}',
                    '--case "${{ matrix.case }}"', '--suites $suites', '--deadline-seconds',

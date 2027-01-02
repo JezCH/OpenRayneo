@@ -22,6 +22,11 @@ on:
         description: "Focused only: space-separated suite names (see scope script)"
         type: string
         default: ""
+      screen_case:
+        description: "Focused only: select a specific appearance/size; auto keeps the normal case"
+        type: choice
+        options: [auto, dark-393dp, light-393dp, dark-320dp-large]
+        default: auto
 
 # Supersede only older runs of the same PR; never cancel main or a delivery.
 concurrency:
@@ -37,6 +42,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       capture: ${{ steps.scope.outputs.capture }}
+      archive: ${{ steps.scope.outputs.archive }}
       suites: ${{ steps.scope.outputs.suites }}
       profile: ${{ steps.scope.outputs.profile }}
       matrix: ${{ steps.scope.outputs.matrix }}
@@ -58,6 +64,7 @@ jobs:
           PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           REQUESTED_PROFILE: ${{ inputs.profile }}
           REQUESTED_SUITES: ${{ inputs.suites }}
+          REQUESTED_CASE: ${{ inputs.screen_case }}
         run: python3 scripts/ui-evidence-scope.py
 
   build-ui-apk:
@@ -218,25 +225,12 @@ jobs:
           esac
           python3 scripts/capture-android-ui.py --apk "$RUNNER_TEMP/ui-evidence-apk/app-debug.apk" --out "$RUNNER_TEMP/optical-ui" --case "${{ matrix.case }}" --suites $suites --deadline-seconds "$deadline"
       - name: Check populated archive through existing encrypted migration
-        if: contains(needs.plan.outputs.suites, 'task-first')
+        if: needs.plan.outputs.archive == 'true'
         env:
           ANDROID_SERIAL: emulator-5554
-          UI_EVENT: ${{ github.event_name }}
-          UI_PROFILE: ${{ needs.plan.outputs.profile }}
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
-          # The populated migration check is substantially slower than the empty
-          # library smoke check. Run on full regression or archive-relevant PRs;
-          # unknown comparison scope must run the check, not silently skip it.
-          if [ "$UI_EVENT" = pull_request ] && [ "$UI_PROFILE" != full ]; then
-            if changed="$(git diff --name-only HEAD^1 HEAD)"; then
-              if ! printf '%s\n' "$changed" | grep -Eq '(^\.github/workflows/android-ui-evidence\.yml$|^scripts/(edith-record-fixture|capture-android-ui|ui-evidence-scope|ui-evidence-plan-test)\.py$|^android/app/src/main/(res/|AndroidManifest\.xml$)|/(Conversation[^/]*|Record[^/]*|AppModel|AppSettings|BridgeService|MainActivity|CompanionApp|CompanionRoutePolicy|CompanionTheme|Optical[^/]*)\.kt$|^android/.*\.(gradle|gradle\.kts|toml|properties)$)'; then
-                echo "Populated archive not selected: no archive-relevant change (not archive UI acceptance)."
-                exit 0
-              fi
-            fi
-          fi
           python3 scripts/edith-record-fixture.py
           python3 scripts/edith-record-fixture.py --android-case "${{ matrix.case }}" --out "$RUNNER_TEMP/optical-ui"
       - name: Preserve emulator exit and host resource evidence
@@ -308,6 +302,7 @@ jobs:
         env:
           PLAN_RESULT: ${{ needs.plan.result }}
           CAPTURE_REQUIRED: ${{ needs.plan.outputs.capture }}
+          ARCHIVE_REQUIRED: ${{ needs.plan.outputs.archive }}
           UI_PROFILE: ${{ needs.plan.outputs.profile }}
           UI_EVENT: ${{ github.event_name }}
           BUILD_RESULT: ${{ needs.build-ui-apk.result }}
@@ -315,14 +310,22 @@ jobs:
         run: |
           set -euo pipefail
           test "$PLAN_RESULT" = success
+          case "$ARCHIVE_REQUIRED" in true|false) ;; *) exit 1 ;; esac
+          if [ "$UI_PROFILE" = full ]; then test "$ARCHIVE_REQUIRED" = true; fi
           if [ "$CAPTURE_REQUIRED" = false ]; then
             test "$UI_EVENT" = pull_request
             test "$UI_PROFILE" = none
+            test "$ARCHIVE_REQUIRED" = false
             test "$BUILD_RESULT" = skipped
             test "$SHARD_RESULT" = skipped
             echo "No UI capture selected by the plan; not UI acceptance."
           else
             test "$CAPTURE_REQUIRED" = true
+            if [ "$ARCHIVE_REQUIRED" = true ]; then
+              echo "Selected shards include populated archive checks."
+            else
+              echo "Populated archive not selected; not archive acceptance."
+            fi
             test "$BUILD_RESULT" = success
             test "$SHARD_RESULT" = success
             case "$UI_EVENT:$UI_PROFILE" in
