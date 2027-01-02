@@ -93,6 +93,32 @@ class SelectedToolApprovalTest {
             assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
         }
     }
+    @Test fun politeWhereQuestionFormsGrantTheSameLocationApproval() {
+        // Exact polite counterparts of the existing informal where-endings:
+        // 어디야/어디있어 already stand in the generic-nearby find grammar, and
+        // 야/에있어/에있는거야 already stand in the where-am-I grammar, but
+        // their polite counterparts (어디예요/어디있어요, 에있어요/에있는거예요)
+        // did not reach the same location approval. The whole-utterance
+        // anchors stay: a named reference place and compound requests do not
+        // newly authorize, and quoted/negated forms stay blocked above.
+        for (q in listOf("내 근처 약국 어디예요", "내 근처 약국 어디있어요",
+                "주변 카페 어디있어요", "내가 어디예요", "내가 어디에있어요",
+                "내가 어디에있는거예요")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, JSONObject())
+            assertTrue(q, args.optBoolean(SelectedToolApproval.INTERNAL_KEY))
+        }
+        assertFalse("서울역 근처 약국 어디있어요",
+            SelectedToolApproval.authorizes("location_current", "서울역 근처 약국 어디있어요", JSONObject()))
+        assertFalse("내 근처 약국 어디있어요 알려주세요",
+            SelectedToolApproval.authorizes("location_current", "내 근처 약국 어디있어요 알려주세요", JSONObject()))
+        assertFalse("날씨 어디예요",
+            SelectedToolApproval.authorizes("location_current", "날씨 어디예요", JSONObject()))
+        val before = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
+        for (q in listOf("\"내 근처 약국 어디있어요\"라고 말했어", "내 근처 약국 어디있어요 조회하지 마")) {
+            val args = SelectedToolApproval.authorizedArguments("location_current", q, before)
+            assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
+        }
+    }
     /**
      * The spoken variants from v1886 pass the same gate as the spaced wording, and only with the place
      * the current utterance states (2026-12-04 nav utterance slice).
