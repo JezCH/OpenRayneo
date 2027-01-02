@@ -131,6 +131,26 @@ class NativeStatusQuestionTest {
         assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마에요 설정해줘"))
     }
 
+    @Test fun politePhoneBatteryIngayoParses() {
+        // Exact polite counterpart of the existing informal 몇퍼센트야 ending:
+        // the same phone-battery pattern already accepts 얼마인가요 beside
+        // 얼마야/얼마예요/얼마에요 and 충전 중인가요 beside 중이야/중이에요, and
+        // the 몇(퍼센트|프로|%) group already accepts 야/예요/에요, but the
+        // 인가요 echo returned null. The explicit phone subject stays
+        // required; subject-less forms remain glasses queries.
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 몇퍼센트인가요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("핸드폰 배터리 몇프로인가요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("스마트폰 배터리 몇%인가요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 배터리 몇퍼센트인가요?"))
+        assertNull(NativeStatusQuestion.parseExplicit("배터리 몇퍼센트인가요"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 몇퍼센트인가요 설정해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 몇퍼센트인가요 그리고 충전해줘"))
+    }
+
     @Test fun politeQuestionEndingsParse() {
         // Exact polite counterparts of the informal question endings the firmware,
         // navigation and phone-status patterns already accept (몇버전이야/뭐야/어때/돼/됐어).
