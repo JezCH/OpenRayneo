@@ -95,6 +95,26 @@ class LocalClockPolicyTest {
         assertNull(parse("안경 타이머 남은시간 얼마예요? 그리고 스톱워치 시작해주세요"))
     }
 
+    @Test fun politeTimerEchoParses() {
+        // Exact polite counterparts already accepted in the same TIMER_READ
+        // set family: 얼마예요 was added for politeTimerReadQuestionParses,
+        // and LocalDeviceQuery battery/brightness reads accept the full
+        // 얼마야|얼마예요|얼마에요|얼마인가요 quartet. Only the last two were
+        // missing here, so these polite timer questions returned null.
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("안경 타이머 남은시간 얼마에요?")?.kind)
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("안경 타이머 남은시간 얼마인가요")?.kind)
+        assertEquals(LocalClockPolicy.Kind.TIMER_READ,
+            parse("레이네오 타이머 남은시간 얼마에요")?.kind)
+        // The device subject stays required, and no stopwatch-read question
+        // form is invented because its informal counterpart does not exist.
+        assertNull(parse("타이머 남은시간 얼마에요?"))
+        assertNull(parse("안경 스톱워치 시간 얼마에요?"))
+        assertNull(parse("안경 스톱워치 시간 얼마인가요?"))
+        assertNull(parse("안경 타이머 남은시간 얼마에요? 그리고 스톱워치 시작해주세요"))
+    }
+
     @Test fun guardsStayStrict() {
         // Questions can read, never mutate.
         assertNull(parse("안경 타이머 취소해주세요?"))

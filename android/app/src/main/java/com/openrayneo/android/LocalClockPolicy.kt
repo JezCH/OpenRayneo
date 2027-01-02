@@ -21,7 +21,8 @@ internal object LocalClockPolicy {
     private val after = Regex("^${duration}타이머(?:를)?(?:시작해줘|설정해줘|맞춰줘|시작해주세요|설정해주세요|맞춰주세요)$")
     private val commands = mapOf(
         "타이머남은시간알려줘" to Kind.TIMER_READ, "타이머남은시간얼마야" to Kind.TIMER_READ,
-        "타이머남은시간얼마예요" to Kind.TIMER_READ,
+        "타이머남은시간얼마예요" to Kind.TIMER_READ, "타이머남은시간얼마에요" to Kind.TIMER_READ,
+        "타이머남은시간얼마인가요" to Kind.TIMER_READ,
         "타이머남은시간알려주세요" to Kind.TIMER_READ,
         "타이머취소해줘" to Kind.TIMER_CANCEL, "타이머중지해줘" to Kind.TIMER_CANCEL,
         "타이머를취소해줘" to Kind.TIMER_CANCEL, "타이머를중지해줘" to Kind.TIMER_CANCEL,
