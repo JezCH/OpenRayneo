@@ -2486,10 +2486,14 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                 modifier = Modifier.fillMaxWidth().testTag("nexus-expand")) { Text("연결망·문제 상세 보기") }
         }
         if (!expanded && errors + checks > 0) {
-            snapshot.issues.filter { it.kind != NexusKind.OBSERVATION_GAP }.distinctBy { it.nodeId }.take(3).forEach { issue ->
-                OpticalStateLine((snapshot.row(issue.nodeId)?.title ?: "앱 상태") + " · " + issue.label,
+            val preview = NexusIssuePresentation.compact(snapshot.issues)
+            val affected = snapshot.issues.filter { it.kind != NexusKind.OBSERVATION_GAP }.map { it.nodeId }.distinct().size
+            preview.forEach { issue ->
+                OpticalStateLine((snapshot.row(issue.nodeId)?.title ?: "앱 상태") + " · " +
+                    NexusIssuePresentation.label(issue.kind) + " · " + issue.label,
                     if (issue.kind == NexusKind.ERROR) OpticalStatusTone.ERROR else OpticalStatusTone.ACTION)
             }
+            if (affected > preview.size) Note("확인 대상 ${affected}개 중 ${preview.size}개 표시 · 문제 상세에서 전체 확인")
         }
         if (expanded) {
             modeNavigation()
@@ -2591,13 +2595,13 @@ private fun NexusMonitor(snapshot: NexusSnapshot, go: (String) -> Unit, returnTo
                 if (snapshot.issues.isEmpty()) "등록 상태에서 발견된 문제 없음 · 전체 기능 성공을 의미하지 않습니다."
                 else "선택한 유형의 표식 없음 · 전체 상태는 상단 전체에서 확인")
             filteredIssues.groupBy { it.nodeId }.entries.sortedBy { (_, entries) ->
-                when { entries.any { it.kind == NexusKind.ERROR } -> 0; entries.any { it.kind != NexusKind.OBSERVATION_GAP } -> 1; else -> 2 }
+                entries.minOf { NexusIssuePresentation.priority(it.kind) }
             }.forEach { (id, issues) ->
                 val r = snapshot.row(id)
                 Column(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text(r?.title ?: "앱 상태", style = MaterialTheme.typography.titleSmall)
-                    issues.forEach { issue ->
-                        OpticalStateLine(issue.label, when (issue.kind) {
+                    issues.sortedBy { NexusIssuePresentation.priority(it.kind) }.forEach { issue ->
+                        OpticalStateLine(NexusIssuePresentation.label(issue.kind) + " · " + issue.label, when (issue.kind) {
                             NexusKind.ERROR -> OpticalStatusTone.ERROR
                             NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> OpticalStatusTone.ACTION
                             NexusKind.OBSERVATION_GAP -> OpticalStatusTone.NEUTRAL
