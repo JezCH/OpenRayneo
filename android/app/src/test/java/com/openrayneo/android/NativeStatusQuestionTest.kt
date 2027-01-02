@@ -172,6 +172,25 @@ class NativeStatusQuestionTest {
         assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 얼마나남았나요 그리고 충전해줘"))
     }
 
+    @Test fun politePhoneChargingNayoParses() {
+        // Exact polite counterpart of the existing charging endings: the
+        // same phone-battery pattern already accepts 되고있어/되고있어요
+        // and, in the same regex, the 남았어/남았어요/남았나요 and
+        // 중이야/중이에요/중인가요 triples, but 되고있나요 returned null.
+        // The explicit phone subject stays required; subject-less forms
+        // and the glasses subject remain null.
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 충전되고있나요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("핸드폰 충전 되고있나요"))
+        assertEquals(NativeStatusQuestion.Kind.PHONE_BATTERY,
+            NativeStatusQuestion.parseExplicit("휴대폰 충전되고있나요?"))
+        assertNull(NativeStatusQuestion.parseExplicit("충전되고있나요"))
+        assertNull(NativeStatusQuestion.parseExplicit("안경 충전되고있나요"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 충전되고있나요 그리고 충전해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("휴대폰 배터리 충전되고있나요"))
+    }
+
     @Test fun politeQuestionEndingsParse() {
         // Exact polite counterparts of the informal question endings the firmware,
         // navigation and phone-status patterns already accept (몇버전이야/뭐야/어때/돼/됐어).
