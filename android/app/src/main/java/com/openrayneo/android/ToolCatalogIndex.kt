@@ -246,6 +246,7 @@ internal object ToolCatalogIndex {
         val query = normalize(text)
         if (query.isEmpty()) return emptyList()
         val hits = ArrayList<Hit>()
+        var explicitCitySearch = false
         for (entry in entries) {
             var best: Hit? = null
             for (alias in entry.aliases) {
@@ -254,19 +255,29 @@ internal object ToolCatalogIndex {
                     query.contains(alias) -> CONTAINED + minOf(alias.length, 20)
                     else -> continue
                 }
+                if (entry.name == "weather_search_cities" && alias !in CITY_NAMES) explicitCitySearch = true
                 if (best == null || score > best.score) best = Hit(entry.name, alias, score)
             }
             val subject = entry.subjects.firstOrNull { query.contains(it) }
             val verb = entry.verbs.firstOrNull { query.contains(it) }
             if (subject != null && verb != null) {
+                if (entry.name == "weather_search_cities") explicitCitySearch = true
                 val score = SUBJECT_AND_VERB + minOf(subject.length + verb.length, 20)
                 if (best == null || score > best.score) best = Hit(entry.name, subject + "+" + verb, score)
             }
             if (best != null) hits.add(best)
         }
-        return hits.sortedWith(
+        val ranked = hits.sortedWith(
             compareByDescending<Hit> { it.score }.thenBy { orderIndex[it.name] ?: Int.MAX_VALUE }
         ).take(limit)
+        // A city name alone is not a weather intent. Filter after ranking and capping, so
+        // deferral cannot pull another tool into the plan. Preserve any contextual cue or hit:
+        // removing the only context hit otherwise expands the recalled group to every schema.
+        val city = ranked.firstOrNull { it.name == "weather_search_cities" } ?: return ranked
+        if (explicitCitySearch || ranked.size <= 1 ||
+            ToolSchemaScope.Group.CONTEXT in ToolSchemaScope.scopeFor(text) ||
+            hits.any { it.name != city.name && byName.getValue(it.name).group == ToolSchemaScope.Group.CONTEXT }) return ranked
+        return ranked.filterNot { it.name == city.name }
     }
 
     /**

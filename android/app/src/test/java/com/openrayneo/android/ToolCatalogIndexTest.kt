@@ -69,6 +69,16 @@ class ToolCatalogIndexTest {
             Triple("오늘 비 와?", listOf("weather_current"), listOf("weather_search_cities")),
             Triple("서울 날씨 알려줘", listOf("weather_current", "weather_search_cities", "weather_get"), listOf("weather_push", "memory_reference")),
             Triple("부산 내일 날씨", listOf("weather_search_cities", "weather_get"), listOf("weather_push")),
+            Triple("서울역까지 도보로 길 안내해줘", listOf("native_navigation_start"), listOf("weather_search_cities", "weather_get")),
+            Triple("부산에서 내일 회의 잡아줘", listOf("schedule_add"), listOf("weather_search_cities", "weather_get")),
+            Triple("뉴욕 일정 알려줘", listOf("schedule_read"), listOf("weather_search_cities", "weather_get")),
+            Triple("서울 위치 알려줘", listOf("location_current", "weather_search_cities", "weather_get"), listOf("weather_push", "memory_reference", "about_you_read")),
+            Triple("서울 기억을 일정에 남겨줘", listOf("schedule_read", "weather_search_cities", "weather_get"), listOf("weather_push", "memory_reference", "about_you_read")),
+            Triple("서울 내일 더우면 어디 갈까", listOf("location_current", "weather_search_cities", "weather_get"), listOf("weather_push", "memory_reference", "about_you_read")),
+            Triple("싱가포르 도시 찾아서 일정 추가해줘", listOf("weather_search_cities", "weather_get", "schedule_add"), listOf("weather_push")),
+            Triple("서울 타이머 시작해줘", listOf("timer_start"), listOf("weather_search_cities", "weather_get")),
+            Triple("서울 날씨 확인하고 일정 잡아줘", listOf("weather_search_cities", "weather_get", "schedule_add"), listOf("weather_push")),
+            Triple("부산 내일 비 올까", listOf("weather_search_cities", "weather_get"), listOf("weather_push")),
             Triple("날씨 동기화해줘", listOf("weather_push"), listOf("weather_search_cities", "memory_reference")),
             Triple("할 일 추가해줘", listOf("todo_add"), listOf("todo_update", "todo_delete", "schedule_add", "show_notification")),
             Triple("할 일에 우유 사기 추가해줘", listOf("todo_add"), listOf("schedule_add", "todo_delete")),
@@ -123,7 +133,7 @@ class ToolCatalogIndexTest {
         assertEquals(listOf("weather_search_cities", "weather_get"), plan.names.filter { it.startsWith("weather_") && it != "weather_current" })
         // Selecting the second step must also carry the prerequisite: weather_get requires
         // a city object returned by search, not coordinates guessed by the model.
-        for (question in listOf("도시 날씨", "그 도시 날씨 알려줘", "weather for city")) {
+        for (question in listOf("도시 날씨", "그 도시 날씨 알려줘", "weather for city", "서울", "서울 내일은?", "도시 검색해줘 서울", "London weather")) {
             val direct = plan(question)
             assertEquals(question, listOf("weather_search_cities", "weather_get"),
                 direct.names.filter { it.startsWith("weather_") && it != "weather_current" })
