@@ -20,6 +20,9 @@ SIGNER = "ed9341632021ba4129608624a86309155b8373f01ec9b16dff2e5863eb440965"
 PACKAGE = "com.openrayneo.android.validation"
 MAX = 1900 * 1024 * 1024
 LIMIT = 3
+# Preserve the last confirmed installed build for the next approved update.
+# The release owner must clear/replace this pin when a newer install is confirmed.
+PINNED_BASELINE_CODE = 4026
 
 def run(*args, timeout=180):
     return subprocess.check_output(args, text=True, stderr=subprocess.STDOUT, timeout=timeout)
@@ -54,7 +57,13 @@ def release_baselines(code):
         match = re.fullmatch(r"validation-v(\d+)", row.get("tag_name", ""))
         if match and row.get("prerelease") and not row.get("draft") and int(match[1]) < code:
             tags.add((int(match[1]), row["tag_name"]))
-    return [("release", tag) for _, tag in sorted(tags, reverse=True)[:LIMIT]]
+    ranked = sorted(tags, reverse=True)
+    selected = ranked[:LIMIT]
+    pinned = next((row for row in ranked if row[0] == PINNED_BASELINE_CODE), None)
+    if pinned is not None and pinned not in selected:
+        # Replace the oldest default slot; do not add a fourth download.
+        selected[-1] = pinned
+    return [("release", tag) for _, tag in selected]
 
 def artifact_baselines(code):
     repo = os.environ["GH_REPO"]
