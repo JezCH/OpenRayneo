@@ -5,6 +5,28 @@ internal enum class NexusKind { ERROR, ACTION_REQUIRED, RESTRICTION, OBSERVATION
 internal data class NexusIssue(val id: String, val nodeId: String, val kind: NexusKind,
                               val reason: String, val label: String, val facts: String = "")
 
+/** Presentation only: never change the underlying observations or their counts. */
+internal object NexusIssuePresentation {
+    fun priority(kind: NexusKind): Int = when (kind) {
+        NexusKind.ERROR -> 0
+        NexusKind.ACTION_REQUIRED, NexusKind.RESTRICTION -> 1
+        NexusKind.OBSERVATION_GAP -> 2
+    }
+
+    fun label(kind: NexusKind): String = when (kind) {
+        NexusKind.ERROR -> "오류"
+        NexusKind.ACTION_REQUIRED -> "조치 필요"
+        NexusKind.RESTRICTION -> "제한"
+        NexusKind.OBSERVATION_GAP -> "관측 공백"
+    }
+
+    fun compact(issues: List<NexusIssue>, limit: Int = 3): List<NexusIssue> =
+        issues.filter { it.kind != NexusKind.OBSERVATION_GAP }
+            .sortedBy { priority(it.kind) }
+            .distinctBy { it.nodeId }
+            .take(limit.coerceAtLeast(0))
+}
+
 /** Shared independent service observations. No UI owner, raw messages,
  * side effects or inferred causes. App-only rows and guards remain separate. */
 internal object NexusCurrentIssues {
