@@ -223,6 +223,28 @@ class NativeStatusQuestionTest {
         assertNull(NativeStatusQuestion.parseExplicit("휴대폰 상태 어때요 그리고 충전해줘"))
     }
 
+    @Test fun politeFirmwareIngayoParses() {
+        // Exact polite counterparts of the existing 몇버전이에요/몇이에요
+        // endings: the phone-battery pattern in the same file already
+        // accepts 얼마인가요/몇퍼센트인가요/중인가요, but the firmware
+        // pattern returned null for 몇버전인가요/몇인가요. The firmware
+        // stem stays required; 뭐인가요/무엇인가요 have no such precedent
+        // in this pattern and deliberately stay null.
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 몇버전인가요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("안경 펌웨어 몇버전인가요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("펌웨어 몇인가요"))
+        assertEquals(NativeStatusQuestion.Kind.FIRMWARE,
+            NativeStatusQuestion.parseExplicit("안경 펌웨어 몇인가요?"))
+        assertNull(NativeStatusQuestion.parseExplicit("몇버전인가요"))
+        assertNull(NativeStatusQuestion.parseExplicit("펌웨어 뭐인가요"))
+        assertNull(NativeStatusQuestion.parseExplicit("펌웨어 무엇인가요"))
+        assertNull(NativeStatusQuestion.parseExplicit("펌웨어 몇버전인가요 알려줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("펌웨어 몇버전인가요로 설정해줘"))
+    }
+
     @Test fun politeNavigationFailureParses() {
         // Exact polite counterpart of the existing informal 왜안돼 ending:
         // the navigation pattern in the same file already pairs 돼/돼요, but
