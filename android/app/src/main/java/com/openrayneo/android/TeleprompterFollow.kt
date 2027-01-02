@@ -56,14 +56,8 @@ internal class TeleprompterFollow(private val context: Context,
             val layout = StaticLayout.Builder.obtain(text, 0, text.length, paint, 492)
                 .setAlignment(Layout.Alignment.ALIGN_NORMAL).setIncludePad(false).build()
             // Same nominal width/font as macOS; actual firmware wrapping remains device-dependent.
-            val result = IntArray(layout.lineCount.coerceAtLeast(1))
-            var last = 0; var bytes = 0
-            for (i in 0 until layout.lineCount) {
-                val start = layout.getLineStart(i).let { if (it > 0 && it < text.length && text[it].isLowSurrogate()) it - 1 else it }
-                bytes += text.substring(last, start).toByteArray(Charsets.UTF_8).size
-                result[i] = bytes; last = start
-            }
-            return result
+            return TeleprompterSpeechMatcher.logicalLineOffsets(text,
+                IntArray(layout.lineCount) { layout.getLineStart(it) })
         }
     }
     fun start(id: String, text: String, config: JSONObject, initialOffset: Int = 0,
