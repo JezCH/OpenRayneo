@@ -59,6 +59,29 @@ internal object RecordCommit {
             summaryCoveredThrough = stored.summaryCoveredThrough,
             summaryStale = stored.summaryStale || next.summaryStale)
 
+    /** Exact rejected claim at the original source version, not a semantic conflict guess. */
+    private fun claimFingerprint(memory: AttributedMemory, sources: Map<String, SpeechSegment>): String? {
+        if (memory.sourceIds.isEmpty()) return null
+        val ids = memory.sourceIds.distinct().sorted()
+        val segments = ids.map { sources[it] ?: return null }
+        val value = buildString {
+            fun field(text: String?) {
+                append(text?.length ?: -1).append(':')
+                if (text != null) append(text)
+            }
+            field("memory-claim-v1")
+            field(memory.speakerId); field(memory.subjectId); field(memory.subject)
+            field(memory.text); field(memory.kind); field(segments.size.toString())
+            for (segment in segments) {
+                field(segment.id); field(segment.revision.toString()); field(segment.text)
+                field(segment.personId); field(segment.speaker); field(segment.identityBasis)
+                field(segment.stable.toString()); field(segment.mixed.toString())
+            }
+        }
+        return java.security.MessageDigest.getInstance("SHA-256").digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { (it.toInt() and 255).toString(16).padStart(2, '0') }
+    }
+
     /** Keep user-authored corrections separate from regenerable AI results. Only the explicit
      * correction writer can replace a protected ID. An absent correction is restored only if
      * every linked source still exists; no inference from an old timestamp or text is allowed. */
@@ -72,7 +95,10 @@ internal object RecordCommit {
             val after = checkNotNull(next.memories.singleOrNull { it.id == id })
             check(after.userCorrectionRevision == old.revision && after.sourceIds == before.sourceIds &&
                 after.speakerId == before.speakerId && after.kind == before.kind)
-            after
+            val rejected = if (before.subjectId != after.subjectId || before.subject != after.subject || before.text != after.text)
+                claimFingerprint(before, old.segments.associateBy { it.id }) else null
+            val history = (before.supersededClaimHashes + listOfNotNull(rejected)).distinct()
+            after.copy(supersededClaimHashes = history.take(1) + history.drop(1).takeLast(63))
         }
         val incoming = next.memories.filter { it.userCorrectionRevision == null ||
             it.id in previous || it.id == correctedMemoryId }
@@ -88,13 +114,16 @@ internal object RecordCommit {
         fun sameClaim(a: AttributedMemory, b: AttributedMemory): Boolean =
             a.sourceIds.toSet() == b.sourceIds.toSet() && a.speakerId == b.speakerId &&
                 a.subjectId == b.subjectId && a.subject == b.subject && a.text == b.text && a.kind == b.kind
+        val rejectedClaims = protected.values.flatMap { it.supersededClaimHashes }.toHashSet()
+        val sources = if (rejectedClaims.isEmpty()) emptyMap() else next.segments.associateBy { it.id }
         val result = ArrayList<AttributedMemory>()
         val seenProtected = HashSet<String>()
         for (memory in incoming) {
             val correction = protected[memory.id]
             if (correction != null) {
                 if (seenProtected.add(correction.id)) result += correction
-            } else if (protected.values.none { sameClaim(it, memory) }) result += memory
+            } else if (protected.values.none { sameClaim(it, memory) } &&
+                (rejectedClaims.isEmpty() || claimFingerprint(memory, sources) !in rejectedClaims)) result += memory
         }
         result += protected.values.filter { seenProtected.add(it.id) }
         return result
