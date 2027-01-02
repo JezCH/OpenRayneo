@@ -102,7 +102,8 @@ internal object NativeCourseRaster {
                    maxPngBytes: Int? = null,
                    viewLimits: NativeNavigationCapabilities.ViewLimits? = null,
                    progress: OfflineRouteProgress.RasterProgress? = null,
-                   turnPointIndex: Int? = null): ByteArray {
+                   turnPointIndex: Int? = null,
+                   nextTurnMeters: Int? = null): ByteArray {
             // Local previews keep the legacy size; live rendering uses the current negotiated view.
             val width = viewLimits?.width ?: if (view == NativeRasterFrame.View.MINI) 184 else 540
             val height = viewLimits?.height ?: if (view == NativeRasterFrame.View.MINI) 90 else 220
@@ -123,11 +124,17 @@ internal object NativeCourseRaster {
             // opposite direction about the measured marker. No bearing cache.
             val viewport = viewport(width, height, moving, travelBearingDegrees)
             val rotation = viewport.rotation
-            val scale = if(moving) 111_195.0 * 0.8 else minOf(
-                (width - 2 * margin) / (maxX - minX).coerceAtLeast(1e-12),
-                (height - 2 * margin) / (maxY - minY).coerceAtLeast(1e-12))
             val centerX=if(moving) checkNotNull(position).first else (minX+maxX)/2.0
             val centerY=if(moving) checkNotNull(position).second else (minY+maxY)/2.0
+            val zoomTurn = turnPointIndex?.takeIf { moving && it in 1 until xy.lastIndex }
+                ?.let { xy[it] }
+            val scale = if (moving) 111_195.0 * (zoomTurn?.let {
+                NativeMiniZoom.pixelsPerMeter(width, height, viewport.anchorX, viewport.anchorY,
+                    rotation, (it.first - centerX) * 111_195.0,
+                    (it.second - centerY) * 111_195.0, nextTurnMeters)
+            } ?: NativeMiniZoom.BASE) else minOf(
+                (width - 2 * margin) / (maxX - minX).coerceAtLeast(1e-12),
+                (height - 2 * margin) / (maxY - minY).coerceAtLeast(1e-12))
             fun pixel(point: Pair<Double, Double>) =
                 (viewport.anchorX + (point.first - centerX) * scale).toFloat() to
                     (viewport.anchorY - (point.second - centerY) * scale).toFloat()

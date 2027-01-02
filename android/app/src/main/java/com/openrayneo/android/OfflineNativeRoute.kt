@@ -186,7 +186,7 @@ internal class OfflineNativeRoute(
     }
     private class RenderTicket(val epoch: Long, val fix: OfflineRouteProgress.Fix,
                                val progress: OfflineRouteProgress.RasterProgress?,
-                               val turnIndex: Int?)
+                               val turnIndex: Int?, val nextTurnMeters: Int?)
     private class Rendered(val observedAtMs: Long, val mini: ByteArray?, val overview: ByteArray?)
     private var rasterLimits = initialRasterLimits
 
@@ -336,7 +336,8 @@ internal class OfflineNativeRoute(
                         if (turnChanged) invalidateRender()
                         // Only the most recent accepted fix waits for rendering.
                         pendingRender = RenderTicket(renderEpoch, fix,
-                            assessment.rasterProgress?.takeIf { it.matches(course, fix) }, nextTurnIndex)
+                            assessment.rasterProgress?.takeIf { it.matches(course, fix) }, nextTurnIndex,
+                            guidance.nextActionDistanceM.takeIf { nextTurnIndex != null })
                     }
                     if (terminal) {
                         latest = null
@@ -375,7 +376,7 @@ internal class OfflineNativeRoute(
                     if (view == NativeRasterFrame.View.MINI) fix.travelBearingDegrees else null,
                     NativeCourseRaster.negotiatedBytes(limits, view),
                     if (view == NativeRasterFrame.View.MINI) limits.mini else limits.overview,
-                    ticket.progress, ticket.turnIndex)
+                    ticket.progress, ticket.turnIndex, ticket.nextTurnMeters)
             }.onFailure {
                 diagnostic("raster-render-failure view=${view.name} reason=${it.javaClass.simpleName}")
             }.getOrNull()
