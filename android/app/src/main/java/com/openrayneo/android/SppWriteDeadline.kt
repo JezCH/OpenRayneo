@@ -54,3 +54,15 @@ internal class SppSocketWriteFence {
         }
     }
 }
+
+// A receipt batch may outlive its socket while a previous frame or the
+// watchdog is running. Recheck at each new submission, not just queue entry.
+// An already submitted write remains uncertain; do not replay it.
+internal fun writeSppReceiptBatch(receipts: List<ByteArray>, isCurrent: () -> Boolean,
+                                  write: (ByteArray) -> Unit, flush: () -> Unit) {
+    for (receipt in receipts) {
+        if (!isCurrent()) return
+        write(receipt)
+    }
+    if (isCurrent()) flush()
+}

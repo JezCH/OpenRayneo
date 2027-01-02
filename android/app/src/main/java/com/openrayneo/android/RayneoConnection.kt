@@ -1129,8 +1129,10 @@ internal class RayneoConnection(private val context: Context, private val listen
                         try {
                             readerEvidence.writeFence.writeIfOpen {
                                 writeSppWithDeadline(connection, session, "ack-write-timeout") {
-                                    acks.forEach { connection.outputStream.write(it) }
-                                    connection.outputStream.flush()
+                                    writeSppReceiptBatch(acks,
+                                        { session == generation && socket === connection && readerEvidence.writeFence.open },
+                                        { connection.outputStream.write(it) },
+                                        { connection.outputStream.flush() })
                                 }
                             }
                         } catch (error: Exception) {
