@@ -4,6 +4,8 @@
     <!-- Required by PackageInstaller for verified self-updates without additional user action. -->
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
     <application>
+        <service android:name=".QnnFinalTrialService" android:exported="false"
+            android:enabled="${qnnTrialEnabled}" android:process=":edith_qnn" />
         <activity android:name=".MainActivity" android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
