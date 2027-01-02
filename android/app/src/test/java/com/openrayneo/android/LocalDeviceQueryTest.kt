@@ -149,6 +149,41 @@ class LocalDeviceQueryTest {
         assertNull(LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초에요 그리고 메일 보내줘"))
     }
 
+    @Test fun politeIngayoEchoQuestionParses() {
+        // Exact polite counterparts of the existing informal 몇단계야/몇초야
+        // endings and the battery 몇%: the brightness and battery reads in
+        // the same file already accept 얼마인가요, and the dedicated wake
+        // set merged via #1012 accepts 지금몇시인가요 beside 지금몇시예요,
+        // but these reads accepted only the 야/예요/에요 endings, so the
+        // 인가요 questions returned null. Controls stay, and subject-less,
+        // compound and mutation forms are not reads. 켜져있나요 stays out:
+        // it has no equally direct 몇…인가요 precedent in this file.
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇단계야?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 밝기 몇단계인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_HEIGHT_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면높이 몇단계인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.DISPLAY_DISTANCE_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면거리 몇단계인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초야?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_LOCK_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("안경 배터리 몇퍼센트인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("배터리 몇프로인가요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.BATTERY,
+            LocalDeviceQuery.parseExplicit("배터리 몇%인가요?")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("화면높이 몇단계인가요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇단계인가요 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초인가요 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해주세요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있나요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 표시등 자동밝기 켜져있나요?"))
+    }
+
     @Test fun politeRemainingBatteryQuestionParses() {
         // Exact polite counterparts of the existing informal remaining
         // endings (얼마남았어/얼마나남았어/몇퍼센트 남았어): the battery read
