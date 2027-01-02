@@ -1,15 +1,15 @@
 // Copyright 2026 Tobi1chi
 // SPDX-License-Identifier: Apache-2.0
 import { setTimeout as delay } from 'node:timers/promises'
+import { addAbortListener } from 'node:events'
 
 export function abortable(promise, signal) {
   signal.throwIfAborted()
-  let abort
+  let subscription
   const cancelled = new Promise((_, reject) => {
-    abort = () => reject(signal.reason)
-    signal.addEventListener('abort', abort, { once: true })
+    subscription = addAbortListener(signal, () => reject(signal.reason))
   })
-  return Promise.race([promise, cancelled]).finally(() => signal.removeEventListener('abort', abort))
+  return Promise.race([promise, cancelled]).finally(() => subscription[Symbol.dispose]())
 }
 
 export function awaitTurnOrAbort(agent, completedTurnPromise, signal) {
