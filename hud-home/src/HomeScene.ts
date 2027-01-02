@@ -162,17 +162,20 @@ export class EdithHomeScene extends UIScene {
       Text({str:this.weekday,maxLines:1}).style({width:142,height:26,fontSize:18,textColor:MID})
     ]).style({width:142,height:64})
   }
+  private hourCell(i:number):UI {
+    return Column({},[
+      Space(3),Stack({gravity:'topStart'},[
+        Column({},[Space(7),Column({},[]).style({width:7,height:6,background:0x174f22})]).style({width:7,height:13}),
+        Column({},[]).style({width:7,height:13,background:INK,opacity:this.hourBars[i]})
+      ]).style({width:7,height:13}),
+      Space(2),Column({},[]).style({width:7,height:2,background:MID,opacity:i%6===0?1:0})
+    ]).style({width:9,height:22})
+  }
   private timeline():UI {
     return Stack({gravity:'topStart'},[
       Row({align:'center'},[
         Text({str:'일정 24h',maxLines:1}).style({width:74,height:22,fontSize:14,textColor:INK}),
-        Row({},this.hourBars.map((bar,i)=>Column({},[
-          Space(3),Stack({gravity:'topStart'},[
-            Column({},[Space(7),Column({},[]).style({width:7,height:6,background:0x174f22})]).style({width:7,height:13}),
-            Column({},[]).style({width:7,height:13,background:INK,opacity:bar})
-          ]).style({width:7,height:13}),
-          Space(2),Column({},[]).style({width:7,height:2,background:MID,opacity:i%6===0?1:0})
-        ]).style({width:9,height:22}))).style({width:216,height:22})
+        Row({},[this.hourCell(0),this.hourCell(1),this.hourCell(2),this.hourCell(3),this.hourCell(4),this.hourCell(5),this.hourCell(6),this.hourCell(7),this.hourCell(8),this.hourCell(9),this.hourCell(10),this.hourCell(11),this.hourCell(12),this.hourCell(13),this.hourCell(14),this.hourCell(15),this.hourCell(16),this.hourCell(17),this.hourCell(18),this.hourCell(19),this.hourCell(20),this.hourCell(21),this.hourCell(22),this.hourCell(23)]).style({width:216,height:22})
       ]).style({width:290,height:22,opacity:this.timelineKnown}),
       Text({str:'일정 도식 미확인',maxLines:1}).style({width:290,height:22,fontSize:16,textColor:MID,opacity:this.timelineUnknown})
     ]).style({width:290,height:22})
