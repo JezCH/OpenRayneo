@@ -25,7 +25,12 @@ internal object FocusPolicy {
     fun parseExplicit(text: String): Command? {
         val normalized = KoreanLanguage.normalize(text).trim()
         val clean = normalized.trimEnd('?', '？', '.', '!', '。', '！').filterNot(Char::isWhitespace)
+        // Vocative forms after the device name (안경아/레이네오야, with an
+        // optional separator) address the same explicit command; Inti's
+        // 03:41 KST board handoff proposed this trim for the parsers that
+        // share this device-prefix shape (his AlwaysOnVoicePolicy patch).
         val body = when { clean.startsWith("안경") -> clean.removePrefix("안경"); clean.startsWith("레이네오") -> clean.removePrefix("레이네오"); else -> return null }
+            .trimStart('아', '야', ',', '，', ':', '：', '-', '–', '—')
         // Polite 해주세요 endings are the same explicit commands as the 해줘 forms
         // below (whitespace is already removed, so spaced 해 주세요 lands here too).
         val command = commands[body.replace("주세요", "줘")] ?: return null

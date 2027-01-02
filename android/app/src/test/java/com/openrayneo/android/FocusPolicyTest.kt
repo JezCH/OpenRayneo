@@ -92,4 +92,28 @@ class FocusPolicyTest {
         assertEquals(FocusPolicy.Command.FOCUS_ON,
             FocusPolicy.parse("안경 집중모드 켜주세요", ConversationSource.NATIVE, false))
     }
+
+    @Test fun vocativeFormsParse() {
+        // Vocative after the device name addresses the same explicit
+        // command (board handoff 2027-01-03 03:41 KST from Inti, whose
+        // AlwaysOnVoicePolicy patch uses this device-prefix shape):
+        // 안경아/레이네오야 and separator forms parse, while the explicit
+        // device-prefix boundary, question-mutation, compound and
+        // unrelated-subject guards stay rejected.
+        assertEquals(FocusPolicy.Command.FOCUS_ON,
+            FocusPolicy.parseExplicit("안경아 집중모드 켜줘"))
+        assertEquals(FocusPolicy.Command.FOCUS_ON,
+            FocusPolicy.parseExplicit("레이네오야 집중모드 켜줘"))
+        assertEquals(FocusPolicy.Command.FOCUS_ON,
+            FocusPolicy.parseExplicit("안경, 집중모드 켜줘"))
+        assertEquals(FocusPolicy.Command.FOCUS_ON,
+            FocusPolicy.parseExplicit("레이네오야, 집중모드 켜주세요"))
+        assertEquals(FocusPolicy.Command.FOCUS_READ,
+            FocusPolicy.parseExplicit("안경아 집중모드 상태 알려주세요"))
+        assertNull(FocusPolicy.parseExplicit("집중모드 켜줘"))
+        assertNull(FocusPolicy.parseExplicit("안경아"))
+        assertNull(FocusPolicy.parseExplicit("안경아 집중모드 켜줘?"))
+        assertNull(FocusPolicy.parseExplicit("안경아 밝기 알려주세요"))
+        assertNull(FocusPolicy.parseExplicit("안경아 집중모드 켜줘 그리고 메일 보내줘"))
+    }
 }
