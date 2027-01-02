@@ -33,6 +33,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
     val reviews = model.state.agentReviews
     val receipts = model.state.agentReceipts
     val task = remember(state, workspace.taskId, reviews, receipts) { agent.remoteMcpTask() }
+    var recoveryMenu by remember(state.id, task?.optString("id")) { mutableStateOf(false) }
     val taskRunning = task?.optString("state") == "running"
     val approval = task?.optString("phase") == SelectedWorkAuthority.AWAITING_APPROVAL
     val selected = state.tools.firstOrNull { it.name == toolName }
@@ -300,7 +301,7 @@ internal fun RemoteMcpPanel(model: AppModel) {
                 if (remote != null) {
                     val text = remote.toString(2)
                     val pickleSummary = if (PickleBridgeProtocol.matches(targetEndpoint) &&
-                        row.optString("targetTool") in setOf("pickle_submit", "pickle_status", "pickle_recover") &&
+                        row.optString("targetTool") in setOf("pickle_submit", "pickle_status", "pickle_recover", PickleBridgeProtocol.WATCH) &&
                         result?.optBoolean("remoteToolError") == false) {
                         val item = remote.optJSONArray("content")?.optJSONObject(0)
                         (item?.takeIf { it.optString("type") == "text" }?.opt("text") as? String)
@@ -320,6 +321,34 @@ internal fun RemoteMcpPanel(model: AppModel) {
                         }
                     }
                     if (text.length > 8192) Note("응답 원문이 길어 화면에는 처음 8,192자만 표시합니다.")
+
+                    val recoveryCandidates = agent.pickleRecoveryCandidates(state.id, id)
+                    if (recoveryCandidates.isNotEmpty()) {
+                        Box {
+                            ToolOutlinedButton(onClick = { recoveryMenu = true },
+                                enabled = !state.busy && !taskRunning, modifier = Modifier.fillMaxWidth()) {
+                                Text("복구 후보 선택 및 조회 승인 요청 (${recoveryCandidates.size}개)")
+                            }
+                            DropdownMenu(expanded = recoveryMenu, onDismissRequest = { recoveryMenu = false }) {
+                                recoveryCandidates.forEach { candidate ->
+                                    DropdownMenuItem(text = {
+                                        Column {
+                                            Text(candidate.id)
+                                            Text(candidate.status.label, style = MaterialTheme.typography.bodySmall)
+                                            candidate.sheetTime?.let { Text("시트 시각 $it", style = MaterialTheme.typography.bodySmall) }
+                                        }
+                                    }, enabled = !state.busy && !taskRunning, onClick = {
+                                        recoveryMenu = false
+                                        model.attempt {
+                                            check(model.service().agentServer === agent) { "외부 연결이 변경되었습니다." }
+                                            agent.submitPickleRecoveryStatus(state.id, id, candidate.id)
+                                        }
+                                    })
+                                }
+                            }
+                        }
+                        Note("기존 복구 원문으로 선택한 후보만 조회합니다. 별도 승인 전에는 전송하지 않습니다.")
+                    }
 
                     // Reuse the existing share-preview flow; never send a page or raw receipt here.
                     val hudPreview = if (AppUpdate.supported) museHudPreview(row) else null
