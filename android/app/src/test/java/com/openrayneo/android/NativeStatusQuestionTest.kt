@@ -25,6 +25,30 @@ class NativeStatusQuestionTest {
         assertFalse(NativeStatusQuestion.decisionBrief("결정대기 몇건이에요"))
     }
 
+    @Test fun politePendingCountIngayoParses() {
+        // Exact polite counterpart of the existing 승인대기몇건이에요 ending:
+        // the firmware pattern in the same file already accepts 몇인가요
+        // beside 몇이에요 (merged #1025), and the phone-battery pattern
+        // accepts 얼마인가요/몇퍼센트인가요, but the decision-inbox
+        // pending-count question returned null for 몇건인가요. Controls
+        // stay, and 결정대기 몇건인가요 (no informal base entry), compound
+        // and mutation forms stay rejected.
+        assertTrue(NativeStatusQuestion.decisionBrief("승인대기 몇건이야"))
+        assertTrue(NativeStatusQuestion.decisionBrief("승인대기 몇건이에요"))
+        assertTrue(NativeStatusQuestion.decisionBrief("승인대기 몇건인가요"))
+        assertEquals(NativeStatusQuestion.Kind.WORK,
+            NativeStatusQuestion.parseExplicit("승인대기 몇건인가요"))
+        assertEquals(NativeStatusQuestion.Kind.WORK,
+            NativeStatusQuestion.parseExplicit("승인대기몇건인가요?"))
+        assertEquals(NativeStatusQuestion.Kind.WORK,
+            NativeStatusQuestion.parseExplicit("이디스 승인대기 몇건인가요"))
+        assertFalse(NativeStatusQuestion.decisionBrief("결정대기 몇건인가요"))
+        assertFalse(NativeStatusQuestion.decisionBrief("승인대기 몇건인가요 그리고 알려줘"))
+        assertFalse(NativeStatusQuestion.decisionBrief("승인대기 몇건인가요로 설정해줘"))
+        assertNull(NativeStatusQuestion.parseExplicit("결정대기 몇건인가요"))
+        assertNull(NativeStatusQuestion.parseExplicit("승인대기 몇건인가요로 설정해줘"))
+    }
+
     @Test fun politeSelfStatusAndWorkParse() {
         assertEquals(NativeStatusQuestion.Kind.SELF_STATUS,
             NativeStatusQuestion.parseExplicit("이디스 상태 알려주세요"))
