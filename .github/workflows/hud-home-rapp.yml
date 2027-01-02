@@ -1,0 +1,35 @@
+name: HUD home SDK validation
+on:
+  pull_request:
+    paths:
+      - 'hud-home/**'
+      - '.github/workflows/hud-home-rapp.yml'
+permissions:
+  contents: read
+jobs:
+  native-sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: hud-home
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.11.0'
+      - name: Verify pinned SDK package
+        run: |
+          expected='sha512-htAZppWhOadTdhXhIAAWFUKBCkdS/Eg4jYA9z5ufJah9bgRBcum2K99ceuGL+urq0N6PlhXxuO7YImd9scRHtw=='
+          actual="$(npm view @rayneo/rapp-packs@1.0.0 dist.integrity)"
+          test "$actual" = "$expected"
+      - name: Install development SDK
+        run: npm install --ignore-scripts --no-audit --no-fund
+      - name: Test home presentation policy
+        run: npm test
+      - name: Check real SDK contracts
+        run: npm run check
+      - name: Build developer package
+        run: |
+          npm run build
+          test -n "$(find build -type f -name '*.rpk' -print -quit)"

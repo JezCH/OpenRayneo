@@ -1,0 +1,17 @@
+{
+  "package": "com.openrayneo.edith.hudhome",
+  "version": "0.5.0+6",
+  "name": "@string/app_name",
+  "lang": "system",
+  "icon": "res/app_icon.svg",
+  "permissions": [
+    "network"
+  ],
+  "networkHosts": [
+    "127.0.0.1"
+  ],
+  "scenes": {
+    "glasses": "always",
+    "phone": "flexible"
+  }
+}
