@@ -19,8 +19,8 @@ internal object LocalDeviceQuery {
     private val set = Regex("^$brightness($numeral)단계(?:로)?(?:설정해|설정해줘|설정해주세요|맞춰|맞춰줘|맞춰주세요|바꿔|바꿔줘|바꿔주세요)$")
 
     private val device = "(?:안경|레이네오)(?:의)?"
-    private val autoBrightness = Regex("^${device}(?:화면)?자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있니)$")
-    private val ledAutoBrightness = Regex("^${device}표시등자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있니)$")
+    private val autoBrightness = Regex("^${device}(?:화면)?자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있나요|켜져있니)$")
+    private val ledAutoBrightness = Regex("^${device}표시등자동밝기(?:상태|설정)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|켜져있어|켜져있어요|켜져있나요|켜져있니)$")
     private val heightRead = Regex("^${device}화면높이(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요|몇단계에요|몇단계인가요)$")
     private val distanceRead = Regex("^${device}화면거리(?:가|는)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇단계야|몇단계예요|몇단계에요|몇단계인가요)$")
     private val lockRead = Regex("^${device}(?:자동절전|자동잠금)(?:시간)?(?:이|은)?(?:확인|확인해줘|확인해주세요|알려줘|알려주세요|몇초야|몇초예요|몇초에요|몇초인가요)$")

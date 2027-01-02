@@ -156,8 +156,7 @@ class LocalDeviceQueryTest {
         // set merged via #1012 accepts 지금몇시인가요 beside 지금몇시예요,
         // but these reads accepted only the 야/예요/에요 endings, so the
         // 인가요 questions returned null. Controls stay, and subject-less,
-        // compound and mutation forms are not reads. 켜져있나요 stays out:
-        // it has no equally direct 몇…인가요 precedent in this file.
+        // compound and mutation forms are not reads.
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
             LocalDeviceQuery.parseExplicit("안경 밝기 몇단계야?")?.kind)
         assertEquals(LocalDeviceQuery.Kind.BRIGHTNESS_READ,
@@ -180,8 +179,32 @@ class LocalDeviceQueryTest {
         assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 몇단계인가요 그리고 메일 보내줘"))
         assertNull(LocalDeviceQuery.parseExplicit("안경 자동잠금시간 몇초인가요 그리고 메일 보내줘"))
         assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 5단계로 설정해주세요?"))
-        assertNull(LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있나요?"))
-        assertNull(LocalDeviceQuery.parseExplicit("안경 표시등 자동밝기 켜져있나요?"))
+    }
+
+    @Test fun politeAutoBrightnessNayoParses() {
+        // Exact polite counterpart of the existing 켜져있어요 ending beside
+        // 켜져있어/켜져있니 on the auto-brightness reads: the battery read
+        // in the same file already accepts 남았나요 beside 남았어요, and
+        // NativeStatusQuestion merged via #1024 accepts 되고있나요 beside
+        // 되고있어요, but these reads returned null for 켜져있나요. The
+        // device subject stays required; subject-less, compound and
+        // setting-change forms stay null.
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있어?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있어요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있나요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.LED_AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 표시등 자동밝기 켜져있나요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("레이네오 자동밝기 켜져있나요?")?.kind)
+        assertEquals(LocalDeviceQuery.Kind.AUTO_BRIGHTNESS_READ,
+            LocalDeviceQuery.parseExplicit("안경 화면 자동밝기 켜져있나요?")?.kind)
+        assertNull(LocalDeviceQuery.parseExplicit("자동밝기 켜져있나요?"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있나요 그리고 메일 보내줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 자동밝기 켜져있나요로 설정해줘"))
+        assertNull(LocalDeviceQuery.parseExplicit("안경 밝기 켜져있나요?"))
     }
 
     @Test fun politeRemainingBatteryQuestionParses() {
