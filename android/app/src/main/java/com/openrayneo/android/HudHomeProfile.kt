@@ -69,10 +69,33 @@ internal fun hudHomeChannel(connected: Boolean, fault: Boolean, approval: Boolea
     requesting -> HudHomeChannelState(HudHomeChannel.ACTIVE, "AI 요청 처리 중")
     else -> HudHomeChannelState(HudHomeChannel.NEUTRAL, "현재 대기")
 }
+/** Recent observed schedule coverage, one bit per local clock hour, not availability.
+ * No title, location, identifier or raw event timestamp crosses the developer link. */
+internal data class HudHomeTimeline(val date: String, val mask: Int) {
+    init { require(mask in 0..0xFFFFFF) }
+    fun json() = JSONObject().put("date", date).put("mask", mask)
+}
+internal fun hudHomeTimeline(date: java.time.LocalDate, zone: java.time.ZoneId,
+    rows: List<Pair<Long, Long>>): HudHomeTimeline? {
+    // Empty existing list cannot distinguish unread from verified empty.
+    if (rows.isEmpty() || rows.any { (a,b) -> a <= 0L || b <= a }) return null
+    val start = date.atStartOfDay(zone).toEpochSecond()
+    val end = date.plusDays(1).atStartOfDay(zone).toEpochSecond()
+    // Avoid drawing an incorrect fixed clock axis on days with offset transitions.
+    if (end - start != 86400L || zone.rules.nextTransition(java.time.Instant.ofEpochSecond(start - 1))
+            ?.instant?.epochSecond?.let { it < end } == true) return null
+    var mask = 0
+    for (hour in 0 until 24) {
+        val left = start + hour * 3600L
+        if (rows.any { (a,b) -> a < left + 3600L && b > left }) mask = mask or (1 shl hour)
+    }
+    return HudHomeTimeline(date.toString(), mask)
+}
 internal data class HudHomeFacts(val header: String, val priority: String,
     val values: Map<HudHomeMetric, String>, val core: HudHomeCore = HudHomeCore.UNKNOWN,
     val channel: HudHomeChannel = HudHomeChannel.NEUTRAL,
-    val recording: HudHomeRecording = HudHomeRecording.UNKNOWN) {
+    val recording: HudHomeRecording = HudHomeRecording.UNKNOWN,
+    val timeline: HudHomeTimeline? = null) {
     companion object {
         fun unavailable() = HudHomeFacts("EDITH 미연동", "상태 미확인", emptyMap())
     }
@@ -82,6 +105,9 @@ internal data class HudHomeFacts(val header: String, val priority: String,
 internal data class HudHomeFrame(val profile: HudHomeProfile, val facts: HudHomeFacts) {
     fun json(): JSONObject = JSONObject().put("schema", 1).put("style", profile.style.wire)
         .put("header", facts.header).put("priority", facts.priority).put("core", facts.core.wire).put("channel", facts.channel.wire).put("recording", facts.recording.wire)
+        .apply {
+            if (HudHomeMetric.SCHEDULE in profile.metrics) facts.timeline?.let { put("timeline", it.json()) }
+        }
         .put("pages", JSONArray(profile.pages().map { page -> JSONArray(page.map { metric ->
             JSONObject().put("id", metric.wire).put("value", facts.values[metric] ?: "미확인")
         }) }))

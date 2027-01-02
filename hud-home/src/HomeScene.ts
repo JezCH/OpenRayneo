@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 import {Column,Row,Stack,Text,Space,Image,UIScene,KeyEvent,appContext,state,timers,type InputEvent,type UI,type State} from 'rapp'
-import {METRICS,RECORD_LABELS,channelHeading,clockSnapshot,selectView,boundedPage,clockFont,valueFont,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
+import {METRICS,RECORD_LABELS,channelHeading,timelineProjection,clockSnapshot,selectView,boundedPage,clockFont,valueFont,unavailableFrame,type HomeView,type HomeFrame} from './homeModel.ts'
 import {pairing,readHome,linkStatus} from './homeLink.ts'
 const INK=0x44ff66,BLACK=0x000000,MID=0x2ca544
 const update=<T extends string|number>(leaf:{get():T;set(v:T):void},value:T)=>{if(leaf.get()!==value)leaf.set(value)}
@@ -36,6 +36,17 @@ export class EdithHomeScene extends UIScene {
   private readonly pageInk=[state<number>(1),state<number>(0.45),state<number>(0.45)]
   private readonly slots=[new Slot(),new Slot(),new Slot()]
   private readonly channelTitle=state('통신 / AI 미확인')
+  private readonly timelineOn=state<number>(0)
+  private readonly timelineOff=state<number>(1)
+  private readonly timelineKnown=state<number>(0)
+  private readonly timelineUnknown=state<number>(1)
+  private readonly hourBars=Array.from({length:24},()=>state<number>(0))
+  private renderTimeline(now:Date):void {
+    const p=timelineProjection(this.frame,now)
+    update(this.timelineOn,p.selected?1:0);update(this.timelineOff,p.selected?0:1)
+    update(this.timelineKnown,p.mask===null?0:1);update(this.timelineUnknown,p.mask===null?1:0)
+    this.hourBars.forEach((bar,i)=>update(bar,p.mask!==null&&(p.mask&(1<<i))!==0?1:0))
+  }
   private readonly optical=state<number>(1)
   private readonly information=state<number>(0)
   private readonly quiet=state<number>(0)
@@ -49,6 +60,7 @@ export class EdithHomeScene extends UIScene {
   private busy=false
   private render():void {
     this.page=boundedPage(this.page,this.frame)
+    this.renderTimeline(new Date())
     update(this.header,this.frame.header);update(this.priority,this.frame.priority)
     update(this.metricSize,valueFont(this.frame.style))
     update(this.channel,'@icons/hud_channel_'+this.frame.channel+'.svg')
@@ -75,7 +87,9 @@ export class EdithHomeScene extends UIScene {
   }
   private tick():void {
     if(this.closed||!this.visible)return
-    const v=clockSnapshot(new Date())
+    const now=new Date()
+    const v=clockSnapshot(now)
+    this.renderTimeline(now)
     update(this.time,v.time);update(this.date,v.date);update(this.weekday,v.day)
     update(this.quietDate,v.date+' '+v.day)
     const current=pairing()
@@ -148,9 +162,32 @@ export class EdithHomeScene extends UIScene {
       Text({str:this.weekday,maxLines:1}).style({width:142,height:26,fontSize:18,textColor:MID})
     ]).style({width:142,height:64})
   }
+  private timeline():UI {
+    return Stack({gravity:'topStart'},[
+      Row({align:'center'},[
+        Text({str:'일정 24h',maxLines:1}).style({width:74,height:22,fontSize:14,textColor:INK}),
+        Row({},this.hourBars.map((bar,i)=>Column({},[
+          Space(3),Stack({gravity:'topStart'},[
+            Column({},[Space(7),Column({},[]).style({width:7,height:6,background:0x174f22})]).style({width:7,height:13}),
+            Column({},[]).style({width:7,height:13,background:INK,opacity:bar})
+          ]).style({width:7,height:13}),
+          Space(2),Column({},[]).style({width:7,height:2,background:MID,opacity:i%6===0?1:0})
+        ]).style({width:9,height:22}))).style({width:216,height:22})
+      ]).style({width:290,height:22,opacity:this.timelineKnown}),
+      Text({str:'일정 도식 미확인',maxLines:1}).style({width:290,height:22,fontSize:16,textColor:MID,opacity:this.timelineUnknown})
+    ]).style({width:290,height:22})
+  }
+  private opticalClock():UI {
+    return Stack({gravity:'topStart'},[
+      Text({str:this.time,maxLines:1}).style({width:290,height:64,fontSize:clockFont('optical'),textColor:INK,opacity:this.timelineOff}),
+      Column({},[
+        Text({str:this.time,maxLines:1}).style({width:290,height:42,fontSize:40,textColor:INK}),this.timeline()
+      ]).style({width:290,height:64,opacity:this.timelineOn})
+    ]).style({width:290,height:64})
+  }
   private mainClock(information:boolean):UI {
     return Row({align:'center'},[
-      Space(12),Text({str:this.time,maxLines:1}).style({width:290,height:64,fontSize:clockFont(information?'information':'optical'),textColor:INK}),
+      Space(12),information?Text({str:this.time,maxLines:1}).style({width:290,height:64,fontSize:clockFont('information'),textColor:INK}):this.opticalClock(),
       Space(48),this.dates(),Space(16)
     ]).style({width:508,height:64})
   }

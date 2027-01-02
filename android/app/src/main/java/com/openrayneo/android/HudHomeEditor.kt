@@ -59,6 +59,9 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
     val schedules = if (connected && content.schedules.isNotEmpty()) "최근 " + content.schedules.count {
         it.optLong("startTime", Long.MAX_VALUE) < end && it.optLong("endTime", Long.MIN_VALUE) > begin
     } + "건" else "미확인"
+    val timeline = if (connected) hudHomeTimeline(today, zone, content.schedules.map {
+        it.optLong("startTime", -1L) to it.optLong("endTime", -1L)
+    }) else null
     val weather = content.homeWeather?.takeIf { connected && now - it.fetchedAt in 0L..3_600_000L }
         ?.let { "${it.temp}°C" } ?: "미확인"
     val core = when {
@@ -90,7 +93,7 @@ internal fun hudHomeFacts(model: AppModel, now: Long = System.currentTimeMillis(
             s.stopwatchRunning -> "스톱워치"
             else -> "대기"
         }
-    ), core, channel.tone, recording)
+    ), core, channel.tone, recording, timeline)
 }
 
 /** The Activity's existing ViewModelStore owns this test-only link. It survives
@@ -167,7 +170,7 @@ internal fun HudHomeEditor(model: AppModel, controller: HudHomeEditorModel = vie
                 label = { Text(style.label) }, modifier = Modifier.heightIn(min = 48.dp), shape = OpticalControlShape)
         }
     }
-    Note("EDITH 광학은 통합 브리핑 판과 AI 통신 채널을 표시합니다. 오류·승인·기록 상태는 모든 디자인에서 유지됩니다. 간결은 시계와 필수 상태만 표시합니다.")
+    Note("EDITH 광학은 통합 브리핑과 통신 채널, 일정 선택 시 최근 조회 일정의 24시간 도식을 표시합니다. 오류·승인·기록 상태는 모든 디자인에서 유지됩니다. 간결은 시계와 필수 상태만 표시합니다.")
     SectionLabel("표시할 정보와 순서")
     (draft.metrics + HudHomeMetric.entries.filterNot { it in draft.metrics }).forEach { metric ->
         val index = draft.metrics.indexOf(metric)
@@ -218,8 +221,11 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
     val date = now.format(DateTimeFormatter.ofPattern("MM.dd"))
     val day = listOf("월","화","수","목","금","토","일")[now.dayOfWeek.value - 1] + "요일"
     val context = LocalContext.current
+    val showTimeline = style == HudHomeStyle.OPTICAL && HudHomeMetric.SCHEDULE in frame.profile.metrics
+    val timeline = frame.facts.timeline?.takeIf { showTimeline && it.date == now.toLocalDate().toString() }
     val summary = listOf(time, date, day, frame.facts.header, frame.facts.priority, hudHomeChannelHeading(frame.facts.core, frame.facts.priority), frame.facts.recording.label) +
-        slots.map { it.label + " " + (frame.facts.values[it] ?: "미확인") }
+        slots.map { it.label + " " + (frame.facts.values[it] ?: "미확인") } +
+        if (showTimeline) listOf(if (timeline == null) "일정 도식 미확인" else "최근 조회 일정 시간대 0시부터 24시") else emptyList()
     Canvas(Modifier.fillMaxWidth().aspectRatio(540f / 220f).semantics {
         contentDescription = "안경 홈 배치 미리보기. " + summary.joinToString(" · ")
     }) {
@@ -269,7 +275,22 @@ private fun HudHomePreview(frame: HudHomeFrame, page: Int, now: LocalDateTime, e
             text(time,16f,36f,508f,80f,56f,ink,true)
             text("$date $day",16f,116f,508f,36f,20f,mid,true)
         } else {
-            text(time,28f,36f,290f,64f,style.clockSize.toFloat(),ink)
+            if (showTimeline) {
+                text(time,28f,36f,290f,42f,40f,ink)
+                if (timeline == null) text("일정 도식 미확인",28f,78f,290f,22f,16f,mid)
+                else {
+                    text("일정 24h",28f,78f,74f,22f,14f,ink)
+                    repeat(24) { hour ->
+                        val x = 102f + hour * 9
+                        val occupied = timeline.mask and (1 shl hour) != 0
+                        p.color = if (occupied) ink else 0xff174f22.toInt()
+                        c.drawRect(x, if (occupied) 81f else 88f, x+7f, 94f, p)
+                        if (hour % 6 == 0) {
+                            p.color = mid; c.drawRect(x,96f,x+7f,98f,p)
+                        }
+                    }
+                }
+            } else text(time,28f,36f,290f,64f,style.clockSize.toFloat(),ink)
             text(date,366f,38f,142f,32f,28f,ink)
             text(day,366f,70f,142f,26f,18f,mid)
             text("오늘 브리핑",26f,104f,190f,20f,18f,ink)

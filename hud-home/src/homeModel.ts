@@ -19,7 +19,8 @@ export const CHANNELS=['neutral','active','review','fault'] as const
 export type Channel=typeof CHANNELS[number]
 export const RECORD_LABELS={unknown:'기록 미확인',idle:'기록 대기',running:'기록 세션',stopping:'기록 종료 중',recovering:'기록 복구 대기'} as const
 export type Recording=keyof typeof RECORD_LABELS
-export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][];core:CoreState;channel:Channel;recording:Recording}
+export type Timeline={date:string;mask:number}
+export type HomeFrame = {schema:1;style:HomeStyle;header:string;priority:string;pages:Metric[][];core:CoreState;channel:Channel;recording:Recording;timeline:Timeline|null}
 export interface ClockSnapshot {time:string;date:string;day:string;elapsedWidth:number}
 const weekdays = ['일','월','화','수','목','금','토']
 const two = (n:number):string => String(n).padStart(2,'0')
@@ -62,9 +63,22 @@ export function parseFrame(raw:unknown):HomeFrame|null {
   const channel=v.channel===undefined?'neutral':v.channel
   const recording=v.recording===undefined?'unknown':v.recording
   if(typeof channel!=='string'||!CHANNELS.includes(channel as Channel)||typeof recording!=='string'||!Object.prototype.hasOwnProperty.call(RECORD_LABELS,recording))return null
-  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages,core:core as CoreState,channel:channel as Channel,recording:recording as Recording}
+  let timeline:Timeline|null=null
+  if(v.timeline!==undefined&&v.timeline!==null){
+    if(!seen.has('schedule')||typeof v.timeline!=='object')return null
+    const t=v.timeline as Record<string,unknown>
+    if(typeof t.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(t.date)||typeof t.mask!=='number'||!Number.isInteger(t.mask)||t.mask<0||t.mask>0xffffff)return null
+    timeline={date:t.date,mask:t.mask}
+  }
+  return {schema:1,style:v.style as HomeStyle,header:v.header,priority:v.priority,pages,core:core as CoreState,channel:channel as Channel,recording:recording as Recording,timeline}
 }
 export function unavailableFrame(previous?:HomeFrame):HomeFrame {
-  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',core:'unknown',channel:'neutral',recording:'unknown',
+  return {schema:1,style:previous?.style??'optical',header:'EDITH 미연동',priority:'상태 미확인',core:'unknown',channel:'neutral',recording:'unknown',timeline:null,
     pages:previous?.pages.map(p=>p.map(m=>({id:m.id,value:'미확인'})))??[[{id:'weather',value:'미확인'},{id:'tasks',value:'미확인'},{id:'schedule',value:'미확인'}]]}
+}
+
+export function timelineProjection(frame:HomeFrame,now:Date):{selected:boolean;mask:number|null}{
+  const selected=frame.style!=='information'&&frame.pages.some(p=>p.some(m=>m.id==='schedule'))
+  const date=Number.isFinite(now.getTime())?String(now.getFullYear()).padStart(4,'0')+'-'+two(now.getMonth()+1)+'-'+two(now.getDate()):''
+  return {selected,mask:selected&&frame.timeline?.date===date?frame.timeline.mask:null}
 }
