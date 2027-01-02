@@ -16,7 +16,16 @@ internal object MemoryTimeScope {
 
     private val koreanDate = Regex("([0-9]{4})년[ \\t]*([0-9]{1,2})월[ \\t]*([0-9]{1,2})일")
     private val isoDate = Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}")
-    private val dateCue = "오늘|어제|그제|그저께|이번[ \\t]*주|지난[ \\t]*주|이번[ \\t]*달|지난[ \\t]*달|${koreanDate.pattern.replace("(", "(?:")}|" + isoDate.pattern
+    private val koreanMonth = Regex("([0-9]{4})년[ \\t]*([0-9]{1,2})월")
+    private val isoMonth = Regex("[0-9]{4}-[0-9]{2}")
+    private val koreanYear = Regex("([0-9]{4})년")
+    private val isoMonthCue = isoMonth.pattern + "(?![0-9]|-[0-9])"
+    // The shorter calendar units must not backtrack into the prefix of a full date.
+    // Keep capture groups out of the shared cue: range parsers rely on three groups.
+    private val dateCue = "오늘|어제|그제|그저께|이번[ \\t]*주|지난[ \\t]*주|이번[ \\t]*달|지난[ \\t]*달|" +
+        koreanDate.pattern.replace("(", "(?:") + "|" + isoDate.pattern + "|" +
+        koreanMonth.pattern.replace("(", "(?:") + "(?![ \\t]*[0-9]+일)|" +
+        isoMonthCue + "|" + koreanYear.pattern.replace("(", "(?:") + "(?![ \\t]*[0-9]+월)"
     private val leading = Regex("^($dateCue)(에는|에도|부터의|까지의|이후의|이전의|부터|까지|이후|이전|말고|하고|은|는|에|의|도|와|과|랑)?(?:[ \\t]+(.*))?$")
     // Only two complete, same-granularity calendar endpoints form an inclusive range.
     private val tildeRange = Regex("^($dateCue)[ \\t]*[~～〜∼][ \\t]*($dateCue)[ \\t]+(.+)$")
@@ -33,7 +42,7 @@ internal object MemoryTimeScope {
     )
     // A second date cue, range, contrast, or quotation can change what the leading date means.
     private val ambiguous = Regex("오늘|어제|그제|그저께|내일|모레|지난[ \\t]*(주|달)|이번[ \\t]*(주|달)|다음[ \\t]*(주|달)|[0-9]+[ \\t]*(일|월|년|주)|"
-        + isoDate.pattern + "|말고|제외|비교|이후|이전|부터|까지|[\"'“”‘’「」『』]")
+        + isoDate.pattern + "|" + isoMonthCue + "|말고|제외|비교|이후|이전|부터|까지|[\"'“”‘’「」『』]")
     private val unsupportedSuffixes = setOf("부터의", "까지의", "이후의", "이전의", "부터", "까지", "이후", "이전", "말고", "하고", "와", "과", "랑")
 
     private fun hasLeadingDateCore(text: String): Boolean =
@@ -65,7 +74,7 @@ internal object MemoryTimeScope {
         return Window(if (latestDate != null) "최신 $query" else query, millis(first.start), minOf(millis(last.end), now))
     }
 
-    private enum class Granularity { DAY, WEEK, MONTH }
+    private enum class Granularity { DAY, WEEK, MONTH, YEAR }
     private data class Bounds(val start: LocalDate, val end: LocalDate, val unit: Granularity)
     private fun bounds(date: String, today: LocalDate): Bounds? {
         val monday = today.with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
@@ -79,6 +88,22 @@ internal object MemoryTimeScope {
             "이번달" -> Bounds(first, first.plusMonths(1), Granularity.MONTH)
             "지난달" -> Bounds(first.minusMonths(1), first, Granularity.MONTH)
             else -> {
+                // Explicit absolute month/year are the same local calendar scopes as relative dates.
+                // Reject invalid/future scopes; never fall back to an unrestricted search.
+                val month = koreanMonth.matchEntire(date)
+                val year = koreanYear.matchEntire(date)
+                if (month != null || isoMonth.matches(date) || year != null) {
+                    val start = try {
+                        when {
+                            month != null -> LocalDate.of(month.groupValues[1].toInt(), month.groupValues[2].toInt(), 1)
+                            year != null -> LocalDate.of(year.groupValues[1].toInt(), 1, 1)
+                            else -> LocalDate.parse("$date-01")
+                        }
+                    } catch (_: DateTimeException) { return null }
+                    if (start.year < 1 || start > today) return null
+                    return if (year != null) Bounds(start, start.plusYears(1), Granularity.YEAR)
+                    else Bounds(start, start.plusMonths(1), Granularity.MONTH)
+                }
                 val day = try {
                     val korean = koreanDate.matchEntire(date)
                     if (korean != null) LocalDate.of(korean.groupValues[1].toInt(), korean.groupValues[2].toInt(), korean.groupValues[3].toInt())
