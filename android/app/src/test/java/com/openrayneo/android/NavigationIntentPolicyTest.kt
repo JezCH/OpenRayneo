@@ -357,15 +357,21 @@ class NavigationIntentPolicyTest {
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거예요"))
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안돼요"))
         assertEquals(PhoneNavigationTurn.Command.Status, parse("어떻게된거예요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는데요"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜안되는데요"))
         // The informal forms are unchanged.
         assertEquals(PhoneNavigationTurn.Command.Status, parse("지금 어디까지 진행됐어"))
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는거야"))
         assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안돼"))
         assertEquals(PhoneNavigationTurn.Command.Status, parse("어떻게된거야"))
+        assertEquals(PhoneNavigationTurn.Command.Status, parse("왜 안되는데"))
+        assertNull(parse("왜 안되는데요", hasContext = false))
         assertNull(parse("지금 어디까지 진행됐어요", hasContext = false))
         assertNull(parse("왜 안돼요", hasContext = false))
         assertNull(parse("어떻게된거예요", hasContext = false))
         assertNull(parse("왜안돼요그리고다시해줘"))
+        assertNull(parse("왜안되는데요그리고다시해줘"))
+        assertNull(parse("왜안되는데요그리고길안내해줘"))
         assertNull(parse("지금어디까지진행됐어요그리고길안내해줘"))
     }
 
