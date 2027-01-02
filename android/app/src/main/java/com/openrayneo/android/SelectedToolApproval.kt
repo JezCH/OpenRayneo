@@ -39,7 +39,7 @@ internal object SelectedToolApproval {
         val englishGeneric = "(?:pharmacy|pharmacies|cafe|cafes|restaurant|restaurants|hospital|hospitals|conveniencestore|conveniencestores|parking|gasstation|gasstations|restroom|restrooms)"
         if (Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?(?:nearby|closest|nearest)" + englishGeneric + "$").matches(text) ||
             Regex("^(?:please)?(?:find|showme|searchfor|lookfor|get|whereis|whereare)(?:the)?" + englishGeneric + "nearme$").matches(text)) return true
-        return Regex("^(?:오늘|지금|현재|우리동네)?날씨(?:를|는|가)?(?:알려줘|알려주세요|확인해줘|확인해주세요|어때|조회해줘|조회해주세요|보여줘|보여주세요)?$").matches(text)
+        return Regex("^(?:오늘|지금|현재|우리동네)?날씨(?:를|는|가)?(?:알려줘|알려주세요|확인해줘|확인해주세요|어때|어때요|조회해줘|조회해주세요|보여줘|보여주세요)?$").matches(text)
     }
 
     fun authorizes(name: String, question: String, args: JSONObject): Boolean {
@@ -47,7 +47,7 @@ internal object SelectedToolApproval {
         if (q.isBlank() || q.length > 400 || q.any { it in "\"“”‘’" }) return false
         // Quoted instructions and negated requests must not become permissions.
         if (listOf("하지마", "하지말", "금지", "하지않", "조회하지", "알리지마", "보내지", "공유하지", "don't", "do not", "예시", "인용", "라는말", "뜻이", "무슨뜻", "설명", "라고했", "이라면", "만약").any { q.contains(compact(it)) }) return false
-        val directRead = listOf("알려", "조회", "확인", "찾아", "어디", "뭐야", "어때", "어떻게돼", "보여",
+        val directRead = listOf("알려", "조회", "확인", "찾아", "어디", "뭐야", "뭐예요", "어때", "어떻게돼", "보여",
             "where", "what", "check", "show", "get", "tell").any { q.contains(it) }
         return when (name) {
             "location_current" -> requestsLocation(q) || NavigationIntentPolicy.parse(question).startRequest

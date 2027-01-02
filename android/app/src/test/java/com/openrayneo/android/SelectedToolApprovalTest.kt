@@ -72,6 +72,27 @@ class SelectedToolApprovalTest {
             assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
         }
     }
+    @Test fun politeWeatherQuestionFormsGrantTheSameWeatherApproval() {
+        // 뭐야 already stands in the weather direct-read list, but its exact
+        // polite counterpart 뭐예요 did not, so 오늘 날씨 뭐예요? passed on the
+        // trailing ? while 오늘 날씨 뭐예요 returned unauthorized. 어때요 already
+        // reaches weather_current through the 어때 substring; it is added only
+        // to the location gate's weather fallback regex, where 어때 stands alone.
+        for (q in listOf("오늘 날씨 뭐예요", "지금 날씨 뭐예요", "현재 기온 뭐예요")) {
+            assertTrue(q, SelectedToolApproval.authorizes("weather_current", q, JSONObject()))
+        }
+        assertTrue(SelectedToolApproval.authorizes("location_current", "오늘 날씨 어때요", JSONObject()))
+        // 뭐야/뭐예요 never stood in the location weather regex, so neither form
+        // newly authorizes location_current. No weather noun, quoted and negated
+        // forms stay blocked by the guards above.
+        assertFalse(SelectedToolApproval.authorizes("location_current", "오늘 날씨 뭐예요", JSONObject()))
+        assertFalse(SelectedToolApproval.authorizes("weather_current", "오늘 뭐예요", JSONObject()))
+        val before = JSONObject().put(SelectedToolApproval.INTERNAL_KEY, true)
+        for (q in listOf("\"오늘 날씨 뭐예요\"라고 말했어", "오늘 날씨 뭐예요 조회하지 마")) {
+            val args = SelectedToolApproval.authorizedArguments("weather_current", q, before)
+            assertFalse(q, args.has(SelectedToolApproval.INTERNAL_KEY))
+        }
+    }
     /**
      * The spoken variants from v1886 pass the same gate as the spaced wording, and only with the place
      * the current utterance states (2026-12-04 nav utterance slice).
