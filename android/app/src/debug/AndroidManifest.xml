@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Debug APK only. Shell permission; no launcher entry or production data. -->
+    <application>
+        <activity android:name=".DialogueEvidenceActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            android:excludeFromRecents="true" />
+    </application>
+</manifest>
